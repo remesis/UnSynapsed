@@ -12,6 +12,7 @@ use tokio::{
 const HEADER_LIMIT: usize = 8192;
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const IO_LIMIT: Duration = Duration::from_secs(4);
+const CLOSE_LIMIT: Duration = Duration::from_millis(500);
 
 pub(super) struct Message {
     pub method: String,
@@ -175,6 +176,24 @@ pub(super) async fn respond(
     Ok(())
 }
 
+// Send FIN after the final HTTP response instead of relying on socket drop.
+// Allow the client to finish its side of the connection, but never dispatch
+// another request or retain a connection permit for an unbounded drain.
+async fn finish(socket: &mut TcpStream) -> io::Result<()> {
+    timeout(IO_LIMIT, socket.shutdown()).await??;
+    timeout(CLOSE_LIMIT, async {
+        let mut discard = [0u8; 4096];
+        for _ in 0..16 {
+            if socket.read(&mut discard).await? == 0 {
+                return Ok(());
+            }
+        }
+        Err(invalid())
+    })
+    .await??;
+    Ok(())
+}
+
 pub(super) async fn handle(
     mut socket: TcpStream,
     mut dispatch: impl FnMut(Message) -> (Value, bool),
@@ -190,7 +209,8 @@ pub(super) async fn handle(
             Ok(Some(m)) => m,
             Ok(None) => break,
             Err(_) => {
-                return respond(&mut socket, "400 Bad Request", json!({"result":87}), true).await;
+                respond(&mut socket, "400 Bad Request", json!({"result":87}), true).await?;
+                break;
             }
         };
         let close = message.close || turn == 1024;
@@ -200,7 +220,7 @@ pub(super) async fn handle(
             break;
         }
     }
-    Ok(())
+    finish(&mut socket).await
 }
 
 #[cfg(test)]

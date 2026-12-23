@@ -26,12 +26,47 @@ pub fn send(port: u16, method: &str, path: &str, data: &Value) -> Value {
         data.to_string()
     };
     write!(socket,"{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
-    let mut raw = String::new();
-    socket.read_to_string(&mut raw).unwrap();
-    let (header, result) = raw.split_once("\r\n\r\n").unwrap();
-    assert!(header.starts_with("HTTP/1.1 200"), "{header}");
+    response(&mut socket, &format!("{method} {path} on port {port}"))
+}
+
+// Keep EOF strict: a reset, timeout, truncated response or extra response
+// is a test failure. Include the request and received bytes to locate it.
+pub(super) fn response(socket: &mut TcpStream, request: &str) -> Value {
+    let mut raw = Vec::new();
+    if let Err(error) = socket.read_to_end(&mut raw) {
+        let framing = if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header = String::from_utf8_lossy(&raw[..end]);
+            let declared = header
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .unwrap_or("unknown");
+            format!("body {}/{} bytes", raw.len() - end - 4, declared)
+        } else {
+            "response header incomplete".into()
+        };
+        panic!(
+            "{request}: response read failed after {} bytes ({framing}): {error:?}",
+            raw.len()
+        );
+    }
+    let raw = std::str::from_utf8(&raw).unwrap();
+    let (header, result) = raw
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("{request}: missing final response headers: {raw:?}"));
+    assert!(header.starts_with("HTTP/1.1 200 OK"), "{request}: {header}");
     assert!(!header.contains("Access-Control-Allow-Origin"));
-    serde_json::from_str(result).unwrap()
+    let length = header
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .expect("response Content-Length")
+        .parse::<usize>()
+        .unwrap();
+    assert_eq!(
+        result.len(),
+        length,
+        "{request}: incomplete or extra response"
+    );
+    serde_json::from_str(result).unwrap_or_else(|error| panic!("{request}: {error}"))
 }
 
 pub fn with_server(f: impl FnOnce(&Feed, u16)) {

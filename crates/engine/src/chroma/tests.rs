@@ -1,4 +1,4 @@
-use super::testing::{color, exercise_game, registration, send, with_server};
+use super::testing::{color, exercise_game, registration, response, send, with_server};
 use super::*;
 use serde_json::{Value, json};
 use std::{
@@ -367,10 +367,7 @@ fn dotnet_expect_continue_with_no_content_gets_only_a_final_response() {
                 "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nExpect: 100-continue\r\n{length}Connection: close\r\n\r\n"
             )
             .unwrap();
-            let mut raw = String::new();
-            socket.read_to_string(&mut raw).unwrap();
-            assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
-            serde_json::from_str::<Value>(raw.split_once("\r\n\r\n").unwrap().1).unwrap()
+            response(&mut socket, &format!("{method} {path} on port {port}"))
         };
         let root = "/razer/chromasdk";
         assert_eq!(empty(discovery, "GET", root)["provider"], "UnSynapsed");
@@ -400,9 +397,7 @@ fn bounded_local_clients_can_wait_for_continue_and_reconnect_after_exit() {
         assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
         assert!(feed.state().clients.is_empty());
         socket.write_all(body.as_bytes()).unwrap();
-        let mut raw = String::new();
-        socket.read_to_string(&mut raw).unwrap();
-        let client: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let client = response(&mut socket, "registration after 100 Continue");
         let first = client["sessionid"].as_u64().unwrap() as u16;
         for _ in 1..server::MAX_APPS {
             assert!(send(port, "POST", root, &app)["sessionid"].is_number());
@@ -414,6 +409,54 @@ fn bounded_local_clients_can_wait_for_continue_and_reconnect_after_exit() {
         );
         assert!(send(port, "POST", root, &app)["sessionid"].is_number());
         assert_eq!(feed.state().clients.len(), server::MAX_APPS);
+    });
+}
+
+#[test]
+fn closing_loopback_responses_are_complete_and_ignore_pipelined_requests() {
+    with_server(|feed, port| {
+        let root = "/razer/chromasdk";
+        // Use real short-lived sockets, as native SDK clients do. The
+        // client deliberately waits for EOF before closing its own socket.
+        for _ in 0..16 {
+            assert_eq!(
+                send(port, "GET", root, &Value::Null)["provider"],
+                "UnSynapsed"
+            );
+        }
+        // A closing request must not dispatch another request just because
+        // its bytes were already buffered. In particular, never register
+        // an unexpected second client during connection teardown.
+        let body = registration("Ignored", "game").to_string();
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let requests = format!(
+            "GET {root} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\nPOST {root} HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(requests.as_bytes()).unwrap();
+        assert_eq!(
+            response(&mut socket, "GET followed by pipelined POST")["provider"],
+            "UnSynapsed"
+        );
+        assert!(feed.state().clients.is_empty());
+        drop(socket);
+
+        let client = send(port, "POST", root, &registration("Close test", "game"));
+        let session = client["sessionid"].as_u64().unwrap() as u16;
+        for tick in 1..=16 {
+            assert_eq!(
+                send(session, "PUT", "/chromasdk/heartbeat", &Value::Null)["tick"],
+                tick
+            );
+        }
+        assert_eq!(
+            send(session, "DELETE", "/chromasdk", &Value::Null)["result"],
+            0
+        );
+        assert!(feed.state().clients.is_empty());
     });
 }
 
