@@ -188,6 +188,24 @@ impl Devices {
         self.policies.insert(key, policy);
         Ok(())
     }
+    pub fn revise_rate(&mut self, expected: Status, rule: Rule, full: bool) -> Result<()> {
+        let key = (expected.rule.pid, expected.slot);
+        let policy = self
+            .policies
+            .get_mut(&key)
+            .context("Smart Polling is no longer active")?;
+        anyhow::ensure!(
+            policy.status().rule == expected.rule,
+            "Smart Polling settings changed"
+        );
+        let session = self.linked.get_mut(&key.0).context("Disconnected")?;
+        if let Err(e) = policy.revise(session, rule, full) {
+            // Do not restore or retry after an uncertain device write.
+            self.policies.remove(&key);
+            return Err(e.context("Smart Polling stopped. Check the current rate"));
+        }
+        Ok(())
+    }
     pub fn stop(&mut self, pid: u16, slot: u8) -> Result<()> {
         if let Some(policy) = self.policies.remove(&(pid, slot)) {
             policy.finish(self.get(pid))?;
@@ -247,10 +265,15 @@ impl Devices {
             }
         }
         for (pid, slot) in keys {
-            if let Err(e) = self.stop(pid, slot) {
-                result = Err(e);
-            }
-            send(self.reply(pid, String::new()));
+            let message = match self.stop(pid, slot) {
+                Ok(()) => String::new(),
+                Err(e) => {
+                    let message = format!("Smart Polling stopped. Check the desktop rate. {e:#}");
+                    result = Err(e);
+                    message
+                }
+            };
+            send(self.reply(pid, message));
         }
         result
     }
@@ -298,8 +321,9 @@ impl Devices {
             Job::Change(c) if matches!(c.next, Value::Polling(_)) => {
                 let slot = self.get(c.pid).observed().map_or(0, |(_, i)| i);
                 anyhow::ensure!(
-                    !self.policies.contains_key(&(c.pid, slot)),
-                    "Stop Smart Polling before changing the desktop rate."
+                    !self.policies.contains_key(&(c.pid, slot))
+                        && !self.policies.contains_key(&(c.pid, 0)),
+                    "The active polling rule changed. Edit the desktop rate from its Smart Polling card."
                 );
                 return Ok(());
             }
@@ -421,17 +445,18 @@ impl Devices {
             }
         }
         if !self.policies.is_empty() {
-            self.rates(foreground::active().map(|(full, _)| full), send);
+            self.rates(foreground::polling_active().map(|(full, _)| full), send);
         }
     }
     fn rates(&mut self, full: Option<bool>, send: &impl Fn(Reply)) {
         let mut changes = BTreeMap::<u16, String>::new();
+        let now = std::time::Instant::now();
         self.policies.retain(|(pid, _), policy| {
             let result = self
                 .linked
                 .get_mut(pid)
                 .context("Disconnected")
-                .and_then(|s| policy.step(s, full));
+                .and_then(|s| policy.tick(s, full, now));
             match result {
                 Err(e) => {
                     changes.insert(

@@ -82,7 +82,7 @@ impl App {
             Job::Change(change) => change.pid,
             Job::SystemAudio(r) if r.edit.is_some() => r.pid,
             Job::SampleRate(r, _) if r.edit.is_some() => r.pid,
-            Job::Polling(rule) => rule.pid,
+            Job::Polling(rule) | Job::ReviseRate(_, rule) => rule.pid,
             Job::LightingRule(rule) if rule.target.is_some() => rule.pid,
             Job::PowerLight(r) if r.action != crate::catalog::system::follow::Action::Stop => r.pid,
             _ => return false,

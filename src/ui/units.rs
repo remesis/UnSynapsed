@@ -113,6 +113,7 @@ impl App {
         self.sync_turns();
         self.poll_switches(ctx);
         self.poll_headsets(ctx);
+        self.flush_polling_edits(ctx);
         self.poll_controls(ctx);
         self.poll_panels(ctx);
         self.poll_playback(ctx);
