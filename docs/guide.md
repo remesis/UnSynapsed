@@ -593,6 +593,10 @@ Start UnSynapsed as your normal user, without `sudo`. If macOS denies access, ch
 
 If the device is busy, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. If the problem persists, include the connection ID, macOS version and the `IOHID` error code in your report.
 
+### macOS temperatures
+
+On Apple Silicon, the menu bar item shows average CPU and GPU core temperatures and refreshes every two seconds. Readings turn orange from 80 °C and red from 95 °C. Hover for tenths of a degree. The app reads the sensors without elevated access and never writes to them. If a Mac doesn’t report recognized core sensors, the menu bar keeps the plain icon.
+
 ### Linux device permissions
 
 If the app reports `Permission denied`, open **Settings → General → Linux device permissions**. When a USB control interface is known, the app offers a rule for that model.

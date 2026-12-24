@@ -1,4 +1,4 @@
-//! Only start a temperature reader on an explicit request for a fan curve.
+//! Fan curves start a temperature reader on request. The Mac menu bar samples on its own.
 //! Keep OS calls off the HID worker and expire the sample on an unresponsive provider.
 use super::profile::{Sensor, Temperatures};
 use anyhow::{Context, Result, ensure};
@@ -10,6 +10,8 @@ use std::{
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+pub(super) mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -59,13 +61,15 @@ fn observe(sensor: Sensor) -> Temperatures {
     return windows::sample(sensor);
     #[cfg(target_os = "linux")]
     return linux::sample(sensor, std::path::Path::new("/sys/class/hwmon"));
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    return macos::sample(sensor);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = sensor;
         Temperatures::default()
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn deci(n: f64) -> Option<u16> {
     ((1.0..=125.).contains(&n)).then(|| (n * 10.).round() as u16)
 }

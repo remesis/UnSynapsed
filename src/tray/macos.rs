@@ -1,5 +1,6 @@
 //! A native menu bar item bound to the eframe main thread. Each action
 //! captures the exact choice the user saw, never an index into a later scan.
+mod temperatures;
 use super::{Item, desktop::Signals};
 use crate::i18n::tr;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
@@ -63,6 +64,7 @@ impl Platform {
             icon,
             callbacks: RefCell::default(),
         };
+        temperatures::start(&result.status, &result.icon);
         result.set_items(&[]);
         result.signals.available(true);
         Some(result)
@@ -78,7 +80,9 @@ impl Platform {
                 .filter(|c| !c.is_control())
                 .take(35)
                 .collect::<String>();
+            temperatures::notice(true);
             b.setImage(None);
+            b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
             b.setTitle(&NSString::from_str(&text));
             b.setToolTip(Some(&NSString::from_str(&format!("{title} · {message}"))));
         }
@@ -89,6 +93,7 @@ impl Platform {
             self.status.setLength(26.);
             b.setImage(Some(&self.icon));
             b.setToolTip(Some(&NSString::from_str("UnSynapsed")));
+            temperatures::notice(false);
         }
     }
     fn entry(&self, label: &str) -> Retained<NSMenuItem> {
@@ -144,6 +149,7 @@ impl Platform {
 }
 impl Drop for Platform {
     fn drop(&mut self) {
+        temperatures::stop();
         self.status.setMenu(None);
         NSStatusBar::systemStatusBar().removeStatusItem(&self.status);
     }

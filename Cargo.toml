@@ -86,15 +86,26 @@ objc2-core-bluetooth = { version = "0.3.2", default-features = false, features =
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSArray",
+    "NSAttributedString",
     "NSData",
+    "NSDictionary",
     "NSString",
     "NSGeometry",
     "NSObject",
+    "NSURL",
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
+    "NSAccessibilityProtocols",
+    "NSAppearance",
     "NSApplication",
+    "NSAttributedString",
     "NSButton",
+    "NSColor",
+    "NSFont",
+    "NSFontDescriptor",
     "NSCell",
     "NSControl",
     "NSEvent",
@@ -106,6 +117,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSStringDrawing",
     "NSView",
     "objc2-core-graphics",
 ] }
@@ -225,6 +237,8 @@ ureq.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-core-graphics.workspace = true
