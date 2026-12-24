@@ -146,6 +146,12 @@ impl Tray {
             p.clear_notice();
         }
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_pad(&self, reading: Option<crate::catalog::vent::Reading>) {
+        if let Some(p) = &self.platform {
+            p.set_pad(reading);
+        }
+    }
     pub(crate) fn take_exit(&self) -> bool {
         std::mem::take(&mut self.actions.state().exit)
     }

@@ -1,7 +1,7 @@
 //! CPU and GPU temperatures beside the menu bar icon. One background thread
-//! samples the sensors for the menu bar.
+//! samples the sensors for the menu bar and the widgets.
 //! AppKit objects stay on the main thread even when the window is hidden.
-use super::*;
+use super::{widgets, *};
 use crate::catalog::system::cooling::{mac_sample, profile::Sensor};
 use block2::RcBlock;
 use objc2::runtime::{AnyObject, Bool};
@@ -17,7 +17,7 @@ use std::{
 };
 
 /// CPU and GPU in tenths of a degree.
-type Pair = [Option<u16>; 2];
+pub(super) type Pair = [Option<u16>; 2];
 const EVERY: Duration = Duration::from_secs(2);
 
 struct Display {
@@ -169,6 +169,7 @@ pub(super) fn start(status: &Retained<NSStatusItem>, icon: &Retained<NSImage>) {
     let _ = std::thread::Builder::new()
         .name("mac-temperatures".into())
         .spawn(move || {
+            let mut feed = widgets::Feed::new();
             let mut supported = false;
             while alive.load(Ordering::Relaxed) {
                 let v = mac_sample(Sensor::Both);
@@ -178,6 +179,9 @@ pub(super) fn start(status: &Retained<NSStatusItem>, icon: &Retained<NSImage>) {
                     // Look again later without searching for sensors constantly.
                     std::thread::park_timeout(Duration::from_secs(60));
                     continue;
+                }
+                if let Some(feed) = &mut feed {
+                    feed.push(pair);
                 }
                 let (stamp, token) = (Instant::now(), alive.clone());
                 dispatch2::DispatchQueue::main().exec_async(move || {

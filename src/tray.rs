@@ -32,6 +32,8 @@ mod desktop;
 mod macos;
 #[cfg(unix)]
 pub(crate) use desktop::{Tray, WindowMode};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::widgets::installed as widgets_installed;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

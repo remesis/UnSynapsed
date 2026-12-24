@@ -593,9 +593,20 @@ Start UnSynapsed as your normal user, without `sudo`. If macOS denies access, ch
 
 If the device is busy, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. If the problem persists, include the connection ID, macOS version and the `IOHID` error code in your report.
 
-### macOS temperatures
+### macOS temperatures and widgets
 
 On Apple Silicon, the menu bar item shows average CPU and GPU core temperatures and refreshes every two seconds. Readings turn orange from 80 °C and red from 95 °C. Hover for tenths of a degree. The app reads the sensors without elevated access and never writes to them. If a Mac doesn’t report recognized core sensors, the menu bar keeps the plain icon.
+
+The **Temperatures** and **Cooling Pad** widgets need an app bundle. The standalone executable can’t provide them. Building the bundle requires macOS 14 or later and the Xcode Command Line Tools:
+
+```sh
+cargo build --release --locked
+macos/bundle.sh
+```
+
+Move `target/release/UnSynapsed.app` to **Applications** and open it once. Control-click the desktop, choose **Edit Widgets** and search for UnSynapsed. macOS refreshes the widgets about once a minute while the app runs. After ten minutes without new readings they show dashes and the time of the last one. The Cooling Pad widget shows the last target the app read. Open the pad’s page and choose **Refresh** after using its physical button.
+
+The app saves the last hour of temperatures and the pad target in `~/Library/Application Support/UnSynapsed-widget/`. The widgets run in a sandbox that can only read that folder.
 
 ### Linux device permissions
 

@@ -1,8 +1,9 @@
 //! A native menu bar item bound to the eframe main thread. Each action
 //! captures the exact choice the user saw, never an index into a later scan.
 mod temperatures;
+pub(crate) mod widgets;
 use super::{Item, desktop::Signals};
-use crate::i18n::tr;
+use crate::{catalog::vent::Reading, i18n::tr};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem};
 use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSSize, NSString};
@@ -95,6 +96,9 @@ impl Platform {
             b.setToolTip(Some(&NSString::from_str("UnSynapsed")));
             temperatures::notice(false);
         }
+    }
+    pub fn set_pad(&self, reading: Option<Reading>) {
+        widgets::set_pad(reading);
     }
     fn entry(&self, label: &str) -> Retained<NSMenuItem> {
         let entry = NSMenuItem::new(self.mtm);
