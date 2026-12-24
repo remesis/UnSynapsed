@@ -1,5 +1,6 @@
 //! Fan controls share a temperature chart but keep the units, limits,
 //! settings and verification for each controller and port separate.
+mod dashboard;
 use super::*;
 use crate::catalog::{
     Control, Value,
@@ -207,12 +208,21 @@ impl App {
             });
         }
         let idle = self.pending.is_none() && self.confirmation.is_none();
+        if pid == PAD {
+            dashboard::overview(ui, current, connected);
+        }
         ui.push_id(channel_key, |ui| {
             ui.add_enabled_ui(pid != PAD || !connected || idle, |ui| {
-                channel(ui, pid, &mut program, &mut plans.show_rpm)
+                if pid == PAD {
+                    dashboard::controls(ui, &mut program, current);
+                } else {
+                    channel(ui, pid, &mut program, &mut plans.show_rpm)
+                }
             });
         });
-        if let Some(v) = current {
+        if let Some(v) = current
+            && pid != PAD
+        {
             caption(ui, trf!("On device · {0}", notice(v.title())));
             if let Reading::Core { low, high, .. } = v {
                 caption(ui, trf!("Available   {0}–{1} RPM", low, high));
@@ -248,7 +258,7 @@ impl App {
         }
         let direct = pid == PAD
             && session.is_none()
-            && program.mode != Mode::Curve
+            && matches!(program.mode, Mode::Fixed | Mode::Auto)
             && matches!(
                 current,
                 Some(Reading::Pad { .. } | Reading::PadTargets { .. })
@@ -262,7 +272,8 @@ impl App {
             }
             // Changing units, names or curve points is local. Only a
             // completed single-channel preset or speed edit can reach the fan.
-            review = !plans.linked
+            review = pid != PAD
+                && !plans.linked
                 && program.mode != Mode::Curve
                 && current.is_some_and(|v| {
                     old.channels
@@ -331,19 +342,26 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if current.is_some_and(|v| v.allows(program.mode)) {
                 if direct {
-                    if let Some(v) = current
-                        && let Ok(target) = v.target(&program, None)
-                        && !v.same(target)
-                    {
-                        review |= command(ui, trf!("Apply saved {0}", notice(target.title()))).clicked();
-                    }
+                    let target = if program.mode == Mode::Fixed {
+                        format!("{} RPM", program.levels[program.fixed as usize])
+                    } else {
+                        tr(program.options(PAD)[program.index as usize]).to_owned()
+                    };
+                    let label = trf!("Apply {0}", target);
+                    review |= primary(ui,&label,true);
                 } else {
                     review |= command(ui, tr("Review fan settings")).clicked();
                 }
+            } else if pid==PAD && program.mode==Mode::Curve {
+                // The dashboard explains why the curve is unavailable.
             } else if matches!(current, Some(Reading::PadUnknown(_))) {
                 caption(ui, tr("Set a fixed speed or preset first. Curves need a verified fan setting to restore."));
             } else if current.is_some() {
                 caption(ui, tr("Check the current fan speed before changing it."));
+            }
+            if pid==PAD && session.is_none() {
+                if command(ui,tr("Refresh")).clicked(){ self.send(Job::Inspect(PAD)); }
+                if direct { ui.colored_label(Color32::from_gray(170),tr("Edits save to the profile. Apply to change the pad.")); }
             }
             if pid == PWM
                 && plans

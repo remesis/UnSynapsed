@@ -1,6 +1,6 @@
 //! A native menu bar item bound to the eframe main thread. Each action
 //! captures the exact choice the user saw, never an index into a later scan.
-mod temperatures;
+pub(crate) mod temperatures;
 pub(crate) mod widgets;
 use super::{Item, desktop::Signals};
 use crate::{catalog::vent::Reading, i18n::tr};

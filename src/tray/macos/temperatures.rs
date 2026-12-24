@@ -1,5 +1,5 @@
 //! CPU and GPU temperatures beside the menu bar icon. One background thread
-//! samples the sensors for the menu bar and the widgets.
+//! samples the sensors for the menu bar, the Performance chart and the widgets.
 //! AppKit objects stay on the main thread even when the window is hidden.
 use super::{widgets, *};
 use crate::catalog::system::cooling::{mac_sample, profile::Sensor};
@@ -19,11 +19,12 @@ use std::{
 /// CPU and GPU in tenths of a degree.
 pub(super) type Pair = [Option<u16>; 2];
 const EVERY: Duration = Duration::from_secs(2);
+const KEEP: Duration = Duration::from_secs(120);
 
 struct Display {
     status: Retained<NSStatusItem>,
     icon: Retained<NSImage>,
-    latest: Option<(Instant, Pair)>,
+    samples: Vec<(Instant, Pair)>,
     notice: bool,
     /// A Mac without readable sensors keeps the plain icon.
     supported: bool,
@@ -32,6 +33,12 @@ struct Display {
 thread_local! {
     static DISPLAY: RefCell<Option<Display>> = const { RefCell::new(None) };
 }
+/// The last two minutes, for the Performance page.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn history() -> Vec<(Instant, Pair)> {
+    DISPLAY.with_borrow(|v| v.as_ref().map(|d| d.samples.clone()).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Heat {
     Normal,
@@ -135,9 +142,10 @@ impl Display {
             return;
         };
         let pair = self
-            .latest
+            .samples
+            .last()
             .filter(|(t, _)| t.elapsed() < EVERY * 3)
-            .map_or([None, None], |(_, v)| v);
+            .map_or([None, None], |(_, v)| *v);
         self.status.setLength(NSVariableStatusItemLength);
         button.setTitle(&NSString::from_str(""));
         button.setImagePosition(NSCellImagePosition::ImageOnly);
@@ -161,7 +169,7 @@ pub(super) fn start(status: &Retained<NSStatusItem>, icon: &Retained<NSImage>) {
     DISPLAY.set(Some(Display {
         status: status.clone(),
         icon: icon.clone(),
-        latest: None,
+        samples: vec![],
         notice: false,
         supported: false,
         alive: alive.clone(),
@@ -190,7 +198,8 @@ pub(super) fn start(status: &Retained<NSStatusItem>, icon: &Retained<NSImage>) {
                             && Arc::ptr_eq(&d.alive, &token)
                         {
                             d.supported = true;
-                            d.latest = Some((stamp, pair));
+                            d.samples.retain(|(t, _)| t.elapsed() < KEEP);
+                            d.samples.push((stamp, pair));
                             d.paint();
                         }
                     });
