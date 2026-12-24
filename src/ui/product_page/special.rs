@@ -16,6 +16,22 @@ pub(super) fn windows_filter_hint(ui: &mut Ui, route: Route, pid: u16) {
     }
 }
 
+fn desktop_changed(error: &str) -> bool {
+    error.contains(local::DESKTOP_CHANGED)
+}
+
+/// Starting on a locked or elevated desktop can only fail.
+fn awaiting_desktop() -> bool {
+    #[cfg(windows)]
+    {
+        !unsynapsed_engine::TEST_SUPPORT && !crate::foreground::interactive()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn playback_caption(p: &Product, input: &str, caption: &local::Caption) -> String {
     use local::Caption;
     match caption {
@@ -165,7 +181,9 @@ impl App {
                 return false;
             }
             if let Some(e) = session.error() {
-                if session.automatic() {
+                if session.automatic() && desktop_changed(&e) {
+                    // Not a failure to remember. restore_playback resumes it.
+                } else if session.automatic() {
                     failures.push((*pid, e.clone()));
                     errors.push(format!(
                         "{} · Assignments saved. Local playback stopped. {e}",
@@ -188,6 +206,8 @@ impl App {
         }
         if !self.playback.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(180));
+        } else if awaiting_desktop() {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
@@ -852,5 +872,20 @@ fn wasd_selects_paired_axes_without_replacing_other_layers_or_diagonals() {
         assert_eq!(rules.len(), 4, "{warnings:?}");
         assert!(warnings.is_empty());
         assert_eq!(defaults, 0);
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_desktop_switch_is_retried_without_a_click() {
+        assert!(desktop_changed(local::DESKTOP_CHANGED));
+        assert!(desktop_changed(&format!(
+            "Could not isolate this keyboard’s wheel: {}",
+            local::DESKTOP_CHANGED
+        )));
+        assert!(!desktop_changed("Release the controls before testing"));
     }
 }

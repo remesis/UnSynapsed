@@ -27,10 +27,18 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Pod(crate::catalog::ble::pod::InputId),
-    Buttons { special: bool, media_wheel: bool },
-    Stick { eight: bool },
+    Buttons {
+        special: bool,
+        media_wheel: bool,
+    },
+    Stick {
+        eight: bool,
+    },
     Cooling(cooling::Buttons),
     Travel(travel::Selection),
+    /// The Tartarus V2 reports its keys on the boot keyboard interface in
+    /// standalone mode, out of reach of the Windows input filter.
+    Keypad,
 }
 
 // USB reads stay on the hardware thread. A slow/disconnected control
@@ -186,6 +194,8 @@ impl Driver {
         let p = PRODUCTS.get(&link.pid).context("Unknown device")?;
         let tx = if link.pid == 0x244 && matches!(mode, Mode::Travel(_)) {
             1
+        } else if link.pid == 0x22b && mode == Mode::Keypad {
+            0x1f
         } else {
             inputs::mode_tx(link.pid).context("Unknown input protocol")?
         };
@@ -197,6 +207,7 @@ impl Driver {
         match mode {
             Mode::Pod(_) => bail!("The Control Pod requires a paired Bluetooth connection"),
             Mode::Travel(_) => {}
+            Mode::Keypad => ensure!(link.pid == 0x22b, "Unsupported keypad"),
             Mode::Cooling(_) => bail!("Cooling pads only use individual button modes"),
             Mode::Buttons {
                 special,

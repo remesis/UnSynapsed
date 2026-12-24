@@ -225,8 +225,13 @@ impl Capture {
                     stick,
                 };
                 ensure!(plan.valid_for(pid), "Choose a supported keypad control");
+                // Switch before claiming the filter. Dropping the guard on a
+                // later error restores the original mode.
+                let mode = (cfg!(windows) && pid == 0x22b)
+                    .then(|| host.enter(pid, Mode::Keypad))
+                    .transpose()?;
                 return Ok(Self {
-                    mode: None,
+                    mode,
                     wheel: None,
                     pad: Some(Pad::open(pid, plan)?),
                     diagonal: (stick == Some(true)).then(diagonal::Filter::default),
@@ -257,7 +262,15 @@ impl Capture {
     pub(super) fn finish(mut self) -> Result<()> {
         #[cfg(windows)]
         if let Some(pad) = self.pad.take() {
-            return pad.finish();
+            // Release the filter first, then restore even if that failed.
+            let released = pad.finish();
+            let restored = self.mode.as_mut().map(Guard::finish).transpose();
+            return match (released, restored) {
+                (Err(e), Err(other)) => {
+                    Err(e.context(format!("Device mode restoration failed. {other:#}")))
+                }
+                (released, restored) => released.and(restored.map(drop)),
+            };
         }
         let mode = self.mode.as_mut().map(Guard::finish).transpose();
         #[cfg(windows)]

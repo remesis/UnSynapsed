@@ -449,3 +449,29 @@ fn depth_test_reads_assignment_and_restores_mode_on_profile_change() -> Result<(
     assert_eq!(state.borrow().writes, [3, 0]);
     Ok(())
 }
+
+#[test]
+fn tartarus_v2_keypad_borrows_driver_mode_and_restores_it() -> Result<()> {
+    for initial in [0, 3] {
+        let (dev, state) = link(0x22b, initial);
+        let mut session = Temporary::enter(dev, Mode::Keypad, deadline())?;
+        session.verify()?;
+        assert_eq!(state.borrow().mode, 3);
+        session.finish()?;
+        assert_eq!(state.borrow().mode, initial);
+        assert_eq!(
+            state.borrow().writes,
+            if initial == 3 { vec![] } else { vec![3, 0] }
+        );
+    }
+    // A lost acknowledgement must still be rolled back.
+    let (dev, state) = link(0x22b, 0);
+    state.borrow_mut().lose_enter_ack = true;
+    assert!(Temporary::enter(dev, Mode::Keypad, deadline()).is_err());
+    assert_eq!(state.borrow().mode, 0);
+    // No evidence for other keypads.
+    let (dev, state) = link(0x244, 0);
+    assert!(Temporary::enter(dev, Mode::Keypad, deadline()).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}

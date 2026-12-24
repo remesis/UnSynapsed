@@ -224,6 +224,8 @@ Open **Customize → Local playback** to see which assignments are on. If a keyb
 
 Shortcuts, mouse actions, media controls, disabled buttons and compatible macros are available according to the input and platform. Pair every press with a release. Fixed delays can be up to 60 seconds and random delays up to 5 seconds. A single wheel step has no held state. Commands and program launches never run from local macros.
 
+On Windows, local playback temporarily puts the Tartarus V2 in software mode, because its keys otherwise bypass the input filter. Stopping playback restores the previous mode.
+
 **Tartarus Pro and Tartarus V2** · Open **Customize → Local playback → Assign a control…** and choose **Key 01**. Select **Keyboard Function**, choose a key such as **F** and select **Save locally**. Wait for **Local playback · On**. In a text editor, check that Key 01 types just the assigned letter and that the number row on your regular keyboard still works normally.
 
 If Linux reported “This is not a separate keypad switch interface,” the assignment is already saved. A media control on the keypad can report the same arrow codes as its thumbstick. The app now checks for the keypad’s physical keys to distinguish the two. Close any other remapper using the keypad, release its controls and choose **Retry playback** if it remains inactive.

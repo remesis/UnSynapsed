@@ -246,38 +246,35 @@ impl Editor {
         let palette = matches!(name.as_str(), "Breathing" | "Starlight");
         let mut fill = picked.is_some();
         if palette {
-            ui.horizontal_wrapped(|ui| {
-                if self.mode() != "Random" {
-                    ui.vertical(|ui| self.color(ui, "Color", [0, 255, 0], fill));
-                    ui.vertical(|ui| {
-                        let mut two = self.mode() == "Two colors";
-                        if ui.checkbox(&mut two, tr("Color 2")).changed() {
-                            self.0.insert(
-                                "Color Mode",
-                                Preference::Choice(
-                                    if two { "Two colors" } else { "One color" }.into(),
-                                ),
-                            );
-                            fill = true;
-                        }
-                        if two {
-                            self.color(ui, "Second Color", [0, 0, 255], fill);
-                        }
-                    });
-                }
-                let mut random = self.mode() == "Random";
-                if ui.checkbox(&mut random, tr("Random color")).changed() {
-                    self.0.insert(
-                        "Color Mode",
-                        Preference::Choice(if random { "Random" } else { "One color" }.into()),
-                    );
-                    if !random {
-                        self.0
-                            .entry("Color")
-                            .or_insert(Preference::Color([0, 255, 0]));
+            // One row per choice, so Color 2 lines up under Color 1.
+            if self.mode() != "Random" {
+                self.color(ui, "Color", [0, 255, 0], fill);
+                ui.horizontal_wrapped(|ui| {
+                    let mut two = self.mode() == "Two colors";
+                    if ui.checkbox(&mut two, tr("Color 2")).changed() {
+                        self.0.insert(
+                            "Color Mode",
+                            Preference::Choice(if two { "Two colors" } else { "One color" }.into()),
+                        );
+                        fill = true;
                     }
+                    if two {
+                        self.color(ui, "Second Color", [0, 0, 255], fill);
+                    }
+                });
+            }
+            let mut random = self.mode() == "Random";
+            if ui.checkbox(&mut random, tr("Random color")).changed() {
+                self.0.insert(
+                    "Color Mode",
+                    Preference::Choice(if random { "Random" } else { "One color" }.into()),
+                );
+                if !random {
+                    self.0
+                        .entry("Color")
+                        .or_insert(Preference::Color([0, 255, 0]));
                 }
-            });
+            }
         } else if matches!(name.as_str(), "Reactive" | "Ripple")
             || name == "Static" && (!can_select_static || !self.0.contains_key("Color"))
         {

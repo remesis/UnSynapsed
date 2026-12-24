@@ -566,7 +566,9 @@ impl App {
                     Job::Boss(_) => temporary && pid == crate::product::boss::MODEL,
                     Job::Button(target, _) => temporary && target.pid == pid,
                     Job::StoreButton(plan) => plan.target().pid == pid,
-                    Job::Inspect(id) => temporary && *id == pid,
+                    Job::Inspect(id) => {
+                        temporary && *id == pid && !hardware::reads_in_software_mode(pid)
+                    }
                     Job::Pair(..) | Job::Unpair(..) => temporary,
                     _ => false,
                 };

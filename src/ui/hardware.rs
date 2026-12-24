@@ -696,6 +696,7 @@ impl App {
             .playback
             .get(&pid)
             .is_some_and(|s| s.replacing() != 0 && s.needs_mode())
+            && !reads_in_software_mode(pid)
         {
             self.hardware.message = "Stop local replacement to refresh hardware settings.".into();
             return;
@@ -5280,4 +5281,10 @@ mod calibration_tests {
         prefs.insert(tracking_key("Landing Distance"), Preference::Number(26));
         assert_eq!(saved_tracking(&prefs, true), None);
     }
+}
+
+/// Reading this keypad was verified while playback holds it in software
+/// mode. Stopping playback for every read would leave lighting unreadable.
+pub(super) fn reads_in_software_mode(pid: u16) -> bool {
+    pid == 0x22b
 }

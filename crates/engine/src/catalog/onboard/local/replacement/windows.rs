@@ -186,7 +186,8 @@ fn volume(step: i8) -> Result<()> {
 pub(in crate::catalog::onboard::local) fn check_desktop() -> Result<()> {
     ensure!(
         crate::foreground::interactive(),
-        "The Windows desktop changed. Local playback stopped."
+        "{}",
+        super::super::DESKTOP_CHANGED
     );
     Ok(())
 }

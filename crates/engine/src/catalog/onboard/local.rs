@@ -9,6 +9,9 @@ use super::{
 use crate::{bindings::Sequence, game_keys::depth::Mappings, model::Library, product::Assignment};
 use anyhow::{Context, Result, ensure};
 pub use automatic::Automatic;
+/// Reported when the lock screen, a UAC prompt or another user takes over.
+/// Saved playback can safely start again once the desktop returns.
+pub const DESKTOP_CHANGED: &str = "The Windows desktop changed. Local playback stopped.";
 use std::{
     collections::BTreeMap,
     sync::{

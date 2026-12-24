@@ -90,6 +90,7 @@ impl App {
             || self.editor.game_take.is_some()
             || self.pending.is_some()
             || self.local_approvals().is_empty()
+            || awaiting_desktop()
         {
             return;
         }
