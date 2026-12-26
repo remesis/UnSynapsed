@@ -16,6 +16,8 @@ struct State {
     last_write_mode: bool,
     clobber_sibling: bool,
     bad_layer: bool,
+    via: Option<u16>,
+    allow_live: bool,
 }
 
 struct Device {
@@ -25,11 +27,14 @@ struct Device {
 }
 
 impl Transport for Device {
+    fn paired_receiver(&self) -> Option<(u16, bool)> {
+        self.state.borrow().via.map(|id| (id, false))
+    }
     fn send(&mut self, cmd: &[u8; 90]) -> Result<()> {
         let mut state = self.state.borrow_mut();
         self.reply = *cmd;
         self.reply[0] = 2;
-        if matches!(self.pid, TRINITY | 0x8f | 0x90 | 0x99) && cmd[6] != 2 {
+        if matches!(self.pid, TRINITY | 0x8f | 0x90 | 0x99 | MOUSE_PID | 0xa8) && cmd[6] != 2 {
             match (cmd[1], cmd[5], cmd[6], cmd[7]) {
                 (tx, 4, 0, 0x87) => {
                     assert_eq!(tx, if self.pid == TRINITY { 0xff } else { 0x1f });
@@ -44,7 +49,7 @@ impl Transport for Device {
             }
         } else {
             assert_eq!(cmd[6], 2);
-            if matches!(self.pid, TRINITY | 0x8f | 0x90) && cmd[7] == 0x8c {
+            if matches!(self.pid, TRINITY | 0x8f | 0x90 | MOUSE_PID | 0xa8) && cmd[7] == 0x8c {
                 assert!(cmd[1] < 31);
             } else {
                 assert_eq!(cmd[1], spec(self.pid).unwrap().tx);
@@ -55,12 +60,12 @@ impl Transport for Device {
             match self.pid {
                 TRINITY => self.reply[8..14].copy_from_slice(&[5, 1, 11, 12, 52, 53]),
                 0x8f | 0x90 | 0x99 => self.reply[8..13].copy_from_slice(&[4, 1, 3, 9, 10]),
-                MOUSE_PID => self.reply[8..11].copy_from_slice(&[2, 1, 65]),
+                MOUSE_PID | 0xa8 => self.reply[8..12].copy_from_slice(&[3, 1, 64, 65]),
                 _ => panic!("Unexpected button inventory"),
             }
         } else if cmd[6] == 2 {
             let expected = match self.pid {
-                TRINITY | 0x8f | 0x90 | 0x99 | MOUSE_PID | 0xa4c => 0x0c,
+                TRINITY | 0x8f | 0x90 | 0x99 | MOUSE_PID | 0xa8 | 0xa4c => 0x0c,
                 0x266 => 0x12,
                 _ => 0x0d,
             };
@@ -70,7 +75,7 @@ impl Transport for Device {
                 assert_eq!(address[2], 0);
             }
             if cmd[7] & 0x80 == 0 {
-                assert_ne!(address[0], 0);
+                assert!(address[0] != 0 || state.allow_live);
                 state.writes.push(cmd[8..18].try_into()?);
                 state.actions.insert(address, cmd[11..18].try_into()?);
                 if state.clobber_sibling {
@@ -395,7 +400,7 @@ fn trinity_diagnostic_checks_dpi_and_tilts_and_never_prints_actions() {
     assert!(summary.contains("[1, 53, 1] verified"));
     assert!(!summary.contains("212"));
     assert!(state.borrow().writes.is_empty());
-    let (link, state) = device(MOUSE_PID);
+    let (link, state) = device(0x00aa);
     assert!(
         Session(Some((link, vec![])), None, Some(1))
             .button_layer_diagnostic()
@@ -694,6 +699,181 @@ fn verifying_a_live_switch_decodes_the_assignment_after_both_depths() -> Result<
     assert!(verify_key(&mut l, 1, 9, 5).is_err());
     state.borrow_mut().bad_layer = true;
     assert!(verify_key(&mut l, 1, 9, 4).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+fn zero_mode(_: usize, reply: &mut [u8; 90]) {
+    reply[10] = 0;
+}
+
+#[test]
+fn v2_fixed_mode_requires_a_different_switch_in_this_bank() -> Result<()> {
+    use crate::catalog::buttons::Target;
+    let normal = [2, 2, 0, 4, 0, 0, 0];
+    let shift = [2, 2, 0, 5, 0, 0, 0];
+    let next = [2, 2, 0, 6, 0, 0, 0];
+    for (pid, via) in [
+        (0xa7, None),
+        (0xa8, None),
+        (0xa8, Some(0x00a4)),
+        (0xa8, Some(0x00cf)),
+        (0xa8, Some(0x00f1)),
+    ] {
+        let (mut link, state) = device(pid);
+        {
+            let mut state = state.borrow_mut();
+            state.via = via;
+            state.alter_read = Some(zero_mode);
+            state.allow_live = true;
+            for layer in 0..=1 {
+                state.actions.insert([0, 65, layer], normal);
+                state.actions.insert([0, 64, layer], normal);
+            }
+            // A different slot with good data cannot validate this bank.
+            state.actions.insert([1, 64, 1], shift);
+        }
+        let target = Target {
+            pid,
+            id: 65,
+            shift: true,
+        };
+        assert!(target.live_read(&mut link).is_err());
+        // Neither stale padding nor a changed length proves the selector.
+        for insufficient in [[2, 1, 0, 4, 0, 0, 0], [2, 2, 0, 4, 0, 0, 1]] {
+            state.borrow_mut().actions.insert([0, 64, 1], insufficient);
+            assert!(target.live_read(&mut link).is_err());
+        }
+        assert!(state.borrow().writes.is_empty());
+        state.borrow_mut().actions.insert([0, 64, 1], shift);
+        let before = target.live_read(&mut link)?;
+        assert_eq!(before.action, normal);
+        assert_eq!(before.other, Some(normal));
+        assert_eq!(target.put(&mut link, before, next)?, next);
+        assert_eq!(state.borrow().actions[&[0, 65, 0]], normal);
+        // Restoring the same assignment on both layers is safe only if
+        // another independent difference remains on this mouse.
+        state.borrow_mut().actions.insert([0, 64, 1], normal);
+        let before = target.live_read(&mut link)?;
+        assert!(target.put(&mut link, before, normal).is_err());
+        assert_eq!(state.borrow().writes.len(), 1);
+        state.borrow_mut().actions.insert([0, 64, 1], shift);
+        let before = target.live_read(&mut link)?;
+        assert_eq!(target.put(&mut link, before, normal)?, normal);
+        let state = state.borrow();
+        assert_eq!(state.writes.len(), 2);
+        assert!(state.writes.iter().all(|row| row[..3] == [0, 65, 1]));
+        assert!(state.reads.iter().all(|(tx, a)| *tx < 31 && a[0] == 0));
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_fixed_mode_never_reuses_a_review_for_the_write_or_a_macro_upload() -> Result<()> {
+    for slot in [1, 2] {
+        let (mut link, state) = device(MOUSE_PID);
+        let layers = edit("side-3-KEY_2", ActionKind::Shortcut, 6);
+        let original = [2, 2, 0, 4, 0, 0, 0];
+        let different = [1, 1, 8, 0, 0, 0, 0];
+        {
+            let mut st = state.borrow_mut();
+            st.alter_read = Some(zero_mode);
+            for layer in 0..=1 {
+                st.actions.insert([slot, 65, layer], original);
+                st.actions.insert([slot, 64, layer], original);
+            }
+        }
+        assert!(review_stored(&mut link, 0x1f, slot, &layers).is_err());
+        state.borrow_mut().actions.insert([slot, 64, 1], different);
+        let plan = review_stored(&mut link, 0x1f, slot, &layers)?;
+        state.borrow_mut().actions.insert([slot, 64, 1], original);
+        assert!(
+            plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))
+                .is_err()
+        );
+        assert!(state.borrow().writes.is_empty());
+        state.borrow_mut().actions.insert([slot, 64, 1], different);
+        plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))?;
+        assert_eq!(state.borrow().writes, [[slot, 65, 0, 2, 2, 0, 6, 0, 0, 0]]);
+        assert_eq!(state.borrow().actions[&[slot, 65, 1]], original);
+        let snapshot = snapshot_keys(&mut link, slot, &mut vec![])?;
+        assert_eq!(snapshot[0]["side-3-KEY_2"].binding.value, 6);
+        assert_eq!(snapshot[1]["side-3-KEY_2"].binding.value, 4);
+        assert!(reserved(&mut link, 0x1f, &[slot]).is_err());
+        assert_eq!(state.borrow().writes.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_diagnostic_is_read_only_on_direct_and_receiver_routes() {
+    for (pid, via) in [(0x00a7, None), (0x00a8, None), (0x00a8, Some(0x00a4))] {
+        let (link, state) = device(pid);
+        state.borrow_mut().via = via;
+        state.borrow_mut().alter_read = Some(zero_mode);
+        state
+            .borrow_mut()
+            .actions
+            .insert([1, 65, 1], [3, 3, 212, 213, 214, 0, 0]);
+        let report = crate::catalog::Session(Some((link, vec![])), None, Some(1))
+            .button_layer_diagnostic()
+            .unwrap();
+        assert!(report.contains("[1, 65, 1] verified pair (fixed mode)"));
+        assert!(report.contains("[0, 65, 1] fixed mode, no independent difference"));
+        assert!(!report.contains("212"));
+        assert!(state.borrow().writes.is_empty());
+    }
+    for (pid, via) in [(0x00a7, 0x00a4), (0x00a8, 0xffff), (0x90, 0x00a4)] {
+        let (link, state) = device(pid);
+        state.borrow_mut().via = Some(via);
+        assert!(
+            crate::catalog::Session(Some((link, vec![])), None, Some(1))
+                .button_layer_diagnostic()
+                .is_none()
+        );
+        assert!(state.borrow().reads.is_empty());
+    }
+}
+
+#[test]
+fn ordinary_v2_display_does_not_approve_a_write_on_flat_banks() -> Result<()> {
+    use crate::catalog::buttons::Target;
+    let (mut link, state) = device(MOUSE_PID);
+    state.borrow_mut().alter_read = Some(zero_mode);
+    let target = Target {
+        pid: MOUSE_PID,
+        id: 65,
+        shift: false,
+    };
+    assert_eq!(target.inspect(&mut link)?, [0; 7]);
+    assert_eq!(state.borrow().reads.len(), 2);
+    assert!(target.live_read(&mut link).is_err());
+    let shifted = Target {
+        shift: true,
+        ..target
+    };
+    assert!(shifted.inspect(&mut link).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn v2_review_rejects_two_changes_that_would_erase_all_layer_evidence() -> Result<()> {
+    let (mut link, state) = device(MOUSE_PID);
+    let mut changes = edit("side-3-KEY_1", ActionKind::Shortcut, 6);
+    changes[0].append(&mut edit("side-3-KEY_2", ActionKind::Shortcut, 6)[0]);
+    {
+        let mut st = state.borrow_mut();
+        st.alter_read = Some(zero_mode);
+        for id in [64, 65] {
+            st.actions.insert([1, id, 0], [2, 2, 0, 4, 0, 0, 0]);
+            st.actions.insert([1, id, 1], [2, 2, 0, 6, 0, 0, 0]);
+        }
+    }
+    let result = review_stored(&mut link, 0x1f, 1, &changes);
+    assert!(matches!(result, Err(e) if e.to_string().contains("Cannot distinguish")));
+    changes[0].remove("side-3-KEY_2");
+    review_stored(&mut link, 0x1f, 1, &changes)?;
     assert!(state.borrow().writes.is_empty());
     Ok(())
 }

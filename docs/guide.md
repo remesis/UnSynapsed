@@ -877,6 +877,7 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
 | `UnSynapsed --read-controls 02A7` | Checks actuation, Rapid Trigger and Continuous Rapid Trigger on a wired Huntsman V3 Pro Tenkeyless. The switch checks report counts and availability, without individual settings or profile names. Use `02A6` for the full-size keyboard or `02B0` for the Mini. |
 | `UnSynapsed --read-controls 0067` | Checks both layers of the Naga Trinity’s wheel tilts and sensitivity buttons in slot 1 and the active slot. “Verified pair (fixed mode)” means both requests gave consistent results in both orders, with the same mode byte. The report omits assignments. |
+| `UnSynapsed --read-controls 00A7` | Checks a wired Naga V2 Pro. Use `00A8` for its own receiver or `00A8 --via 00A4` for the original Mouse Dock Pro. The layer check compares Standard and HyperShift without printing assigned keys. Leave the mouse awake on the same profile. |
 | `UnSynapsed --inventory` | Lists Razer product IDs, names, controls, interfaces and usages. For unknown or shared IDs, check the reported USB product label and revision before sharing the output. It sends no configuration commands. |
 | `UnSynapsed --status` | Reads the connected USB list, V2 charge and verified V3 dock pairing. No writes. |
 | `UnSynapsed --check-device PID` | Checks one dedicated route, including the active settings, live bindings, both layers of all five saved profiles and macro references. It refuses USB writes and exits with an error on incomplete reads. Use 00F1 for Mouse Dock V2 Pro, 00E7 for V3 USB or 00E8 for its receiver. |
@@ -893,7 +894,11 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 
 The [native checks](../CONTRIBUTING.md#checks-and-test-builds) run formatting, Clippy and tests on Windows, Ubuntu and macOS for code changes ready for review. Drafts run on Ubuntu and documentation-only changes get a quick diff check. CI fetches locked Rust dependencies before switching Cargo to offline mode. Code pushes to `main` also produce unsigned release candidates. Hardware tests, signing and publication are separate steps.
 
-**The Naga V2 Pro uses experimental catalog controls.** Windows checks read DPI, polling, charge status, battery threshold, standard tracking distance and two live zones on a wired V2. No V2 hardware writes were tested. The V3 and dock share a connection. A dash means the battery level is unknown. The dock Pairing tab checks existing pairing and opens the pairing utility. Cloud modules, system notifications and account services are unavailable.
+**The Naga V2 Pro uses experimental catalog controls.** Windows checks read DPI, polling, charge status, battery threshold, standard tracking distance and two live zones on a wired V2. A separate wired check changed, read back and restored one button on the unattached six-button plate without changing either saved slot. The physical press and the new layer checks through a receiver still need testing.
+
+Some V2 firmware reports Standard for both layers. When that happens, UnSynapsed checks the replies in both orders. If both actions match, another button in that same live or saved profile must demonstrate that the layers work independently before an edit. A fixed layer reply still blocks new onboard macro allocation.
+
+The V3 and dock share a connection. A dash means the battery level is unknown. The dock Pairing tab checks existing pairing and opens the pairing utility. Cloud modules, system notifications and account services are unavailable.
 
 The Windows hardware pass used a Naga V3 Pro connected through a Mouse Dock V2 Pro. A read-only scan covered all 33 switches across both layers on the live mapping and five saved profiles. Some reports echoed a stale layer or payload length. The allocation scan reserves every macro ID it sees across repeated reads. Automatic cleanup requires exact assignment reports and stops if they are ambiguous.
 

@@ -37,7 +37,7 @@ pub struct Target {
 struct LiveReading {
     action: [u8; 7],
     other: Option<[u8; 7]>,
-    fixed_mode: bool,
+    fixed_mode: Option<u8>,
 }
 
 pub struct Edit {
@@ -168,7 +168,7 @@ impl Target {
                 return Ok(LiveReading {
                     action: stored,
                     other: None,
-                    fixed_mode: false,
+                    fixed_mode: None,
                 });
             }
         }
@@ -180,8 +180,14 @@ impl Target {
             link.pid == self.pid && self.id != 1,
             "Wrong mouse or protected input"
         );
-        if before.fixed_mode {
-            stored::distinct(self.id, value, before.other.context("Missing mouse layer")?)?;
+        if let Some(mode) = before.fixed_mode {
+            self.check_live_pair(
+                link,
+                mode,
+                before.action,
+                before.other.context("Missing mouse layer")?,
+                value,
+            )?;
         }
         let mut args = [0; 10];
         args[..3].copy_from_slice(&self.address());
@@ -332,7 +338,7 @@ impl Session {
             ..
         }) = change
         else {
-            return target.read(link);
+            return target.inspect(link);
         };
         ensure!(
             upload.is_none() && binding.kind != ActionKind::SavedSetting,
@@ -419,7 +425,7 @@ mod tests {
     }
     impl Transport for Mouse {
         fn send(&mut self, cmd: &[u8; 90]) -> Result<()> {
-            let paired = matches!(self.target.pid, 0x8f | 0x90);
+            let paired = matches!(self.target.pid, 0x8f | 0x90 | 0xa7 | 0xa8);
             if paired && cmd[6..8] == [2, 0x8c] {
                 assert!(cmd[1] < 31);
             } else {
@@ -435,7 +441,16 @@ mod tests {
                 },
                 (2, 0x8c) => {
                     assert_eq!(cmd[5], 10);
-                    assert_eq!(cmd[8..10], self.target.address()[..2]);
+                    if matches!(cmd[9], 1 | 65)
+                        && self.target.id == 9
+                        && self.mode == Response::ClobberOther
+                    {
+                        // Other inventoried buttons also ignore the selector.
+                        assert!(matches!(self.target.pid, 0xa7 | 0xa8));
+                        assert_eq!(cmd[8], 0);
+                    } else {
+                        assert_eq!(cmd[8..10], self.target.address()[..2]);
+                    }
                     let other = cmd[10] != u8::from(self.target.shift);
                     assert!(!other || paired && cmd[10] <= 1);
                     self.reads += 1;
@@ -665,7 +680,7 @@ mod tests {
     #[test]
     fn horizontal_scroll_writes_the_switch_and_verifies_the_direction_on_both_routes() -> Result<()>
     {
-        for pid in [0x8f, 0x90, 0x99] {
+        for pid in [0x8f, 0x90, 0x99, 0xa7, 0xa8] {
             for (id, value) in [(9, 104), (10, 105), (52, 104), (53, 105), (3, 104)] {
                 let target = Target {
                     pid,
@@ -692,7 +707,7 @@ mod tests {
 
     #[test]
     fn live_layer_recovery_needs_stable_actions_and_an_unchanged_sibling() -> Result<()> {
-        for pid in [0x8f, 0x90, 0x99] {
+        for pid in [0x8f, 0x90, 0x99, 0xa7, 0xa8] {
             for shift in [false, true] {
                 let t = Target { pid, id: 9, shift };
                 let (mut s, writes) = for_target(t, Response::DelayedLayer);
@@ -718,7 +733,7 @@ mod tests {
 
     #[test]
     fn local_wheel_trigger_verifies_both_layers_without_a_horizontal_mouse_code() -> Result<()> {
-        for pid in [0x8f, 0x90] {
+        for pid in [0x8f, 0x90, 0xa7, 0xa8] {
             for (id, usage) in [(9, 104), (10, 105)] {
                 let t = Target {
                     pid,
