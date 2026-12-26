@@ -268,6 +268,35 @@ impl App {
         }
         Ok((pid, config))
     }
+    // A Windows filter checks whether the physical device can be isolated.
+    // A program link can sometimes use the same profile's ordinary keys.
+    // Check the real plan once on request, without opening or approving a link.
+    #[cfg(windows)]
+    pub(in crate::ui) fn windows_input_report(&self, pid: u16, report: String) -> String {
+        if let Some(p) = PRODUCTS.get(&pid)
+            && p.family == "Keypad"
+            && crate::catalog::onboard::keypad::supported(pid)
+            && self.linked_permitted()
+            && !self.linked_inputs_paused()
+            && !self.hardware.radios.contains_key(&pid)
+            && let Some(set) = self.library.products.get(&p.model)
+            && let Ok((connection, config)) = self.input_plan(
+                &LocalKeys {
+                    model: p.model,
+                    profile: set.selected.clone(),
+                },
+                false,
+                false,
+            )
+            && connection == pid
+            && !config.assigned().is_empty()
+        {
+            return format!(
+                "{report}\n\nLinked Games → Local profiles can remap ordinary keys without a device filter. Review this profile first. These mappings affect all keyboards while the linked app has focus. Some games ignore software input."
+            );
+        }
+        report
+    }
     fn linked_plan(&self, game: &Game) -> Result<(u16, Config)> {
         let input = |key: &LocalKeys, mouse| {
             self.input_plan(key, mouse, mouse && game.local_dpi)

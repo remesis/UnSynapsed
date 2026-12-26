@@ -11,6 +11,14 @@ use std::time::{Duration, Instant};
 
 pub(super) const LEGACY_MACRO_HINT: &str = "M1–M5 normally send F13–F17 during playback. Those keys on other keyboards may trigger the same actions. Some Fn shortcuts may change while the program has focus.";
 
+// On the Tartarus Pro (0244), reading even one switch changes the output
+// of the entire 20-key grid. A regular key link never enters this mode.
+// https://github.com/openrazer/openrazer/issues/2916
+const KEYPAD_TRAVEL_WARNING: &str = "Travel mode can disable normal input from all 20 main keys, even outside the game. Stop the test or playback to restore them. Reconnect the keypad if needed.";
+fn keypad_travel_warning(ui: &mut Ui) {
+    ui.colored_label(Color32::from_rgb(243, 185, 76), tr(KEYPAD_TRAVEL_WARNING));
+}
+
 #[derive(Default)]
 pub(super) struct State {
     selected: Option<String>,
@@ -174,6 +182,9 @@ impl App {
             if stop {
                 self.stop_local_keys();
                 return;
+            }
+            if s.pid == 0x0244 && s.config.travel.is_some() {
+                keypad_travel_warning(ui);
             }
             if let Some(test) = testing {
                 caption(
@@ -343,18 +354,16 @@ impl App {
                         ui.label(line);
                     }
                 }
-                caption(
-                    ui,
-                    if p.pid == 0x244 {
-                        tr(
-                            "Testing temporarily reads keypad travel. Stop to restore the standard input mode.",
-                        )
-                    } else {
+                if p.pid == 0x0244 {
+                    keypad_travel_warning(ui);
+                } else {
+                    caption(
+                        ui,
                         tr(
                             "Testing temporarily reads switch travel. Stop to return to onboard mode. Saved keys stay on the keyboard.",
-                        )
-                    },
-                );
+                        ),
+                    );
+                }
                 let quiet = plan
                     .quiet_keys()
                     .map(crate::bindings::key_name)
@@ -526,7 +535,10 @@ impl App {
 
     pub(super) fn controller_test(&mut self, ui: &mut Ui, p: &Product) {
         use crate::game_keys::pad::Port;
-        if self.game_keys.tester.is_some() {
+        if let Some(test) = &self.game_keys.tester {
+            if test.pid == 0x0244 {
+                keypad_travel_warning(ui);
+            }
             if command(ui, tr("Stop test")).clicked() {
                 self.end_pad_test();
             }
@@ -573,12 +585,20 @@ impl App {
             );
             return;
         }
-        caption(
-            ui,
-            tr(
-                "Read key travel for 90 seconds in temporary software mode. No virtual controller is opened. Stop restores onboard mode.",
-            ),
-        );
+        if p.pid == 0x0244 {
+            keypad_travel_warning(ui);
+            caption(
+                ui,
+                tr("Read key travel for up to 90 seconds. No virtual controller is opened."),
+            );
+        } else {
+            caption(
+                ui,
+                tr(
+                    "Read key travel for 90 seconds in temporary software mode. No virtual controller is opened. Stop restores onboard mode.",
+                ),
+            );
+        }
         if ui
             .add_enabled(
                 self.pending.is_none() && !self.product.assigning(),
@@ -598,5 +618,150 @@ impl App {
                 Err(e) => self.info(e.to_string()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game_input::quick::Quick;
+
+    #[test]
+    fn tartarus_grid_warning_is_visible_before_both_travel_tests() -> anyhow::Result<()> {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        for pid in [0x0244, 0x02cf] {
+            let p = &PRODUCTS[&pid];
+            app.hardware.connected = vec![pid];
+            Quick::Movement.set(p, app.library.products.entry(pid).or_default(), true)?;
+            for &language in Language::ALL {
+                language.activate();
+                configure_fonts(&ctx);
+                let warning = tr(KEYPAD_TRAVEL_WARNING);
+                assert_eq!(
+                    warning == KEYPAD_TRAVEL_WARNING,
+                    language == Language::English
+                );
+                for controller in [false, true] {
+                    // The real controller tester sits in a card beside its
+                    // preview. Keep 192 points of content after the padding.
+                    let width = if controller { 240. } else { 460. };
+                    let output = offscreen_frame(
+                        &ctx,
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1240.))),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if controller {
+                                card(ui, |ui| app.controller_test(ui, p))
+                            } else {
+                                app.key_session_card(ui, p)
+                            }
+                        },
+                    );
+                    let texts = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            Shape::Text(t) => Some(t),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    let find = |label: &str| {
+                        texts
+                            .iter()
+                            .find(|t| t.galley.text() == label)
+                            .map(|t| t.visual_bounding_rect())
+                    };
+                    let alert = find(warning);
+                    assert_eq!(
+                        alert.is_some(),
+                        pid == 0x0244,
+                        "{pid:04X} {language:?} controller={controller}"
+                    );
+                    if let Some(rect) = alert {
+                        assert!(
+                            rect.left() >= 0. && rect.right() <= width,
+                            "{language:?} {rect:?}"
+                        );
+                        if controller {
+                            let button = find(tr("Start test")).expect("missing controller test");
+                            assert!(rect.bottom() < button.top());
+                        }
+                    }
+                }
+            }
+        }
+        Language::English.activate();
+        assert!(app.game_keys.armed.is_none() && app.game_keys.tester.is_none());
+        assert!(app.pending.is_none() && app.playback.is_empty());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_support_only_suggests_usable_tartarus_key_links() -> anyhow::Result<()> {
+        let mut app = App::workspace(&Context::default());
+        let report = "Keypad, wheel and thumbstick\nNo compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.";
+        let suggested = |app: &App, pid| app.windows_input_report(pid, report.into()) != report;
+        for pid in [0x022b, 0x0244, 0x02eb, 0x0113, 0x0053, 0x02d7] {
+            app.hardware.connected = vec![pid];
+            app.library.products.entry(pid).or_default();
+            assert!(!suggested(&app, pid));
+            for key in [
+                "KEY_1",
+                "KEY_CAPS_LOCK",
+                "KEY_LEFT_SHIFT",
+                "KEY_LEFT_ALT",
+                "KEY_UP_ARROW",
+                "ScrollButton",
+                "ScrollDown",
+            ] {
+                let set = app.library.products.get_mut(&pid).unwrap();
+                let keys = &mut set.entries.get_mut(&set.selected).unwrap()[0];
+                keys.clear();
+                keys.insert(
+                    key.into(),
+                    crate::product::Assignment {
+                        binding: Binding::new(ActionKind::Shortcut),
+                        name: None,
+                    },
+                );
+                assert_eq!(
+                    suggested(&app, pid),
+                    matches!(pid, 0x022b | 0x0244) && key == "KEY_1",
+                    "{pid:04X} {key}"
+                );
+            }
+        }
+        let pid = 0x0244;
+        app.hardware.connected = vec![pid];
+        let set = app.library.products.get_mut(&pid).unwrap();
+        set.entries.get_mut(&set.selected).unwrap()[0].insert(
+            "KEY_1".into(),
+            crate::product::Assignment {
+                binding: Binding::new(ActionKind::Shortcut),
+                name: None,
+            },
+        );
+        // A skipped wheel need not hide an ordinary key. Travel, in contrast,
+        // requires a separate session and cannot be approved as a key link.
+        assert!(suggested(&app, pid));
+        app.hardware.connected.push(pid);
+        assert!(!suggested(&app, pid));
+        app.hardware.connected.clear();
+        assert!(!suggested(&app, pid));
+        app.hardware.connected.push(pid);
+        Quick::Movement.set(
+            &PRODUCTS[&pid],
+            app.library.products.get_mut(&pid).unwrap(),
+            true,
+        )?;
+        assert!(!suggested(&app, pid));
+        assert!(app.game_links().is_empty() && app.game_keys.linked.is_empty());
+        assert!(app.pending.is_none() && app.playback.is_empty());
+        Ok(())
     }
 }

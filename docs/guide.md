@@ -269,6 +269,8 @@ On Windows, some Tartarus V2 installations filter only the extended keyboard int
 
 **Tartarus Pro and Tartarus V2** · Open **Customize → Local playback → Assign a control…** and choose **Key 01**. Select **Keyboard Function**, choose a key such as **F** and select **Save locally**. Wait for **Local playback · On**. In a text editor, check that Key 01 types just the assigned letter and that the number row on your regular keyboard still works normally.
 
+**Tartarus Pro (`0244`)** · Testing switch travel for actuation or controller assignments can suspend normal typing on **all 20 main keys**, even if you selected only one. During playback, switching away from the game stops the assigned output but can leave the keypad in travel mode. Choose **Stop** in **Local key playback** or **Stop test** in the controller tester. If the app closed unexpectedly or the keys still do not type normally, unplug the keypad and reconnect it. This [whole-keypad mode](https://github.com/openrazer/openrazer/issues/2916) is separate from ordinary key assignments.
+
 If Linux reported “This is not a separate keypad switch interface,” the assignment is already saved. A media control on the keypad can report the same arrow codes as its thumbstick. The app now checks for the keypad’s physical keys to distinguish the two. Close any other remapper using the keypad, release its controls and choose **Retry playback** if it remains inactive.
 
 **Thumbsticks** · 4-way can press two cardinal directions together. 8-way gives each diagonal its own action. Selecting a direction replaces the whole stick. Default directions use navigation keys. Uncheck a direction to leave it inactive. On a supported analog keypad, local playback temporarily uses digital output. **Read device mode → Change device mode** is a separate explicit change to the device-wide report mode and the runtime mapping in profile 1. Choose **Analog** there to return to joystick output.
@@ -304,6 +306,8 @@ The check reads driver information without opening the controls or changing the 
 Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. **UnSynapsed Controls** is a development driver. There is no signed driver download. The app does not install drivers.
 
 If **Check Windows support** detects a compatible Razer filter, Synapse can stay closed. If only the keys and thumbstick pass, test them without a wheel assignment. Removing the filter can stop those remaps from working. **No compatible filter found** means the assignment stays saved but inactive and the control keeps its original action. **Keep original actions too**, where offered, lets the native action run alongside the new one.
+
+**Tartarus V2 or Pro without a filter** · For ordinary keys, save a profile without switch travel settings. In [Linked Games](#linked-games), choose the program and select the keypad profile under **Local profiles**. Review the assignments and skipped controls before enabling the link. While that program has focus, mapping **Key 01** to **F** also turns the regular keyboard’s **1** into **F**. The wheel, thumbstick, modifier keys and Caps Lock are unavailable through this option. Some games ignore software input.
 
 Locking Windows or switching desktops stops playback. Release the controls and repeat the test after returning to your desktop. If the app shuts down unexpectedly while the wheel is in software mode, reconnect the keyboard to restore its usual wheel behavior.
 

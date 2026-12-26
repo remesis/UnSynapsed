@@ -874,7 +874,7 @@ impl App {
                         && self.hardware.selected == Some(pid)
                         && self.hardware.connected.contains(&pid)
                     {
-                        self.info(report);
+                        self.info(self.windows_input_report(pid, report));
                     }
                 }
                 #[cfg(windows)]

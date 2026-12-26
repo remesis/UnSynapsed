@@ -547,6 +547,9 @@ fn render_pattern(pattern: &Pattern, fields: Vec<&str>, depth: u8) -> String {
         || pattern
             .key
             .starts_with("{0}\n\nThis check reads device information only.")
+        || pattern
+            .key
+            .starts_with("{0}\n\nLinked Games → Local profiles can remap ordinary keys")
         || matches!(
             pattern.key,
             "The pad now reports {0}." | "Could not read the current setting ({0})."
@@ -1185,6 +1188,29 @@ mod tests {
                     detail
                 )
             );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
+    fn windows_keypad_link_hint_preserves_individual_filter_results() {
+        let details = "Keypad and thumbstick\nRazer filter detected. Synapse can stay closed.\n\nWheel\nNo compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.\n\nThis check reads device information only. Use Test replacement to verify your selected controls.";
+        for &lang in Language::ALL {
+            lang.activate();
+            let message = notice(format!(
+                "{details}\n\nLinked Games → Local profiles can remap ordinary keys without a device filter. Review this profile first. These mappings affect all keyboards while the linked app has focus. Some games ignore software input."
+            ));
+            assert_eq!(
+                message,
+                trf!(
+                    "{0}\n\nLinked Games → Local profiles can remap ordinary keys without a device filter. Review this profile first. These mappings affect all keyboards while the linked app has focus. Some games ignore software input.",
+                    notice(details)
+                )
+            );
+            assert!(message.contains(tr("Keypad and thumbstick")));
+            assert!(message.contains(tr("Wheel")));
+            assert!(message.contains(tr("Linked Games")));
+            assert!(message.contains(tr("Local profiles")));
         }
         Language::English.activate();
     }

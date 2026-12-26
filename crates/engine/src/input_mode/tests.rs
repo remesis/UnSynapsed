@@ -36,7 +36,14 @@ struct Keyboard {
 impl Transport for Keyboard {
     fn send(&mut self, command: &[u8; 90]) -> Result<()> {
         let mut state = self.state.borrow_mut();
-        assert!(matches!(command[1], 0 | 128 | 0x1f | 0x3f | 0xff));
+        if self.pid == 0x0244 {
+            // This keypad has a fixed grid, with no onboard assignments
+            // to read or write. Only the device mode can change.
+            assert_eq!(command[1], 1);
+            assert_eq!(command[6], 0);
+        } else {
+            assert!(matches!(command[1], 0 | 128 | 0x1f | 0x3f | 0xff));
+        }
         self.reply = *command;
         if command[6] == 5 {
             match command[7] {
@@ -508,6 +515,45 @@ fn depth_test_reads_assignment_and_restores_mode_on_profile_change() -> Result<(
     assert!(session.verify().is_err());
     session.finish()?;
     assert_eq!(state.borrow().writes, [3, 0]);
+    Ok(())
+}
+
+#[test]
+fn tartarus_pro_travel_restores_grid_mode_and_rejects_unverified_switches() -> Result<()> {
+    let travel = |ids: &[u8]| {
+        let mut keys = travel::Selection::default();
+        for &id in ids {
+            keys.include(id);
+        }
+        Mode::Travel(keys)
+    };
+    for lose_ack in [false, true] {
+        let (dev, state) = link(0x0244, 0);
+        state.borrow_mut().lose_enter_ack = lose_ack;
+        let result = Temporary::enter(dev, travel(&[8, 20]), deadline());
+        if lose_ack {
+            assert!(result.is_err());
+        } else {
+            let mut session = result?;
+            session.verify()?;
+            assert_eq!(state.borrow().mode, 3);
+            session.finish()?;
+        }
+        assert_eq!(state.borrow().mode, 0);
+        assert_eq!(state.borrow().writes, [3, 0]);
+    }
+    for (pid, mode, selection) in [
+        (0x022b, 0, travel(&[8])), // Tartarus V2 lacks the analog grid.
+        (0x0244, 3, travel(&[8])), // Another controller owns the mode.
+        (0x0244, 0, travel(&[])),
+        (0x0244, 0, travel(&[8, 11])), // Caps Lock
+        (0x0244, 0, travel(&[16])),    // Shift
+        (0x0244, 0, travel(&[21])),    // separate thumb button
+    ] {
+        let (dev, state) = link(pid, mode);
+        assert!(Temporary::enter(dev, selection, deadline()).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
     Ok(())
 }
 
