@@ -313,6 +313,57 @@ fn restoring_an_already_restored_keyboard_is_read_only() -> Result<()> {
 }
 
 #[test]
+fn confirmed_mode_loss_prevents_restoring_over_a_new_owner() -> Result<()> {
+    for (pid, mode) in [
+        #[cfg(windows)]
+        (0x022b, Mode::Keypad(Unit::new(0x022b, b"keypad", 1))),
+        (0x02c4, WHEEL),
+    ] {
+        let (device, state) = link(pid, 0);
+        let session = Temporary::enter(device, mode, deadline())?;
+        let health = Arc::new(Mutex::new(Ok(Instant::now())));
+        let mut modes = Modes::default();
+        modes.0.insert(pid, (session, health.clone()));
+
+        state.borrow_mut().mode = 0;
+        modes.tick();
+        assert!(check_health(&health).is_err());
+        // Another controller enters software mode before the listener stops.
+        state.borrow_mut().mode = 3;
+        modes.tick();
+        assert!(check_health(&health).is_err());
+        let (mut session, _) = modes.0.remove(&pid).unwrap();
+        session.finish()?;
+        drop(session);
+        assert_eq!(state.borrow().writes, [3]);
+        assert_eq!(state.borrow().mode, 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_mode_reply_requires_fresh_readback_before_restoration() -> Result<()> {
+    for recovered in [false, true] {
+        let (device, state) = link(0x02c4, 0);
+        let mut session = Temporary::enter(device, WHEEL, deadline())?;
+        state.borrow_mut().fail = 0x84;
+        assert!(session.verify().is_err());
+        if recovered {
+            state.borrow_mut().fail = 0;
+        }
+        assert_eq!(session.finish().is_ok(), recovered);
+        state.borrow_mut().fail = 0;
+        drop(session);
+        assert_eq!(
+            state.borrow().writes,
+            if recovered { vec![3, 0] } else { vec![3] }
+        );
+        assert_eq!(state.borrow().mode, if recovered { 0 } else { 3 });
+    }
+    Ok(())
+}
+
+#[test]
 fn all_special_key_routes_share_one_temporary_switch_and_borrow_existing_mode() -> Result<()> {
     let mut models = std::collections::BTreeSet::new();
     let mut connections = 0;
@@ -554,6 +605,7 @@ fn tartarus_v2_uncertain_restoration_is_reported_without_replaying_a_write() -> 
     let (dev, state) = link(0x022b, 0);
     let mut session = Temporary::enter(dev, mode, deadline())?;
     state.borrow_mut().mode = 7;
+    assert!(session.verify().is_err());
     assert!(session.finish().is_err());
     drop(session);
     assert_eq!(state.borrow().writes, [3]);

@@ -326,10 +326,12 @@ impl Driver {
         )
     }
     fn verify(&mut self) -> Result<()> {
-        ensure!(
-            onboard::driver_mode(&mut self.link, self.tx)?,
-            "The device left software mode."
-        );
+        if !onboard::driver_mode(&mut self.link, self.tx)? {
+            // A later return to software mode belongs to another controller.
+            // A missing reply still requires a fresh read at cleanup.
+            self.restore_driver = false;
+            bail!("The device left software mode.");
+        }
         if let Some(source) = &self.travel {
             source.check(&mut self.link, true)?;
         }
