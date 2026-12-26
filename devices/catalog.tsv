@@ -559,6 +559,7 @@
 0A7D	0A7C	USB	Gamepad	1	0	-	-	-	-	gamepad	Wolverine V4 Tournament Edition
 0A81	0A81	Main	Earbuds	0	0	-	-	-	-	earbuds	Hammerhead V3 X Hyperspeed Kuromi Edition
 0A82	0A81	BLE	Earbuds	-	0	-	-	-	-	-	Hammerhead V3 X Hyperspeed Kuromi Edition
+0B00	0B00	Other	Accessory	-	0	-	-	-	-	-	OSVR HDK
 0C00	0C00	Main	Mouse mat	0	0	SFF05	-	-	-	-	Firefly Hard Edition
 0C01	0C01	Main	Mouse mat	0	0	-	-	-	1F	-	Goliathus Chroma
 0C02	0C02	Main	Mouse mat	0	0	-	-	-	1F	-	Goliathus Extended Chroma
@@ -578,6 +579,8 @@
 0E0A	0E0A	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2 Pro
 0E0B	0E0B	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2
 0E0C	0E0C	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2 X
+0F00	0F00	Other	Desktop	-	0	-	-	-	-	-	Lenovo ideacentre Y900 RE
+0F01	0F01	Other	Monitor	-	0	-	-	-	-	-	Lenovo Y27g RE
 0F03	0F03	Other	Audio	-	0	-	-	-	-	-	Tiamat 7.1 V2
 0F07	0F07	Other	Accessory	0	0	SFF05	-	-	-	-	Chroma Mug Holder
 0F08	0F08	Main	Accessory	0	0	-	-	-	1F	-	Base Station Chroma

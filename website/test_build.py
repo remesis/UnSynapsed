@@ -5,12 +5,33 @@ from website import build
 
 
 class DisplayTests(unittest.TestCase):
+    def test_keyboard_pairing_requires_an_explicit_receiver_capability(self):
+        receiver = dict(pairing_receiver=True)
+        self.assertEqual(build.pairing_features(receiver), ["Mouse pairing"])
+        self.assertEqual(build.pairing_features(dict(receiver, keyboard_pairing=False)),
+                         ["Mouse pairing"])
+        self.assertEqual(build.pairing_features(dict(receiver, keyboard_pairing=True)),
+                         ["Mouse pairing", "Keyboard pairing"])
+        self.assertEqual(build.pairing_features(dict(pairing_receiver=False, keyboard_pairing=True)), [])
+
+    def test_display_stands_retain_the_usb_address_from_the_native_audit(self):
+        for pid in ["0F12", "0F28"]:
+            connection = dict(pid=pid, transport="Main", wifi=False, hue_bridge=False,
+                              connection=f"Display · DDC/CI and USB lighting: 1532:{pid}")
+            kind = build.transport(connection)
+            self.assertEqual(kind, "Display")
+            self.assertEqual(build.usb_alias(connection, kind), "1532:" + pid)
+
     def test_raptor_input_ids_are_never_usb_routes(self):
         for address in ["RZR1402 · USB-C", "USB 1532:1402"]:
-            connection = dict(connection=address, transport="Monitor", wifi=False, hue_bridge=False)
+            connection = dict(pid="1402", connection=address, transport="Monitor",
+                              wifi=False, hue_bridge=False)
             self.assertEqual(build.transport(connection), "Display")
+            self.assertIsNone(build.usb_alias(connection, "Display"))
         self.assertEqual(build.transport(dict(connection="USB 1532:0F12", transport="Main",
                                               wifi=False, hue_bridge=False)), "USB")
+        self.assertEqual(build.usb_alias(dict(pid="030A", transport="Main",
+                                             connection="USB 26CE:01A2"), "USB"), "26CE:01A2")
 
     def test_components_cannot_claim_a_connection_or_another_product(self):
         for ids in [["0D03"], ["0D01", "0D01"], ["0d01"], ["1532:0D02"]]:

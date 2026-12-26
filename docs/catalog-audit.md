@@ -39,6 +39,11 @@ A USB device can have several IDs. Search for any of the following in the app or
 
 The original [Ripsaw](https://github.com/openrazer/openrazer/issues/156) (`0D00`) and the [Unify Dongle](https://github.com/openrazer/openrazer/issues/2135) (`00FD`) have identification only. The generic dongle ID alone cannot identify or pair a mouse or keyboard. The original Ripsaw needs its own capture software.
 
+Three more USB connections support identification only.
+
+- Synapse 2 device records 3840 and 3841 identify the Lenovo ideacentre Y900 RE (`0F00`) and Y27g RE (`0F01`). [Razer lists one ChromaLink channel for each](https://developer.razer.com/works-with-chroma/razer-chroma-led-profiles/). That channel describes a color target. It does not specify the USB command to change it. The monitor is separate from the Raptor display controls.
+- The OSVR HDK (`0B00`) can appear as a [USB serial device](https://browse.dgit.debian.org/xr-hardware.git/tree/70-xrhardware.rules). UnSynapsed leaves tracking and display control to the VR software.
+
 ### Kraken Kitty Edition lighting
 
 The original Kraken Kitty Edition has [two USB functions](<https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/Gigabyte%20Technology/B450/B450%20AORUS%20PRO/EB66C985D70B/MANJARO-21.3.7/5.15.60-1-MANJARO/X86_64/37695EB7E5>). The audio controls and Cosplay mode use `0521`. For live effects or Studio, choose **Kraken Kitty Edition (Chroma Control)**, `0F19`. The app addresses each controller independently. With more than one headset attached, select the intended unit. A shared product name cannot identify the matching audio interface.

@@ -200,11 +200,11 @@ pub fn same_arrival(
     receiver == after.get(&pid) && old.get(&port) == new.get(&port)
 }
 
-// Console and audio class drivers can own the entire USB interface.
+// Class drivers can own the entire USB interface, including serial, audio and video.
 // Physical USB arrivals can still identify a device without a HID path.
 // This fallback must never grant settings access or restore a device.
 fn usb_presence(pid: u16) -> bool {
-    (matches!(pid, 0x00fd | 0x0d00)
+    (matches!(pid, 0x00fd | 0x0b00 | 0x0d00 | 0x0f00 | 0x0f01)
         || super::gamepad::input::supported(pid)
         || super::levels::standalone(pid))
         && super::PRODUCTS
@@ -460,6 +460,24 @@ pub fn apple(pid: u16, identity: impl FnOnce() -> Option<Unit>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_usb_interfaces_can_identify_a_product_without_enabling_control() {
+        let ids = [0x0b00, 0x0f00, 0x0f01];
+        let physical = ids.map(|pid| Unit::new(pid, b"local", 1));
+        let mut usb = vec![0x0f01];
+        classify_usb(&mut usb, &physical, false);
+        assert_eq!(usb, ids);
+        for pid in ids {
+            let product = &super::super::PRODUCTS[&pid];
+            assert_eq!(product.support(), "Identification only");
+            assert!(!product.has_controls());
+            assert!(!product.has_hardware());
+            assert!(super::super::display::port(pid).is_none());
+            #[cfg(target_os = "linux")]
+            assert!(access::commands(pid).is_none());
+        }
+    }
+
     #[test]
     fn components_alone_never_activate_a_control_connection() {
         let physical = [

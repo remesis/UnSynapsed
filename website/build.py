@@ -54,6 +54,26 @@ def transport(c):
             "Xbox": "Xbox", "USB": "USB"}[c["transport"]]
 
 
+def usb_alias(c, kind):
+    """Return a searchable USB address when the default transport label hides it."""
+    if c["transport"] == "Monitor":
+        return None  # EDID codes, even in inventories that used to print USB.
+    canonical = "1532:" + c["pid"]
+    if kind == "Display" and c["transport"] == "Main" and c["connection"].endswith(canonical):
+        return canonical
+    usb = re.match(r"USB ([0-9A-F]{4}:[0-9A-F]{4})", c["connection"])
+    if usb and usb[1] != canonical:
+        return usb[1]
+    return None
+
+
+def pairing_features(c):
+    if not c["pairing_receiver"]:
+        return []
+    # Earlier native inventories only identified mouse pairing.
+    return ["Mouse pairing", "Keyboard pairing"] if c.get("keyboard_pairing") else ["Mouse pairing"]
+
+
 def route(c, model, notes):
     kind = transport(c)
     pid = c["pid"]
@@ -80,8 +100,7 @@ def route(c, model, notes):
                      "Smart Tracking", "Asymmetric cut-off", "Brightness", "Lighting effects",
                      "Smart Dimming", "Sleep after inactivity", "Low battery threshold",
                      "Battery (read only)", "HyperShift"]
-    if c["pairing_receiver"]:
-        names.append("Mouse pairing")
+    names.extend(pairing_features(c))
     if c["wifi"]:
         names += ["Wi-Fi lighting", "Gamer Room"]
     if c["hue_bridge"]:
@@ -139,9 +158,8 @@ def route(c, model, notes):
         result["storage"] = True
     if c["resizable_dpi_stages"] and not c["requires_paired_id"]:
         result["resize"] = True
-    usb = re.match(r"USB ([0-9A-F]{4}:[0-9A-F]{4})", c["connection"])
-    if usb and usb[1] != "1532:" + pid:
-        result["usb"] = usb[1]
+    if usb := usb_alias(c, kind):
+        result["usb"] = usb
     if c["requires_paired_id"]:
         result["paired"] = c["requires_paired_id"]
     if c["dedicated"] and not c["requires_paired_id"]:

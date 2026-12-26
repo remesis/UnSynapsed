@@ -164,6 +164,7 @@ fn connection(p: &Product) -> Value {
         "wifi": crate::catalog::room_lights::supported(p.pid),
         "hue_bridge": p.pid == 0x301,
         "pairing_receiver": crate::pairing::RECEIVERS.iter().any(|x| x.0 == p.pid),
+        "keyboard_pairing": p.keyboard_pairing(),
         "controls": p.controls.iter().map(|c| c.label()).collect::<Vec<_>>(),
         "reports": p.support(),
         "editable_inputs": inputs.len(),
@@ -392,6 +393,59 @@ mod tests {
         );
         assert_eq!(additional(&PRODUCTS[&0x0900])["input_test"], true);
         assert_eq!(additional(&PRODUCTS[&0x000e])["system_audio"], true);
+    }
+
+    #[test]
+    fn receiver_pairing_labels_follow_the_compatible_radio_classes() {
+        for (pid, keyboard) in [
+            (0x00f1, true),
+            (0x00cf, true),
+            (0x00a4, false),
+            (0x00b3, false),
+        ] {
+            let receiver = connection(&PRODUCTS[&pid]);
+            assert_eq!(receiver["pairing_receiver"], true);
+            assert_eq!(receiver["keyboard_pairing"], keyboard);
+            let labels = receiver["reports"].as_str().unwrap();
+            assert_eq!(labels.contains("Keyboard + mouse"), keyboard);
+            assert_eq!(labels.contains("Multi-Device Pairing"), keyboard);
+            assert_eq!(labels.contains("Mouse pairing"), !keyboard);
+        }
+        for pid in [0x00e8, 0x025c] {
+            let child = connection(&PRODUCTS[&pid]);
+            assert_eq!(child["pairing_receiver"], false);
+            assert_eq!(child["keyboard_pairing"], false);
+        }
+    }
+
+    #[test]
+    fn raptor_stands_export_usb_addresses_separately_from_video_inputs() {
+        use crate::i18n::{Language, notice, tr};
+        use catalog::display;
+        let previous = Language::current();
+        for (pid, first) in [(display::STANDARD, 0x1400), (display::FAST, 0x1405)] {
+            let stand = connection(&PRODUCTS[&pid]);
+            assert_eq!(stand["transport"], "Main");
+            let address = format!("1532:{pid:04X}");
+            let label = stand["connection"].as_str().unwrap();
+            assert!(label.contains(&address));
+            if display::supported(pid) {
+                let heading = "Display · DDC/CI and USB lighting";
+                assert_eq!(label, format!("{heading}: {address}"));
+                for &lang in Language::ALL {
+                    lang.activate();
+                    assert_eq!(notice(label), format!("{}: {address}", tr(heading)));
+                }
+                previous.activate();
+            }
+            for input in first..first + 3 {
+                let panel = connection(&PRODUCTS[&input]);
+                assert_eq!(panel["transport"], "Monitor");
+                let code = panel["connection"].as_str().unwrap();
+                assert!(code.starts_with(&format!("RZR{input:04X} · ")));
+                assert!(!code.contains("1532:"));
+            }
+        }
     }
 
     #[test]

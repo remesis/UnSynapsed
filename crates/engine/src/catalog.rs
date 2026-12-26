@@ -540,7 +540,9 @@ impl Product {
             0x301 => "Hue Bridge · Local network".into(),
             id if room_lights::supported(id) => format!("Wi-Fi {id:04X}"),
             id if self.bluetooth => format!("Bluetooth {id:04X}"),
-            id if display::supported(id) => "Display · DDC/CI and USB lighting".into(),
+            id if display::supported(id) => {
+                format!("Display · DDC/CI and USB lighting: 1532:{id:04X}")
+            }
             id if self.family == "Other" => format!("Catalog ID {id:04X}"),
             id => format!("USB 1532:{id:04X}"),
         }
@@ -599,6 +601,12 @@ impl Product {
             &[]
         }
     }
+    pub fn keyboard_pairing(&self) -> bool {
+        crate::pairing::KEYBOARDS
+            .iter()
+            .any(|&(radio, _)| crate::pairing::supports(self.pid, radio))
+    }
+
     pub fn support(&self) -> String {
         if self.pid == emote::PID {
             return "Microphone display".into();
@@ -630,7 +638,11 @@ impl Product {
             return "Wi-Fi lighting · Gamer Room".into();
         }
         if crate::pairing::RECEIVERS.iter().any(|r| r.0 == self.pid) {
-            let mut labels = vec!["Mouse pairing"];
+            let mut labels = if self.keyboard_pairing() {
+                vec!["Multi-Device Pairing", "Keyboard + mouse"]
+            } else {
+                vec!["Mouse pairing"]
+            };
             if self.dedicated() {
                 labels.push("Dedicated editor");
             }
