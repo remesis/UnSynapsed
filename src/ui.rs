@@ -1065,6 +1065,7 @@ impl App {
                     }
                 }
                 Reply::Dock(result) => self.pair.checked(result),
+                Reply::ReleasedRadio(unit, pid) => self.released_radio(unit, pid),
                 Reply::DockLight(unit, write, result) => {
                     if completed
                         && self.hardware.arrival(DOCK) == Some(unit)
@@ -1174,7 +1175,8 @@ impl App {
                                 self.disconnect_mouse();
                             }
                         }
-                        self.reconnect.inventory(scan);
+                        let starts = self.reconnect.inventory(scan);
+                        self.queue_catalog_resume(scan, &starts);
                         if self.online
                             && ((!scan.usb.contains(&route(self.pid).pid)
                                 && !scan.radios.contains_key(&self.pid))
@@ -1184,9 +1186,6 @@ impl App {
                         }
                     }
                     let detect = explicit && std::mem::take(&mut self.connect_after_scan);
-                    if let Ok(scan) = &result {
-                        self.queue_catalog_resume(scan);
-                    }
                     let reconnect = self.hardware.selected.filter(|pid| {
                         self.page == Screen::Product
                             && (!self.hardware.connected.contains(pid)
@@ -1488,7 +1487,12 @@ impl App {
                     s.previous_names =
                         Library::remember_labels(model, &s.names).unwrap_or_default();
                     self.connect_editor(pid, *s, Library::load(model));
-                    if arrived && self.load_error.is_none() {
+                    if arrived
+                        && self.load_error.is_none()
+                        && self
+                            .reconnect
+                            .mouse_arrived(pid, self.hardware.arrival(pid))
+                    {
                         self.queue_mouse_resume();
                         self.queue_settings(Target::Mouse);
                         self.queue_settings(Target::Dock);

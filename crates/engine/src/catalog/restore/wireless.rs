@@ -19,6 +19,23 @@ fn channel(pid: u16) -> Option<u8> {
     }
 }
 
+// DualDongleCompatibleDevices.json permits one MOUSE and one KEYBOARD.
+// DeviceDonglePid and the keyboard DevicePairingBuddies lists also include
+// these USB mouse radios. Recognize them as peers only. Never start status
+// polling, restore settings or infer a new pairing target from this list.
+fn peer_channel(pid: u16) -> Option<u8> {
+    if crate::pairing::MICE.iter().any(|m| m.0 == pid)
+        || matches!(
+            pid,
+            0x007b | 0x0083 | 0x0088 | 0x0094 | 0x009a | 0x009f | 0x00b4 | 0x00b9
+        )
+    {
+        Some(0)
+    } else {
+        channel(pid)
+    }
+}
+
 pub fn supported(pid: u16) -> bool {
     channel(pid).is_some()
         && PRODUCTS.get(&pid).is_some_and(|p| {
@@ -49,6 +66,7 @@ fn status(link: &mut Link) -> Result<bool> {
 }
 
 fn decode(pid: u16, data: &[u8]) -> Result<bool> {
+    let expected = channel(pid).context("Not a dual-link receiver")?;
     let (&count, data) = data.split_first().context("Missing wireless status")?;
     ensure!((1..=2).contains(&count), "Unknown receiver slot count");
     let (slots, padding) = data
@@ -68,6 +86,11 @@ fn decode(pid: u16, data: &[u8]) -> Result<bool> {
         if id == pid {
             ensure!(own.is_none(), "Ambiguous wireless status");
             own = Some(cell[0] == 1);
+        } else {
+            ensure!(
+                peer_channel(id) == Some(expected ^ 0x80),
+                "Ambiguous wireless status"
+            );
         }
     }
     // A missing/foreign entry, timeout or malformed reply is never a sleep.
@@ -120,6 +143,33 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_a_known_opposite_channel_can_share_a_wake_report() {
+        for (pid, other) in [
+            (0x00ab, 0x00e3u16),
+            (0x025c, 0x0290),
+            (0x025c, 0x7777),
+            (0x00ab, 0x00f1),
+        ] {
+            for active in [0, 1] {
+                let [hi, lo] = other.to_be_bytes();
+                let [a, b] = u16::to_be_bytes(pid);
+                assert!(decode(pid, &[2, 1, a, b, active, hi, lo]).is_err());
+                assert!(decode(pid, &[2, active, hi, lo, 0, a, b]).is_err());
+            }
+        }
+        assert_eq!(
+            decode(0x025c, &[2, 1, 2, 0x5c, 0, 0, 0x7b]).ok(),
+            Some(true)
+        );
+        assert_eq!(
+            decode(0x025c, &[2, 1, 0, 0xe8, 0, 2, 0x5c]).ok(),
+            Some(false)
+        );
+        assert!(!supported(0x007b));
+        assert!(!supported(0x00e8));
     }
 
     #[test]

@@ -601,6 +601,9 @@ fn mxic_exchange(io: &mut dyn Reports, id: u8, cmd: u8, value: Option<u8>) -> Re
     mxic_send(io, id, cmd, value)?;
     mxic_reply(id, cmd, &mxic_input::read(io, id)?)
 }
+
+pub const RESTORE_FAILED: &str = "Could not confirm restoration of the receiver's remote mode";
+
 fn remote<T>(
     io: &mut dyn Reports,
     id: u8,
@@ -623,7 +626,7 @@ fn remote<T>(
         op(io)
     })();
     if restore {
-        mode(io, false).context("Could not confirm restoration of the receiver's remote mode")?;
+        mode(io, false).context(RESTORE_FAILED)?;
     }
     result
 }

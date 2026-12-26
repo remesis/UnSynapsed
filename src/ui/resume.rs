@@ -312,11 +312,60 @@ impl App {
             self.resume.due.insert(self.pid, unit);
         }
     }
-    pub(super) fn queue_catalog_resume(&mut self, scan: &crate::worker::Inventory) {
+    fn cancel_radio_resume(&mut self, pid: u16) {
+        self.resume.disconnect(pid);
+        self.switching.cancel_replay(pid);
+        if self.online && self.pid == pid {
+            self.remembered.cancel_replay();
+        }
+    }
+    pub(super) fn released_radio(&mut self, unit: Unit, pid: u16) {
+        if self.hardware.arrival(pid) != Some(unit) {
+            return;
+        }
+        self.cancel_radio_resume(pid);
+        self.reconnect.cancel_replay(unit.endpoint(pid));
+        if self.online && self.pid == pid {
+            self.snap.rules.clear();
+            self.snap.profile.smart = false;
+            self.snap.profile.eco = false;
+            self.snap.cap_threshold = None;
+            self.snap.update_polling(None);
+        }
+    }
+    pub(super) fn queue_catalog_resume(
+        &mut self,
+        scan: &crate::worker::Inventory,
+        radio_starts: &std::collections::BTreeSet<u16>,
+    ) {
+        // A queued restore may outlive a successful scan. Cancel it when
+        // another receiver or a missing slot makes the old route ambiguous.
+        let stale = self
+            .hardware
+            .radios
+            .keys()
+            .copied()
+            .chain((self.online && self.pid == DOCK).then_some(DOCK))
+            .filter(|&pid| {
+                self.hardware
+                    .arrival(pid)
+                    .is_none_or(|unit| !self.reconnect.verified(pid, unit))
+            })
+            .collect::<Vec<_>>();
+        for pid in stale {
+            self.cancel_radio_resume(pid);
+        }
+        if self.online && self.pid == DOCK {
+            // A sleeping Naga keeps the original editor and polling session.
+            // Its live slot check handles the wake. Do not leave that wake
+            // available for a later capability refresh on the same dock.
+            self.reconnect
+                .mouse_arrived(DOCK, self.hardware.arrival(DOCK));
+        }
         if self.active_profiles().is_empty() {
             return;
         }
-        for &pid in scan.usb.iter().chain(scan.radios.keys()) {
+        for &pid in scan.usb.iter().chain(radio_starts) {
             let Some(unit) = scan
                 .arrivals
                 .get(scan.radios.get(&pid).unwrap_or(&pid))

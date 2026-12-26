@@ -224,7 +224,7 @@ impl App {
         if self.dock_light.is_some_and(|(unit, light, _)| {
             scan.arrivals.get(&DOCK) != Some(&unit)
                 || !scan.standalone_dock()
-                || !light.matches_inventory(scan.dock_slots)
+                || !light.matches_inventory(scan.dock_slots())
         }) {
             self.dock_light = None;
         }
@@ -352,7 +352,7 @@ fn standalone_dock_drafts_stay_out_of_profiles_and_follow_one_arrival() -> anyho
         usb: vec![DOCK, DONGLE],
         arrivals: [(DOCK, unit), (DONGLE, Unit::new(DONGLE, b"mouse", 1))].into(),
         radios: [(0xe3, DOCK)].into(),
-        dock_slots: Some(crate::pairing::Inventory::read(&mut dock)?),
+        receiver_slots: [(DOCK, crate::pairing::Inventory::read(&mut dock)?)].into(),
         ..Default::default()
     };
     app.hardware.refresh(Ok(scan.clone()), true);
@@ -410,9 +410,12 @@ fn standalone_dock_drafts_stay_out_of_profiles_and_follow_one_arrival() -> anyho
     // The Basilisk leaves the dock. A separate active Naga stays on its
     // own receiver and no longer shares the old dock-lighting review.
     scan.radios.clear();
-    scan.dock_slots = Some(crate::pairing::Inventory::read(
-        &mut unsynapsed_engine::simulation::dock([2, 0, 255, 255, 0, 255, 255]),
-    )?);
+    scan.receiver_slots.insert(
+        DOCK,
+        crate::pairing::Inventory::read(&mut unsynapsed_engine::simulation::dock([
+            2, 0, 255, 255, 0, 255, 255,
+        ]))?,
+    );
     app.retain_dock_light(&scan);
     app.hardware.refresh(Ok(scan.clone()), false);
     assert!(app.dock_light.is_none());
@@ -424,7 +427,8 @@ fn standalone_dock_drafts_stay_out_of_profiles_and_follow_one_arrival() -> anyho
     );
     assert!(!app.hardware.connected.contains(&0xe3));
     app.dock_light = Some((unit, current, draft));
-    scan.dock_slots = Some(crate::pairing::Inventory::read(&mut dock)?);
+    scan.receiver_slots
+        .insert(DOCK, crate::pairing::Inventory::read(&mut dock)?);
     scan.arrivals.insert(DOCK, Unit::new(DOCK, b"dock", 2));
     app.retain_dock_light(&scan);
     assert!(app.dock_light.is_none());

@@ -21,6 +21,48 @@ fn apply(job: Job, l: &mut crate::link::Link) -> Result<()> {
 }
 
 #[test]
+fn ambiguous_or_released_radio_cancels_only_its_pending_reconnect() -> Result<()> {
+    use crate::ui::switching::{Origin, Selection};
+    for ambiguous in [false, true] {
+        let mut link = unsynapsed_engine::simulation::mock_with_inventory();
+        let mut app = workspace(1, link.snapshot(false)?);
+        let owner = app.owner_of(Target::Mouse).unwrap();
+        let unit = owner.unit;
+        app.request_switch(Selection {
+            model: WIRED,
+            pid: DOCK,
+            name: "Work".into(),
+            slot: owner.slot.clone().unwrap(),
+            from: None,
+            origin: Origin::Reopen,
+        });
+        app.remembered.due.push_back((owner, Section::Lights));
+        app.queue_mouse_resume();
+        app.snap.profile.smart = true;
+        app.snap.rules.insert(Target::Dock, Default::default());
+        app.released_radio(Unit::new(DOCK, b"receiver A", 2), DOCK);
+        assert!(app.switching_busy() && app.resume.waiting(DOCK));
+        assert!(app.snap.profile.smart && !app.remembered.due.is_empty());
+        if ambiguous {
+            let scan = crate::worker::Inventory {
+                arrivals: [(DOCK, unit)].into(),
+                usb: vec![DOCK],
+                ..Default::default()
+            };
+            let starts = app.reconnect.inventory(&scan);
+            app.queue_catalog_resume(&scan, &starts);
+        } else {
+            app.released_radio(unit, DOCK);
+            assert!(app.snap.rules.is_empty() && !app.snap.profile.smart);
+            assert!(app.snap.hz.is_none());
+        }
+        assert!(!app.switching_busy() && !app.resume.waiting(DOCK));
+        assert!(app.remembered.due.is_empty() && app.pending.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn one_restart_restores_all_confirmed_areas_exactly_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut link = unsynapsed_engine::simulation::mock_with_inventory();

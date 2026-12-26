@@ -15,23 +15,22 @@ pub fn discover(usb: &[u16]) -> (Routes, bool) {
 /// Keep the actual dock slots from the same scan. The list of awake
 /// catalog children omits sleeping devices and the dedicated Naga.
 pub fn discover_with_dock(usb: &[u16]) -> (Routes, Option<Inventory>) {
+    let (routes, slots) = discover_slots(usb);
+    (routes, slots.get(&DOCK).copied())
+}
+
+/// Preserve the distinction between an observed sleep and an absent,
+/// unreadable or ambiguous child. Reuse the same reads used for routing.
+pub fn discover_slots(usb: &[u16]) -> (Routes, BTreeMap<u16, Inventory>) {
     let lists = RECEIVERS
         .iter()
         .filter(|(pid, _)| usb.contains(pid))
         .filter_map(|&(pid, _)| {
             let mut link = open_receiver(pid).ok()?;
-            Inventory::read(&mut link).ok()
-        });
-    let mut dock = None;
-    let routes = resolve(
-        usb,
-        lists.inspect(|slots| {
-            if slots.receiver == DOCK {
-                dock = Some(*slots);
-            }
-        }),
-    );
-    (routes, dock)
+            Some((pid, Inventory::read_for_scan(&mut link).ok()?))
+        })
+        .collect::<BTreeMap<_, _>>();
+    (resolve(usb, lists.values().copied()), lists)
 }
 
 fn resolve(usb: &[u16], lists: impl Iterator<Item = Inventory>) -> Routes {
@@ -280,6 +279,35 @@ mod tests {
         let [a, b] = mouse.to_be_bytes();
         let [c, d] = keys.to_be_bytes();
         Inventory::parse(receiver, &[2, 1, a, b, 1, c, d]).unwrap()
+    }
+    #[test]
+    fn a_single_naga_status_never_opens_a_pairing_or_standalone_dock_route() -> Result<()> {
+        for online in [0, 1] {
+            let mut dock = crate::simulation::dock([1, online, 0, 0xe8, 0, 0, 0]);
+            assert!(Inventory::read(&mut dock).is_err());
+            let slots = Inventory::read_for_scan(&mut dock)?;
+            assert_eq!(
+                slots.status(DONGLE),
+                if online == 1 {
+                    Status::Awake
+                } else {
+                    Status::Asleep
+                }
+            );
+            assert!(!slots.standalone_dock());
+            assert!(!slots.available(Kind::Mouse) && !slots.available(Kind::Keyboard));
+            assert!(resolve(&[DOCK], [slots].into_iter()).is_empty());
+        }
+        for invalid in [
+            [1, 2, 0, 0xe8, 0, 0, 0],
+            [1, 1, 0, 0xe8, 0, 255, 255],
+            [1, 1, 0, 0xe3, 0, 0, 0],
+            [1, 1, 2, 0x90, 0, 0, 0],
+            [1, 0, 255, 255, 0, 0, 0],
+        ] {
+            assert!(Inventory::read_for_scan(&mut crate::simulation::dock(invalid)).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn standalone_dock_requires_known_slots_without_a_naga() {

@@ -57,6 +57,10 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
+Adding or removing a device on a Mouse Dock V2 Pro changes the available polling rates. After confirmation, UnSynapsed tries to return temporary lighting and polling to their previous values on the affected awake devices. If it can't verify the change, check the receiver and the active profile before trying again. Restart any previews you still want to use.
+
+On these pairing receivers, a confirmed sleep and wake or a USB replug can restore a device’s saved settings. Changing the other slot, missing a receiver reply or resolving a duplicate connection won’t reapply the same profile.
+
 With no selected dock profile, the Mouse Dock V2 Pro card shows **Connected** when the dock is on USB and **On dock** during a Naga V3 Pro dock session. A selected profile still shows its name.
 
 To change the stored lighting on a **Mouse Dock V2 Pro** with a Basilisk or another supported mouse, open the dock’s **Lighting** tab and choose **Refresh**. Adjust brightness or choose **Static**, **Breathing**, **Dual breathing**, **Spectrum Cycling** or **Wave**, then select **Apply**. This saves the change to the dock only. If the pairing or lighting changed during editing, refresh and check both settings before trying again.

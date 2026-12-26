@@ -75,6 +75,10 @@ impl State {
         self.local.remove(&pid);
         self.applied.remove(&pid);
     }
+    pub(super) fn cancel_replay(&mut self, pid: u16) {
+        self.queue
+            .retain(|s| s.pid != pid || !matches!(s.origin, Origin::Reopen | Origin::Physical));
+    }
     pub(super) fn observe(&mut self, pid: u16, id: u8, key: Option<Slot>) -> bool {
         let known = self.observed.contains_key(&pid);
         let changed =

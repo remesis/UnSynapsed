@@ -287,7 +287,14 @@ impl Browser {
                 self.plates = data.plates;
                 if let Some(pid) = self.selected {
                     for (control, value, _) in &mut self.readings {
-                        if matches!(control, Control::Battery(_)) {
+                        // An inventory GET cannot confirm that an earlier
+                        // temporary mode switch was restored. Keep that
+                        // warning until the user rereads the controls.
+                        if matches!(control, Control::Battery(_))
+                            && !value.as_ref().is_err_and(|error| {
+                                error.starts_with(crate::catalog::sound::RESTORE_FAILED)
+                            })
+                        {
                             *value = self
                                 .batteries
                                 .get(&pid)
@@ -5276,6 +5283,32 @@ mod tests {
         browser.select(0xcc);
         assert_eq!(browser.queued, None);
     }
+    #[test]
+    fn inventory_cannot_clear_a_receiver_restoration_warning() {
+        let mut browser = Browser::default();
+        let pid = 0x53a;
+        let scan = |power: Option<(u8, bool)>| crate::worker::Inventory {
+            usb: vec![pid],
+            battery: power.map(|v| (pid, v)).into_iter().collect(),
+            ..Default::default()
+        };
+        browser.refresh(Ok(scan(None)), true);
+        browser.select(pid);
+        let control = Control::Battery(0);
+        let error = format!(
+            "{}: Invalid headset report",
+            crate::catalog::sound::RESTORE_FAILED
+        );
+        browser.received(pid, Ok(vec![(control, Err(error.clone()))]));
+        for power in [None, Some((61, false))] {
+            browser.refresh(Ok(scan(power)), false);
+            assert_eq!(browser.readings[0].1, Err(error.clone()));
+        }
+        browser.received(pid, Ok(vec![(control, Ok(Value::Battery(61, false)))]));
+        browser.refresh(Ok(scan(Some((62, true)))), false);
+        assert_eq!(browser.readings[0].1, Ok(Value::Battery(62, true)));
+    }
+
     #[test]
     fn hotplug_preserves_only_the_continuously_connected_editor() {
         let mut browser = Browser::default();

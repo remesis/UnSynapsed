@@ -8,9 +8,10 @@ use crate::catalog::{
     units::Unit,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
+mod radio;
 
 // A rule may be paused while another physical slot or local profile is
 // selected. Stopping it must revoke the original approval, not the selection.
@@ -98,6 +99,7 @@ impl Watch {
 #[derive(Default)]
 pub(super) struct State {
     watches: BTreeMap<u16, Watch>,
+    radio: radio::Arrivals,
     sessions: BTreeMap<(u16, u8), SessionRate>,
     pub edits: Vec<Edit>,
     pub rule: Option<RuleEdit>,
@@ -283,14 +285,53 @@ impl RuleEdit {
     }
 }
 impl State {
-    pub fn inventory(&mut self, scan: &crate::worker::Inventory) {
+    /// Changes to the other slot may invalidate the controls without
+    /// granting permission to replay a profile on the surviving child.
+    pub fn inventory(&mut self, scan: &crate::worker::Inventory) -> BTreeSet<u16> {
+        self.radio.observe(scan);
+        let mut starts = BTreeSet::new();
+        let mut skipped = Vec::new();
         let mut devices = scan.arrivals.clone();
         for (&pid, receiver) in &scan.radios {
             if let Some(&unit) = scan.arrivals.get(receiver) {
-                devices.insert(pid, unit.endpoint(pid));
+                let endpoint = unit.endpoint(pid);
+                devices.insert(pid, endpoint);
+                if PRODUCTS.get(&pid).is_some_and(|p| !p.dedicated()) {
+                    if self.radio.take(unit, pid) {
+                        starts.insert(pid);
+                    } else if self.get(endpoint).is_none() || !self.radio.verified(unit, pid) {
+                        skipped.push(endpoint);
+                    }
+                }
             }
         }
         self.observe(&devices);
+        for endpoint in skipped {
+            self.cancel_replay(endpoint);
+        }
+        starts
+    }
+    pub fn cancel_replay(&mut self, endpoint: Unit) {
+        if let Some(w) = self.get(endpoint) {
+            w.due = false;
+            w.device_due = false;
+            w.rate = Handover::Idle;
+        }
+    }
+    pub fn verified(&self, pid: u16, unit: Unit) -> bool {
+        if pid == DOCK {
+            unit.pid == DOCK && self.radio.verified(unit, DONGLE)
+        } else {
+            unit.pid == pid || self.radio.verified(unit, pid)
+        }
+    }
+    pub fn mouse_arrived(&mut self, pid: u16, unit: Option<Unit>) -> bool {
+        let Some(unit) = unit else { return false };
+        if pid == DOCK {
+            unit.pid == DOCK && self.radio.take(unit, DONGLE)
+        } else {
+            unit.pid == pid || self.radio.take(unit, pid)
+        }
     }
     pub fn disconnected(&mut self, pid: u16) {
         self.watches.remove(&pid);

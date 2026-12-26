@@ -5,6 +5,7 @@ use crate::catalog::{
 use crate::studio::{Group, Output};
 mod game_lights;
 mod lighting_groups;
+mod receiver;
 use crate::catalog::polling::{Rule, Status};
 mod catalog_state;
 use crate::{
@@ -183,16 +184,19 @@ pub struct Inventory {
     pub usb: Vec<u16>,
     pub radios: crate::pairing::radio::Routes,
     pub shared_dock: bool,
-    pub dock_slots: Option<crate::pairing::Inventory>,
+    pub receiver_slots: BTreeMap<u16, crate::pairing::Inventory>,
     pub paired_routes: std::collections::BTreeSet<u16>,
     pub plates: std::collections::BTreeMap<u16, u8>,
     pub battery: std::collections::BTreeMap<u16, (u8, bool)>,
 }
 impl Inventory {
+    pub fn dock_slots(&self) -> Option<crate::pairing::Inventory> {
+        self.receiver_slots.get(&DOCK).copied()
+    }
     pub fn standalone_dock(&self) -> bool {
         self.usb.contains(&DOCK)
             && !self.paired_routes.contains(&DOCK)
-            && self.dock_slots.is_some_and(|s| s.standalone_dock())
+            && self.dock_slots().is_some_and(|s| s.standalone_dock())
     }
 
     pub fn read() -> Result<Self> {
@@ -282,6 +286,7 @@ pub enum Reply {
     LightingRule(u16, Result<bool, String>),
     Switched(Result<profiles::Switched, String>),
     Dock(Result<crate::pairing::Inventory, String>),
+    ReleasedRadio(crate::catalog::units::Unit, u16),
     DockLight(
         crate::catalog::units::Unit,
         bool,
@@ -409,6 +414,7 @@ impl Job {
             Self::RestoreSettings(r) => Some(r.unit.pid),
             Self::Open(id) => ROUTES.iter().find(|r| r.id == *id).map(|r| r.pid),
             Self::DockLight(..) => Some(DOCK),
+            Self::InspectDock(pid) | Self::Pair(pid, _) | Self::Unpair(pid, _) => Some(*pid),
             _ => None,
         }
     }
@@ -555,8 +561,9 @@ impl Worker {
                     ),
                 ));
             }
-            let mut pairing: Option<(RequestId, crate::pairing::Pairing)> = None;
-            let mut reviewed: Option<crate::pairing::Review> = None;
+            use crate::catalog::units::Unit;
+            let mut pairing: Option<(RequestId, crate::pairing::Pairing, Unit)> = None;
+            let mut reviewed: Option<(crate::pairing::Review, Unit)> = None;
             let mut tick = Instant::now() + TICK;
             let mut frame = Instant::now();
             let mut last_tokens = BTreeMap::new();
@@ -582,7 +589,7 @@ impl Worker {
                 if let Err(e) = state.freyja.tick(&state.usb, pairing.is_some()) {
                     send(Reply::Freyja(Err(format!("Audio pulses stopped. {e:#}"))));
                 }
-                if reviewed.as_ref().is_some_and(|r| r.expired()) {
+                if reviewed.as_ref().is_some_and(|(r, _)| r.expired()) {
                     reviewed = None;
                 }
                 if Instant::now() >= fan_tick {
@@ -780,12 +787,9 @@ impl Worker {
                         })
                 ) {
                     state.end_keymap(&send);
-                    if !matches!(
+                    if matches!(
                         &received,
-                        Ok(Request {
-                            job: Job::Open(_),
-                            ..
-                        })
+                        Err(RecvTimeoutError::Disconnected) | Ok(Request { job: Job::Quit, .. })
                     ) && let Err(e) = state.pause_games()
                     {
                         send(Reply::Error(format!("Could not resume lighting. {e:#}")));
@@ -869,7 +873,7 @@ impl Worker {
                         job: Job::ConfirmPair(request, receiver, pid),
                         ..
                     }) => {
-                        if let Some((current, session)) = pairing.as_mut()
+                        if let Some((current, session, _)) = pairing.as_mut()
                             && *current == request
                             && let Err(e) = session.confirm(receiver, pid)
                         {
@@ -960,77 +964,58 @@ impl Worker {
                     Ok(Request {
                         id,
                         job: Job::InspectDock(receiver),
-                        ..
+                        arrival: Some(arrival),
                     }) => {
                         reviewed = None;
-                        let result = crate::pairing::Review::open(receiver)
-                            .map(|review| {
-                                let inventory = review.inventory;
-                                reviewed = Some(review);
-                                inventory
-                            })
-                            .map_err(|e| format!("{e:#}"));
+                        let result =
+                            on_unit(Some(arrival), || crate::pairing::Review::open(receiver))
+                                .map(|review| {
+                                    let inventory = review.inventory;
+                                    reviewed = Some((review, arrival));
+                                    inventory
+                                })
+                                .map_err(|e| format!("{e:#}"));
                         finish(id, Reply::Dock(result));
                     }
                     Ok(Request {
                         id,
                         job: Job::Unpair(receiver, pid),
-                        ..
+                        arrival: Some(arrival),
                     }) => {
-                        let result = (|| -> Result<crate::pairing::Inventory> {
-                            let review = reviewed.take().context("Check the receiver again.")?;
-                            if state.browser.as_ref().is_some_and(|m| m.pid() == pid)
-                                && let Some(reply) = state.stop_browser()
-                            {
-                                send(reply);
-                            }
-                            if state.link.as_ref().is_some_and(|l| {
-                                crate::routes::paired_route(receiver, pid)
-                                    .is_some_and(|r| r.id == l.pid)
-                                    || (l.pid == pid && state.radios.get(&pid) == Some(&receiver))
-                            }) {
-                                state.restore()?;
-                                state.forget_slot();
-                                state.link = None;
-                            }
-                            state.adaptive.stop(Some(pid), &mut state.panels)?;
-                            state.adaptive.stop(Some(receiver), &mut state.panels)?;
-                            state.panels.stop(None, None, Some(pid))?;
-                            state.panels.stop(None, None, Some(receiver))?;
-                            state.extra.stop_all(Some(pid), &send)?;
-                            if state.radios.get(&pid) == Some(&receiver) {
-                                state.radios.remove(&pid);
-                                let keep = state
-                                    .usb
-                                    .iter()
-                                    .chain(state.radios.keys())
-                                    .copied()
-                                    .collect::<Vec<_>>();
-                                state.extra.forget_removed(&keep);
-                                state.backlight.retain(&keep);
-                            }
-                            state.last_scan = None;
-                            review.remove(receiver, pid)
-                        })()
-                        .map_err(|e| format!("{e:#}"));
+                        let result = reviewed
+                            .take()
+                            .filter(|(_, old)| *old == arrival)
+                            .context("Check the receiver again.")
+                            .and_then(|(review, _)| {
+                                review.remove_after(receiver, pid, |slots| {
+                                    state.release_receiver(
+                                        arrival,
+                                        slots,
+                                        Some(pid),
+                                        &blocked,
+                                        &send,
+                                    )
+                                })
+                            })
+                            .map_err(|e| format!("{e:#}"));
                         finish(id, Reply::Unpaired(result));
                     }
                     Ok(Request {
                         id,
                         job: Job::Pair(receiver, kind),
-                        ..
+                        arrival: Some(arrival),
                     }) => {
-                        if let Some(reply) = state.stop_browser() {
-                            send(reply);
-                        }
                         match reviewed
                             .take()
+                            .filter(|(_, old)| *old == arrival)
                             .context("Check the receiver again.")
-                            .and_then(|review| {
-                                crate::pairing::Pairing::start_for(review, receiver, kind)
+                            .and_then(|(review, _)| {
+                                on_unit(Some(arrival), || {
+                                    crate::pairing::Pairing::start_for(review, receiver, kind)
+                                })
                             }) {
                             Ok(session) => {
-                                pairing = Some((id, session));
+                                pairing = Some((id, session, arrival));
                                 poll = Instant::now() + PAIR_POLL;
                             }
                             Err(e) => finish(id, Reply::Paired(Err(format!("{e:#}")))),
@@ -1105,9 +1090,11 @@ impl Worker {
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {
-                        if let Some((id, session)) = pairing.as_mut() {
+                        if let Some((id, session, arrival)) = pairing.as_mut() {
                             let was_reviewing = session.found().is_some();
-                            let result = match session.poll() {
+                            let result = match session.poll_before_bind(|slots| {
+                                state.release_receiver(*arrival, slots, None, &blocked, &send)
+                            }) {
                                 Ok(None) => {
                                     if !was_reviewing && let Some(ids) = session.found() {
                                         send(Reply::Found(*id, ids.to_vec()));
@@ -1382,6 +1369,12 @@ impl Session {
         job.profile_pid().and_then(|pid| self.arrival(pid)) == Some(unit)
     }
     fn current_request(&self, request: &Request) -> bool {
+        if let Job::InspectDock(pid) | Job::Pair(pid, _) | Job::Unpair(pid, _) = &request.job {
+            return request.arrival == self.arrival(*pid)
+                && request
+                    .arrival
+                    .is_some_and(|unit| unit.pid == *pid && !unit.bluetooth);
+        }
         if let Job::DockLight(unit, _) = &request.job {
             return unit.pid == DOCK
                 && !unit.bluetooth
@@ -1438,8 +1431,12 @@ impl Session {
     fn forget_slot(&mut self) {
         // Do not restore the previous scene or rate into a different profile.
         self.observed_slot = None;
-        self.games.forget_dedicated();
         self.local_profile = None;
+        self.forget_effects();
+    }
+
+    fn forget_effects(&mut self) {
+        self.games.forget_dedicated();
         self.rate = None;
         self.policy = None;
         self.lighting = Default::default();
@@ -1514,8 +1511,8 @@ impl Session {
         self.live.invalidate();
         self.last_scan = Some(Instant::now());
         self.usb.clone_from(&usb);
-        let (radios, dock_slots) = crate::pairing::radio::discover_with_dock(&usb);
-        let shared_dock = dock_slots.map_or_else(
+        let (radios, receiver_slots) = crate::pairing::radio::discover_slots(&usb);
+        let shared_dock = receiver_slots.get(&DOCK).map_or_else(
             || {
                 // A failed read on the same dock does not release a radio slot.
                 self.shared_dock
@@ -1649,7 +1646,7 @@ impl Session {
             usb,
             radios,
             shared_dock,
-            dock_slots,
+            receiver_slots,
             battery,
             paired_routes,
         };
@@ -1676,6 +1673,9 @@ impl Session {
                 }
             }
         }
+        self.restore_rate()
+    }
+    fn restore_rate(&mut self) -> Result<()> {
         if let (Some(l), Some(p), Some(last)) =
             (&mut self.link, self.policy.take(), self.rate.take())
             && last.hz != p.hz
