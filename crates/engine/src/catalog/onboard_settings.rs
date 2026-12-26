@@ -318,6 +318,7 @@ impl Control {
                 extended: true,
                 zone: 0,
             } if l.pid == 0x67 => trinity_brightness(l, slot),
+            super::gamepad::STRIP_BRIGHTNESS => super::gamepad::strip_brightness(l, slot),
             Self::Brightness {
                 tx,
                 extended: true,
@@ -417,6 +418,11 @@ impl Control {
             ) => {
                 if matches!(self, Self::Zone { .. }) {
                     ensure!(regions(l, tx)?.contains(&self), "Lighting zone changed");
+                } else if self == super::gamepad::STRIP_BRIGHTNESS {
+                    ensure!(
+                        super::gamepad::strip_brightness(l, slot)? == before,
+                        "Lighting zone changed"
+                    );
                 } else if l.pid == 0x67 && zone == 0 {
                     ensure!(
                         tx == 0x3f && trinity_brightness(l, slot)? == before,

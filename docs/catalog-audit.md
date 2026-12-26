@@ -175,6 +175,7 @@ The controller editor also handles per-side deadzone, clutch, circularity and tr
 - The connection records distinguish generic fields matched to a hardware control from the remaining profile fields. Matching uses the editor's group and visibility rules. Special editors, dynamic zones and host effects require separate checks. A match does not prove a write or readback. On a dedicated dock connection, the DPI, mapped buttons and polling fields refer to the paired mouse identified by the route. The generic field lists exclude the dedicated V3 and dock routes.
 - Parsed 335 factory templates. The compiled importer recognizes 324 models, including two with dedicated editors. Coverage varies by setting. The connections for 00B3, 00CF, 02A8, 0301, 0542, 056A, 057C, 0D06, 0D09, 0F1B, 0F45 and 1022 have no device profile importer. Check `import` for each connection.
 - [Check your migration](guide.md#first-launch) against your own profiles. Defaults alone cannot establish that a user’s custom actions, layers, timing and firmware settings will transfer.
+- Kitsune PC mode (`1013`) uses SagePC on interface 2 with report 4. All seven editions describe a single strip of 32 LEDs. Synapse reads the first reported region on selector 1 and changes brightness with region 0. UnSynapsed requires one matching RGB strip and verifies its level after the change. Other controllers and any unexpected region list are excluded.
 
 ## Discrepancies and limits
 

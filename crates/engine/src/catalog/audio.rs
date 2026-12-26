@@ -166,6 +166,9 @@ impl Layout {
                 // Kitty V3's lighting uses the saved all-region selector.
                 Protocol::Kitty => {
                     super::sound::cosplay::allowed(packet)
+                        || (cfg!(any(windows, test))
+                            && matches!(packet[5..9], [1, 15, 0x90, 0] | [1, 15, 0x10, 0..=1])
+                            && packet[9..88].iter().all(|&b| b == 0))
                         || (matches!(packet[5..11], [3, 15, 0x84, 1, 0, 0] | [3, 15, 4, 1, 0, _])
                             && packet[11..88].iter().all(|&b| b == 0))
                 }
@@ -1031,6 +1034,30 @@ mod tests {
         for (selector, state, valid) in [(1, 0, true), (1, 1, true), (1, 2, false), (0, 1, false)] {
             p[7..10].copy_from_slice(&[8, selector, state]);
             assert_eq!(l.encode(&p).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn kitty_owner_uses_report_seven_and_a_single_boolean() {
+        let kitty = layout(0x5b6).unwrap();
+        for (op, value, valid) in [
+            (144, 0, true),
+            (16, 1, true),
+            (16, 0, true),
+            (16, 2, false),
+            (144, 1, false),
+        ] {
+            let mut p = [0; 90];
+            p[1] = 31;
+            p[5..9].copy_from_slice(&[1, 15, op, value]);
+            let frame = kitty.encode(&p);
+            assert_eq!(frame.is_ok(), valid);
+            if let Ok(frame) = frame {
+                assert_eq!(frame[..10], [7, 0, 31, 0, 0, 0, 1, 15, op, value]);
+                assert_eq!(frame[62], 1 ^ 15 ^ op ^ value);
+            }
+            p[9] = 1;
+            assert!(kitty.encode(&p).is_err());
         }
     }
 

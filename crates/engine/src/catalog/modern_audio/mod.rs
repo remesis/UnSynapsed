@@ -225,6 +225,7 @@ enum Request {
     Indicator,
     Brightness,
     ChromaEnabled,
+    ForceChroma,
     ChromaMode,
     ChromaEffect,
     Silence,
@@ -354,6 +355,13 @@ impl Model {
             {
                 (Brightness, (op == 4).then_some(b.into()))
             }
+            [1, 15, op @ (0x10 | 0x90), b @ 0..=1, 0, 0]
+                if cfg!(any(windows, test))
+                    && matches!(self.pid, 0x567 | 0x568 | 0x59f)
+                    && (op == 0x10 || b == 0) =>
+            {
+                (ForceChroma, (op == 0x10).then_some(b.into()))
+            }
             [1, 0, 0x84, 0, 0, 0] if self.pid == oled::RECEIVER => (ChromaMode, None),
             [1, 0, 4, mode @ (0 | 3), 0, 0] if self.pid == oled::RECEIVER => {
                 (ChromaMode, Some(mode.into()))
@@ -477,18 +485,25 @@ impl Model {
                 Dnd if set => [2, 24, 5, 1, lo, 0],
                 Dnd => [1, 24, 133, 1, 0, 0],
                 Brightness => [3, 15, if set { 4 } else { 132 }, 1, 0, lo],
+                ForceChroma => [1, 15, if set { 0x10 } else { 0x90 }, lo, 0, 0],
                 Indicator | Display(_) | Balance | ChromaEnabled | ChromaMode | ChromaEffect => {
                     unreachable!()
                 }
             };
             wire[6..12].copy_from_slice(&args);
             wire[62] = xor(&wire[3..62]);
-        } else if cmd == ChromaMode {
-            // Mode targets the hub itself. Only the effect and pixel
-            // commands target its wireless headset.
+        } else if matches!(cmd, ChromaMode | ForceChroma) {
+            // AudioBillieT1 uses the local call for hub mode and the
+            // forwarded class command for the headset's WDL owner.
             wire[2] = 96;
             wire[6] = 1 + u8::from(set);
-            wire[8] = if set { 4 } else { 0x84 };
+            if cmd == ForceChroma {
+                wire[7] = 15;
+                wire[8] = if set { 0x10 } else { 0x90 };
+                wire[9] = if self.receiver { 128 } else { 0 };
+            } else {
+                wire[8] = if set { 4 } else { 0x84 };
+            }
             wire[10] = raw as u8;
             wire[62] = xor(&wire[..62]);
         } else if let Display(field) = cmd {
@@ -575,7 +590,8 @@ impl Model {
                 ChromaEnabled => 67,
                 ChromaEffect => 64,
                 Timeout => 44,
-                Silence | MicrophoneJack | Display(_) | ChromaMode | EarbudMask | EarbudLevels => {
+                Silence | MicrophoneJack | Display(_) | ChromaMode | ForceChroma | EarbudMask
+                | EarbudLevels => {
                     unreachable!()
                 }
             };
@@ -653,8 +669,8 @@ impl Model {
             wire[..3] == [self.report_id(), 2, sent[2]],
             "Unexpected headset report, status or transaction"
         );
-        if cmd == ChromaMode {
-            return lighting::mode_reply(sent, wire);
+        if cmd == ChromaMode || (cmd == ForceChroma && self.kind == Kind::BilliePro) {
+            return lighting::class_reply(sent, wire);
         }
         if let Assign(s @ (Setting::Dial | Setting::Cycle)) = cmd {
             return decode_oled(s, sent, wire);
@@ -731,6 +747,7 @@ impl Model {
                 (SideSwitch | SideLevel, [1, 3, _]) => &data[2..],
                 (Prompt(i), [1, index, _]) if *index == i => &data[2..],
                 (Brightness, [1, 0, _]) => &data[2..],
+                (ForceChroma, [flag @ 0..=1]) => return Ok(u16::from(*flag)),
                 _ => bail!("Invalid audio selector or length"),
             }
         } else if cmd == Cancellation {
@@ -860,6 +877,7 @@ impl Model {
             if self.v4()
                 || sent[7] == 23
                 || self.pid == oled::RECEIVER && matches!(sent[7..9], [0, 4 | 0x84])
+                || self.kind == Kind::BilliePro && matches!(sent[7..9], [15, 0x10 | 0x90])
             {
                 if wire[7..9] != sent[7..9] {
                     continue;

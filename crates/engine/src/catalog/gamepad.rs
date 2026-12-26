@@ -181,6 +181,33 @@ impl Layout {
     }
 }
 
+pub(super) const STRIP_BRIGHTNESS: Control = Control::Brightness {
+    tx: 0,
+    extended: true,
+    zone: 0,
+};
+
+// SagePC reads the first region but sets AllRegion on profile 1, even
+// with no onboard slots. All seven Kitsune editions have one 32-LED strip.
+// Only use the broadcast if this controller reports exactly that geometry.
+pub(super) fn strip_brightness(link: &mut Link, slot: u8) -> Result<Value> {
+    ensure!(link.pid == 0x1013 && slot == 1, "Invalid lighting route");
+    let data = link.request(0, 15, 0x80, 80, &[])?;
+    let &[zone @ (5 | 10 | 11), _, 3, rows, cols] = super::region_records(&data)? else {
+        bail!("No compatible lighting zones")
+    };
+    ensure!(
+        matches!((rows, cols), (1, 32) | (32, 1)),
+        "No compatible lighting zones"
+    );
+    let data = link.request(0, 15, 0x84, 3, &[slot, zone])?;
+    ensure!(
+        data.len() == 3 && data[..2] == [slot, zone],
+        "Invalid brightness response"
+    );
+    Ok(Value::Brightness(data[2]))
+}
+
 pub(super) fn controls(
     pid: u16,
     model: u16,
@@ -204,6 +231,9 @@ pub(super) fn controls(
     let mut controls = Vec::new();
     if route.has_battery() {
         controls.push(Control::Battery(0));
+    }
+    if pid == 0x1013 {
+        controls.push(STRIP_BRIGHTNESS);
     }
     for field in route.fields() {
         controls.push(Control::Gamepad(Setting {

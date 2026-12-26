@@ -15,6 +15,8 @@ struct State {
     lose_trigger_reply: Option<u8>,
     wrong_trigger: bool,
     lost_motor: Option<u8>,
+    regions: Option<Vec<u8>>,
+    strip: Option<u8>,
     wrong_motor: bool,
 }
 
@@ -36,6 +38,9 @@ impl Transport for Device {
                 .push(packet[5..8 + usize::from(packet[5])].into());
             {
                 let mut state = self.state.borrow_mut();
+                if let [3, 15, 4, 1, 0, raw] = packet[5..11] {
+                    state.strip = Some(raw);
+                }
                 if state.replace_after == Some(state.writes.len()) {
                     // Let all echoes still match. Only the peer changed.
                     state.serial = b'Y';
@@ -66,6 +71,15 @@ impl Transport for Device {
         let slot = state.active;
         if reply[7] >= 0x80 {
             let body = match reply[5..11] {
+                [80, 15, 0x80, 0, 0, 0] => state
+                    .regions
+                    .clone()
+                    .unwrap_or_else(|| vec![10, 1, 3, 1, 32]),
+                [3, 15, 0x84, 1, zone, 0] => vec![
+                    1,
+                    if state.bad_readback { 0 } else { zone },
+                    state.strip.unwrap_or(80),
+                ],
                 [4, 0, 0x87, 0, 0, 0] => state.firmware.clone().expect("Unexpected firmware read"),
                 [4, 0, 0x93, 0, 0, 0] if self.pid == 0xa4c => vec![1, 0, 0, 0],
                 [2, 7, 0x84, 0, 0, 0] => vec![0, 1],
@@ -110,7 +124,10 @@ impl Transport for Device {
                 [2, 7, 0x83, 0, 0, 0] => vec![1, 44],
                 _ => panic!("Unexpected read for {:04X}: {:?}", self.pid, &reply[5..11]),
             };
-            let body = if !state.bad_readback
+            // A whole-strip write (region zero) changes the level, but the
+            // following get echoes the selected hardware zone, not zero.
+            let body = if reply[6] != 15
+                && !state.bad_readback
                 && let Some(write) = state.writes.iter().rev().find(|w| {
                     w[1] == reply[6]
                         && w[2] | 128 == reply[7]
@@ -146,6 +163,38 @@ fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
         last: [0; 90],
     });
     (Link { pid, io }, state)
+}
+
+#[test]
+fn kitsune_broadcast_brightness_needs_one_verified_strip() -> Result<()> {
+    let (mut link, state) = device(0x1013);
+    let control = STRIP_BRIGHTNESS;
+    let initial = control.read(&mut link)?;
+    assert_eq!(initial, Value::Brightness(80));
+    for regions in [
+        vec![10, 1, 3, 1, 31],
+        vec![1, 1, 3, 1, 32],
+        vec![10, 1, 3, 32, 1, 5, 1, 3, 1, 32],
+        vec![10, 1, 3, 32],
+    ] {
+        state.borrow_mut().regions = Some(regions);
+        assert!(
+            control
+                .change(&mut link, initial, Value::Brightness(96))
+                .is_err()
+        );
+    }
+    state.borrow_mut().regions = None;
+    state.borrow_mut().bad_readback = true;
+    assert!(control.read(&mut link).is_err());
+    state.borrow_mut().bad_readback = false;
+    assert!(control.read_at(&mut link, 2).is_err());
+    assert!(control.read(&mut device(0xa57).0).is_err());
+    assert!(state.borrow().writes.is_empty());
+    control.change(&mut link, initial, Value::Brightness(96))?;
+    assert_eq!(state.borrow().writes, [vec![3, 15, 4, 1, 0, 96]]);
+    assert_eq!(control.read(&mut link)?, Value::Brightness(96));
+    Ok(())
 }
 
 #[test]

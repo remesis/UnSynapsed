@@ -1,4 +1,5 @@
-//! Kraken V4 Pro, OLED hub 0568 only. Synapse 1383, chunk 6640
+//! Kraken V4 Pro. Effects and pixels need the OLED hub 0568, while
+//! Force Chroma can address the headset over either USB route. Synapse 1383, chunk 6640
 //! (AudioBillieT1), uses class 00 for local mode, protocolAudio 40/C0
 //! for the headset effect and class 0F without an ACK for each RGB row.
 //! The 1384 lighting manifest describes one row of nine LEDs on interface 4.
@@ -6,7 +7,7 @@
 //! <https://github.com/RGBLizard/razer-kraken-v4-pro-linux/blob/main/captures/D-lighting.cmds.txt>
 use super::*;
 
-pub(super) fn mode_reply(sent: &Frame, wire: &Frame) -> Result<u16> {
+pub(super) fn class_reply(sent: &Frame, wire: &Frame) -> Result<u16> {
     ensure!(
         wire[3..6] == [0; 3]
             && wire[7..10] == sent[7..10]
@@ -16,8 +17,12 @@ pub(super) fn mode_reply(sent: &Frame, wire: &Frame) -> Result<u16> {
     );
     match (sent[8], wire[6], wire[10]) {
         (0x84, 2, mode @ (0 | 3)) => Ok(mode.into()),
-        (4, 1, _) => Ok(0),
-        (4, 2, v) if v == sent[10] => Ok(0),
+        // Force Chroma is independent of the 43/C3 lights-on switch.
+        // The class reader returns the first data byte after a 12-byte
+        // header. Do not interpret zero padding on a short reply as Windows.
+        (0x90, 4, _) if wire[12] <= 1 => Ok(wire[12].into()),
+        (4 | 0x10, 1, _) => Ok(0),
+        (4 | 0x10, 2, v) if v == sent[10] => Ok(0),
         _ => bail!("Unexpected audio acknowledgement"),
     }
 }
@@ -111,6 +116,68 @@ mod tests {
         ] {
             assert!(hub.parse(&packet(cmd)).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn owner_queries_use_the_headsets_protocol_and_never_toggle_brightness() -> Result<()> {
+        let get = packet([1, 15, 0x90, 0]);
+        let put = packet([1, 15, 0x10, 1]);
+        for pid in [0x567, 0x568, 0x59f] {
+            let m = model(pid).unwrap();
+            assert_eq!(m.parse(&get)?, (Request::ForceChroma, None));
+            assert_eq!(m.parse(&put)?, (Request::ForceChroma, Some(1)));
+            for bad in [[1, 15, 0x10, 2], [1, 15, 0x90, 1], [2, 15, 0x10, 0]] {
+                assert!(m.parse(&packet(bad)).is_err());
+            }
+            let out = m.frame(Request::ForceChroma, Some(1), 7);
+            let sent = m.frame(Request::ForceChroma, None, 7);
+            let mut reply = sent;
+            reply[1] = 2;
+            let v4 = pid == 0x59f;
+            let start = if v4 { 3 } else { 0 };
+            let state = if v4 { 9 } else { 12 };
+            if v4 {
+                assert_eq!(sent[6..10], [1, 15, 0x90, 0]);
+                assert_eq!(out[6..10], [1, 15, 0x10, 1]);
+            } else {
+                let target = if pid == 0x568 { 128 } else { 0 };
+                assert_eq!(sent[6..11], [1, 15, 0x90, target, 0]);
+                assert_eq!(out[6..11], [2, 15, 0x10, target, 1]);
+                reply[6] = 4;
+            }
+            for frame in [sent, out] {
+                assert_eq!(frame[62], xor(&frame[start..62]));
+            }
+            for value in [0, 1] {
+                reply[state] = value;
+                reply[62] = xor(&reply[start..62]);
+                assert_eq!(
+                    m.decode(Request::ForceChroma, &sent, &reply)?,
+                    u16::from(value)
+                );
+            }
+            for (index, value) in [(6, 0), (8, 0x84), (state, 2), (7, 0), (2, 3)] {
+                let mut bad = reply;
+                bad[index] = value;
+                bad[62] = xor(&bad[start..62]);
+                assert!(m.decode(Request::ForceChroma, &sent, &bad).is_err());
+            }
+            reply[62] ^= 1;
+            assert!(m.decode(Request::ForceChroma, &sent, &reply).is_err());
+        }
+        for pid in [0x56b, 0x56c, 0x574, 0x587, 0x588, 0x5b9] {
+            let m = model(pid).unwrap();
+            assert!(m.parse(&get).is_err());
+            assert!(m.parse(&put).is_err());
+        }
+        model(0x568)
+            .unwrap()
+            .transact(&put, |cmd, value| {
+                assert_eq!((cmd, value), (Request::Connected, None));
+                Ok(0)
+            })
+            .unwrap_err();
         Ok(())
     }
 

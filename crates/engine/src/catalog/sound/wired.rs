@@ -143,7 +143,7 @@ pub(in crate::catalog) fn mabel_reports(bytes: &[u8]) -> Result<bool> {
     Ok(lengths.input[1] == 64 && lengths.output[1] == 64)
 }
 
-pub(super) struct Endpoint {
+pub(in crate::catalog) struct Endpoint {
     io: Box<dyn Reports>,
     sizes: Lengths,
     pid: u16,
@@ -151,7 +151,7 @@ pub(super) struct Endpoint {
     padded: bool,
 }
 
-pub(super) fn open(pid: u16, version_only: bool) -> Result<Endpoint> {
+pub(in crate::catalog) fn open(pid: u16, version_only: bool) -> Result<Endpoint> {
     ensure!(registered(pid), "Unknown wired headset");
     let interface = if pid == INLINE { 5 } else { 3 };
     if !version_only {
@@ -183,6 +183,34 @@ pub(super) fn open(pid: u16, version_only: bool) -> Result<Endpoint> {
 }
 
 impl Endpoint {
+    // AudioKrystalT3 aliases Force Chroma to the T2 Chroma status
+    // command, distinct from the region brightness report (40/02).
+    #[cfg(any(windows, test))]
+    pub(in crate::catalog) fn force_chroma(&mut self, write: Option<bool>) -> Result<bool> {
+        ensure!(
+            self.pid == 0x56d && !self.version_only,
+            "Unsupported headset control"
+        );
+        idle(self)?;
+        let mut data = [0; 37];
+        data[0] = 0x40;
+        if let Some(enabled) = write {
+            data[1] = 4;
+            data[3] = u8::from(enabled);
+            self.output(&data)?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            return Ok(enabled);
+        }
+        data[1] = 0x84;
+        self.output(&data)?;
+        let reply = self.input(150)?;
+        ensure!(
+            reply.len() == 13 && reply[..2] == [0x41, 0x84] && reply[3] <= 1,
+            "Invalid lighting control reply"
+        );
+        Ok(reply[3] == 1)
+    }
+
     fn lengths(&self, id: u8) -> Result<(usize, usize)> {
         let output = self.sizes.output[usize::from(id)];
         let reply = id.checked_add(1).context("Invalid headset ID")?;
@@ -302,6 +330,37 @@ mod tests {
             sizes: Lengths::parse(&desc).unwrap(),
             io: Box::new(script),
         }
+    }
+
+    #[test]
+    fn only_the_v4_x_uses_wired_force_chroma_status() -> Result<()> {
+        for (padded, width) in [(true, 62), (false, 13)] {
+            let mut script = Script::default();
+            script.expect(&[64, 4, 0, 1], width);
+            script.expect(&[64, 132], width);
+            script.respond(&[65, 132, 0, 1], width);
+            let mut device = fixture(0x56d, padded, false, script);
+            device.force_chroma(Some(true))?;
+            assert!(device.force_chroma(None)?);
+        }
+        for reply in [[65, 130, 0, 1], [65, 132, 0, 2]] {
+            let mut script = Script::default();
+            script.expect(&[64, 132], 13);
+            script.respond(&reply, 13);
+            assert!(
+                fixture(0x56d, false, false, script)
+                    .force_chroma(None)
+                    .is_err()
+            );
+        }
+        for (pid, version_only) in [(0x549, false), (0x56d, true)] {
+            assert!(
+                fixture(pid, false, version_only, Script::default())
+                    .force_chroma(Some(false))
+                    .is_err()
+            );
+        }
+        Ok(())
     }
 
     #[test]
