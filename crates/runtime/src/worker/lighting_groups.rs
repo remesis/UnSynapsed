@@ -185,7 +185,7 @@ impl Session {
             && fields.restoring
         {
             anyhow::ensure!(
-                !self.games.active()
+                !self.games.owns_target(p.target)
                     && !self.live.tokens().contains_key(&p.target)
                     && self.live.game_owner(p.target).is_none(),
                 "Another lighting session is active"
@@ -210,6 +210,13 @@ impl Session {
                 self.require_app_lighting(r.pid)?
             }
             _ => {}
+        }
+        if let Job::Change(c) = job
+            && c.control == Control::SmartDimming
+        {
+            // A profile's motion preference has no ownership of live
+            // brightness or effects. Leave unrelated scenes and rules alone.
+            return self.adaptive.check_native_dimming(c.pid);
         }
         if let Job::StopScene(token, only) = job {
             self.panels.interrupt_ambient(*token, *only);
@@ -523,6 +530,7 @@ mod tests {
         for (control, blocked) in [
             (Control::Zone { tx: 31, zone: 5 }, true),
             (Control::Ports, true),
+            (Control::SmartDimming, true),
             (Control::HeadsetIndicator(1), true),
             (Control::System(system::Field::Lid), true),
             (Control::System(system::Field::Charge), false),

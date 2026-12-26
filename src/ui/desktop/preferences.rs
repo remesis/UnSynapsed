@@ -79,11 +79,16 @@ const CMD: &str = if cfg!(target_os = "macos") {
 struct Preferences {
     // Compatible additions survive round trips through this version.
     schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_api: Option<crate::local_api::Config>,
     #[serde(flatten)]
     extensions: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
     welcome_complete: bool,
+    show_changelog_after_updates: bool,
+    changelog_devices_expanded: bool,
+    last_changelog_version: Option<String>,
     manage_lighting: bool,
     game_lighting: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -139,9 +144,13 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            local_api: None,
             extensions: Default::default(),
             language: None,
             welcome_complete: false,
+            show_changelog_after_updates: true,
+            changelog_devices_expanded: true,
+            last_changelog_version: None,
             manage_lighting: true,
             game_lighting: false,
             closed_tabs: Default::default(),
@@ -270,9 +279,17 @@ impl DesktopStartup {
     }
 }
 
+enum ApiSuspension {
+    Unavailable,
+    // Prepared for storage, never the token supplied through the environment.
+    Unsaved(crate::local_api::Config),
+}
+
 #[derive(Default)]
 pub(super) struct State {
     data: Preferences,
+    // A configuration failure must never fall back to an environment token.
+    api_suspended: Option<ApiSuspension>,
     #[cfg(test)]
     test_file: Option<std::path::PathBuf>,
     launch: Option<Result<bool, String>>,
@@ -534,6 +551,7 @@ impl App {
     }
 
     pub(in crate::ui) fn init_desktop(&mut self, startup: DesktopStartup) -> bool {
+        self.desk.prefs.api_suspended = startup.0.is_err().then_some(ApiSuspension::Unavailable);
         // A failed read cannot prove whether the main library reserved a
         // shortcut or paused automatic mappings in a retained workspace.
         self.devices.desktop_unavailable = startup.0.is_err();
@@ -974,6 +992,46 @@ impl App {
             self.store_preferences(next);
         }
     }
+    pub(in crate::ui) fn changelog_devices_expanded(&self) -> bool {
+        self.desk.prefs.data.changelog_devices_expanded
+    }
+
+    pub(in crate::ui) fn set_changelog_devices_expanded(&mut self, expanded: bool) {
+        if self.desk.prefs.data.changelog_devices_expanded != expanded {
+            let mut next = self.desk.prefs.data.clone();
+            next.changelog_devices_expanded = expanded;
+            self.store_preferences(next);
+        }
+    }
+
+    pub(in crate::ui) fn changelog_startup(&mut self) -> bool {
+        let current = crate::update::CURRENT;
+        let data = &self.desk.prefs.data;
+        let previous = data
+            .last_changelog_version
+            .as_deref()
+            .and_then(|v| semver::Version::parse(v).ok());
+        let Some(current) = semver::Version::parse(current).ok() else {
+            return false;
+        };
+        let newer = previous
+            .as_ref()
+            .is_some_and(|old| current.cmp_precedence(old).is_gt());
+        if newer && data.show_changelog_after_updates {
+            return true;
+        }
+        if previous.is_none() || newer {
+            self.changelog_seen();
+        }
+        false
+    }
+
+    pub(in crate::ui) fn changelog_seen(&mut self) {
+        let mut next = self.desk.prefs.data.clone();
+        next.last_changelog_version = Some(crate::update::CURRENT.into());
+        self.store_preferences(next);
+    }
+
     fn store_preferences(&mut self, data: Preferences) -> bool {
         if data == self.desk.prefs.data {
             return true;
@@ -1052,6 +1110,162 @@ impl App {
         }
     }
 
+    pub(in crate::ui) fn api_config(&self) -> &crate::local_api::Config {
+        if self.desk.prefs.api_suspended.is_some() {
+            static OFF: std::sync::LazyLock<crate::local_api::Config> =
+                std::sync::LazyLock::new(Default::default);
+            return &OFF;
+        }
+        self.configured_api()
+    }
+
+    fn configured_api(&self) -> &crate::local_api::Config {
+        static INITIAL: std::sync::OnceLock<crate::local_api::Config> = std::sync::OnceLock::new();
+        self.desk
+            .prefs
+            .data
+            .local_api
+            .as_ref()
+            .unwrap_or_else(|| INITIAL.get_or_init(crate::local_api::Config::from_env))
+    }
+
+    fn save_api_config(&mut self, mut config: crate::local_api::Config, rotate: bool) {
+        if !config.enabled {
+            config.token.clear();
+        } else if (rotate || self.desk.prefs.data.local_api.is_none() || !config.valid_token())
+            && let Err(e) = config.regenerate()
+        {
+            self.desk.prefs.api_suspended = Some(ApiSuspension::Unavailable);
+            self.info(e.to_string());
+            return;
+        }
+        // A token supplied through the environment stays in memory. The first
+        // explicit Settings change creates a separate credential for the file.
+        self.persist_api_config(config);
+    }
+
+    fn persist_api_config(&mut self, config: crate::local_api::Config) {
+        let mut next = self.desk.prefs.data.clone();
+        next.local_api = Some(config.clone());
+        // Even reverting to the last known settings must check the file. A
+        // concurrent writer may have enabled the API since our last read.
+        self.desk.prefs.api_suspended =
+            (!self.persist_preferences(next)).then_some(ApiSuspension::Unsaved(config));
+    }
+
+    fn retry_api_config(&mut self, enable: bool) {
+        let Some(ApiSuspension::Unsaved(config)) = &self.desk.prefs.api_suspended else {
+            return;
+        };
+        let mut retry = config.clone();
+        if !enable && retry.enabled {
+            retry = crate::local_api::Config {
+                port: self.configured_api().port,
+                ..Default::default()
+            };
+        }
+        self.persist_api_config(retry);
+    }
+
+    fn local_api_settings(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            heading(ui, tr("Local API"));
+            caption(
+                ui,
+                tr("Read-only access to cached device information on this computer."),
+            );
+            if self.devices.current.is_some() {
+                caption(ui, tr("Manage the local API from the main workspace."));
+                return;
+            }
+            if let Some(reason) = &self.desk.prefs.api_suspended {
+                caption(
+                    ui,
+                    tr(
+                        "Local API stopped for this session. Saved settings may enable it again on restart.",
+                    ),
+                );
+                if let ApiSuspension::Unsaved(config) = reason {
+                    ui.label(format!("127.0.0.1:{}", config.port));
+                    let enable = config.enabled
+                        && ui
+                            .add(Button::new(tr("Retry saving and enable Local API")).wrap())
+                            .clicked();
+                    if enable
+                        || ui
+                            .add(Button::new(tr("Save with Local API disabled")).wrap())
+                            .clicked()
+                    {
+                        self.retry_api_config(enable);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                return;
+            }
+            let mut config = self.api_config().clone();
+            let mut changed = ui
+                .checkbox(&mut config.enabled, tr("Enable Local API"))
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label("127.0.0.1:");
+                // Keep the current listener until the port edit is committed.
+                let draft = ui.id().with("port");
+                let mut port = ui
+                    .data_mut(|d| d.remove_temp::<u16>(draft))
+                    .unwrap_or(config.port);
+                let edit = ui.add(
+                    DragValue::new(&mut port)
+                        .range(1..=65535)
+                        // A malformed environment port is represented as zero.
+                        // Rendering Settings must never enable a different port.
+                        .clamp_existing_to_range(false)
+                        .update_while_editing(false),
+                );
+                if edit.dragged() {
+                    ui.data_mut(|d| d.insert_temp(draft, port));
+                } else if (edit.changed() || edit.drag_stopped()) && port != config.port {
+                    config.port = port;
+                    changed = true;
+                }
+            });
+            let rotate = ui
+                .horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            config.enabled && config.valid_token() && !changed,
+                            Button::new(tr("Copy API token")),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(config.token.clone());
+                    }
+                    ui.add_enabled(config.enabled, Button::new(tr("Regenerate API token")))
+                        .clicked()
+                })
+                .inner;
+            if changed || rotate {
+                self.save_api_config(config, rotate);
+                ui.ctx().request_repaint();
+            }
+            if self
+                .desk
+                .prefs
+                .data
+                .local_api
+                .as_ref()
+                .is_some_and(|saved| saved.enabled && saved.valid_token())
+            {
+                caption(
+                    ui,
+                    tr("The API token is stored in desktop.json. Keep the file and token private."),
+                );
+            }
+            if !self.devices.api_status.is_empty() {
+                caption(ui, tr(self.devices.api_status));
+            }
+        });
+    }
+
     pub(in crate::ui) fn preferences(&mut self, ui: &mut Ui) {
         ui.add_space(20.);
         Frame::NONE
@@ -1060,6 +1274,7 @@ impl App {
                 ui.columns(2, |columns| {
                     self.launch_and_device_settings(&mut columns[0]);
                     self.shortcut_and_file_settings(&mut columns[1]);
+                    self.local_api_settings(&mut columns[0]);
                 });
             });
     }
@@ -1218,8 +1433,14 @@ impl App {
                 tr("Progress indicators and hardware confirmations always appear."),
             );
         });
-        if let Some(url) = self.updates.card(left) {
+        let mut show = self.desk.prefs.data.show_changelog_after_updates;
+        if let Some(url) = self.updates.card(left, &mut show) {
             self.open_website(url.into());
+        }
+        if show != self.desk.prefs.data.show_changelog_after_updates {
+            let mut next = self.desk.prefs.data.clone();
+            next.show_changelog_after_updates = show;
+            self.store_preferences(next);
         }
         self.firmware_card(left);
         card(left, |ui| {
@@ -1821,6 +2042,165 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_tokens_are_scoped_to_explicit_settings_and_failures_stop_access() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("desktop.json");
+        let mut app = App::workspace(&Context::default());
+        app.test_desktop(&temp);
+        let environment = crate::local_api::Config {
+            enabled: true,
+            port: 8765,
+            token: "external_only".repeat(3),
+        };
+        app.save_api_config(environment.clone(), false);
+        let saved = app.api_config().clone();
+        assert!(saved.enabled && saved.valid_token());
+        assert_ne!(saved.token, environment.token);
+        assert!(!fs::read_to_string(&path)?.contains(&environment.token));
+        app.save_api_config(saved.clone(), true);
+        let mut second = app.api_config().clone();
+        assert_ne!(saved.token, second.token);
+        second.enabled = false;
+        app.save_api_config(second.clone(), false);
+        assert!(app.start_desktop());
+        assert!(!app.api_config().enabled && app.api_config().token.is_empty());
+        assert!(!fs::read_to_string(&path)?.contains(&second.token));
+        app.save_api_config(saved.clone(), true);
+        assert!(app.api_config().enabled);
+        fs::write(&path, b"{")?;
+        app.save_api_config(second, false);
+        assert!(!app.api_config().enabled);
+        assert!(!app.start_desktop());
+        assert!(!app.api_config().enabled);
+        assert_eq!(fs::read(&path)?, b"{");
+        Ok(())
+    }
+
+    #[test]
+    fn suspended_api_requires_explicit_retry_and_preserves_saved_settings() -> Result<()> {
+        let ctx = Context::default();
+        configure(&ctx);
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("desktop.json");
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&temp);
+        app.save_api_config(
+            crate::local_api::Config {
+                enabled: true,
+                port: 9123,
+                ..Default::default()
+            },
+            false,
+        );
+        let original = fs::read(&path)?;
+        let saved = app.api_config().clone();
+        let mut next = saved.clone();
+        next.port = 9124;
+        let concurrent = br#"{"hide_notices":true}"#;
+        fs::write(&path, concurrent)?;
+        app.save_api_config(next.clone(), false);
+        assert!(!app.api_config().enabled && app.configured_api() == &saved);
+
+        // Rendering the failure must not silently overwrite the other writer,
+        // show a misleading Disabled status or reveal either token.
+        app.devices.api_status = "Disabled";
+        let frame = offscreen_frame(&ctx, RawInput::default(), |ui| app.local_api_settings(ui));
+        let labels: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&tr("Retry saving and enable Local API")));
+        assert!(labels.contains(&tr("Save with Local API disabled")));
+        assert!(!labels.contains(&tr("Disabled")));
+        assert!(labels.iter().all(|label| !label.contains(&saved.token)));
+        app.retry_api_config(true);
+        assert!(!app.api_config().enabled);
+        assert_eq!(fs::read(&path)?, concurrent);
+
+        fs::write(&path, original)?;
+        app.retry_api_config(true);
+        assert!(app.api_config() == &next);
+        let enabled = fs::read(&path)?;
+        fs::write(&path, concurrent)?;
+        next.enabled = false;
+        app.save_api_config(next, false);
+        assert!(!app.api_config().enabled && app.configured_api().enabled);
+        fs::write(&path, &enabled)?;
+        app.retry_api_config(false);
+        assert!(app.start_desktop());
+        assert!(!app.api_config().enabled && app.api_config().token.is_empty());
+        assert_eq!(app.api_config().port, 9124);
+        assert!(!fs::read_to_string(&path)?.contains(&saved.token));
+
+        // An unchanged in-memory disabled preference cannot acknowledge an
+        // external edit that actually enables the API on the next startup.
+        fs::write(&path, &enabled)?;
+        app.save_api_config(saved, false);
+        app.retry_api_config(false);
+        assert!(app.desk.prefs.api_suspended.is_some());
+        assert_eq!(fs::read(&path)?, enabled);
+        assert!(!app.api_config().enabled);
+
+        // Suspension is session-local. The next instance follows the last
+        // successfully saved configuration, as the retry warning explains.
+        let mut restarted = App::workspace(&ctx);
+        restarted.test_desktop(&temp);
+        assert!(restarted.api_config().enabled);
+        assert_eq!(restarted.api_config().port, 9124);
+        assert_eq!(fs::read(&path)?, enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn opening_api_settings_preserves_an_invalid_configuration_and_never_shows_secrets() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        let temp = tempfile::tempdir().unwrap();
+        app.test_desktop(&temp);
+        let config = crate::local_api::Config {
+            enabled: true,
+            port: 0,
+            token: "synthetic_only".repeat(3),
+        };
+        app.desk.prefs.data.local_api = Some(config.clone());
+        app.devices.api_status = "API unavailable; check port or token";
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(398., 560.))),
+                ..Default::default()
+            };
+            let frame = offscreen_frame(&ctx, input, |ui| app.local_api_settings(ui));
+            let mut labels = Vec::new();
+            for shape in &frame.shapes {
+                if let Shape::Text(text) = &shape.shape {
+                    let label = text.galley.text();
+                    assert!(!label.contains(&config.token));
+                    assert!(
+                        shape
+                            .clip_rect
+                            .expand(1.)
+                            .contains_rect(text.visual_bounding_rect()),
+                        "{language:?} {label}"
+                    );
+                    labels.push(label);
+                }
+            }
+            assert!(labels.contains(&tr("Enable Local API")));
+            assert!(labels.contains(&tr("Copy API token")));
+            assert!(labels.contains(&tr("Regenerate API token")));
+            assert!(app.api_config() == &config);
+        }
+        Language::English.activate();
+    }
 
     #[cfg(windows)]
     #[test]

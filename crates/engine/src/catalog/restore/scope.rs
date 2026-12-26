@@ -219,6 +219,7 @@ pub fn eligible(pid: u16, c: Control) -> bool {
         | Pump | Ports | Radiator | Cooler(_) | Fan(_) | Vent(_) | DischargeCurve | Battery(_) => {
             false
         }
+        SmartDimming => catalog::smart_dimming::model(pid),
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{
     catalog::buttons::live::Plan as ButtonPlan,
     catalog::onboard::local::desktop::assignments::{Actions, OutputBank},
     game_keys::{
-        assignments::{Sources, check_source, linkable, supported},
+        assignments::{Sources, check_source, linkable_profile, supported},
         pointer,
     },
     product::{Assignment, AssignmentLabel, defaults, function_row::Row as FunctionRow},
@@ -83,7 +83,7 @@ impl Config {
         sources: Sources<'_>,
     ) -> Result<Self> {
         ensure!(
-            linkable(p, p.family == "Mouse"),
+            linkable_profile(p, p.family == "Mouse", store, &store.selected),
             "No local input assignments on this device"
         );
         Self::compile(p, Some(store), macros, Some(sources))
@@ -424,7 +424,7 @@ mod tests {
     use crate::{
         bindings::{Binding, Step},
         catalog::{PRODUCTS, onboard},
-        game_keys::assignments::{available, board, project_mouse, usage},
+        game_keys::assignments::{available, board, linkable, project_mouse, usage},
     };
     fn assigned(kind: ActionKind, value: u16) -> Assignment {
         Assignment {
@@ -779,6 +779,7 @@ mod tests {
             game: "Game".into(),
             profile: "Playing".into(),
             path: std::env::temp_dir().join(path),
+            activation: config.activation(false, false),
             config,
             stream: None,
             typing: false,

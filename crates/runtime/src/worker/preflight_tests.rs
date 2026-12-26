@@ -1569,6 +1569,7 @@ fn dock_population_change_returns_live_lights_and_polling_before_sharing_changes
             inventory,
             remove,
             &AtomicBool::new(false),
+            &input_mode::Modes::default(),
             &|_| {},
         )?;
         assert_eq!(*writes.borrow(), [[15, 2], [15, 4], [0, 0x40]]);
@@ -1615,21 +1616,42 @@ fn dock_population_change_rejects_other_units_and_unreviewed_origins() -> Result
     }
     assert!(
         session
-            .release_receiver(replacement, inventory, Some(0x290), &blocked, &|_| {})
+            .release_receiver(
+                replacement,
+                inventory,
+                Some(0x290),
+                &blocked,
+                &input_mode::Modes::default(),
+                &|_| {},
+            )
             .is_err()
     );
     let ambiguous =
         crate::pairing::Inventory::read(&mut crate::simulation::dock([2, 1, 0, 0xe8, 1, 0, 0xe3]))?;
     assert!(
         session
-            .release_receiver(unit, ambiguous, None, &blocked, &|_| {})
+            .release_receiver(
+                unit,
+                ambiguous,
+                None,
+                &blocked,
+                &input_mode::Modes::default(),
+                &|_| {},
+            )
             .is_err()
     );
     assert_eq!(session.scene_tokens()[&Output::Dock], 7);
     let other = crate::pairing::Inventory::read(&mut crate::simulation::dock(SOLO_NAGA))?;
     assert!(
         session
-            .release_receiver(unit, other, None, &blocked, &|_| {})
+            .release_receiver(
+                unit,
+                other,
+                None,
+                &blocked,
+                &input_mode::Modes::default(),
+                &|_| {},
+            )
             .is_err()
     );
     assert!(writes.borrow().is_empty());
@@ -1667,9 +1689,14 @@ fn dock_population_change_leaves_a_foreign_color_alone_and_never_retries_a_faile
         let unit = session.arrival(DOCK).unwrap();
         assert!(
             session
-                .release_receiver(unit, inventory, None, &AtomicBool::new(false), &|reply| {
-                    events.borrow_mut().push(reply)
-                })
+                .release_receiver(
+                    unit,
+                    inventory,
+                    None,
+                    &AtomicBool::new(false),
+                    &input_mode::Modes::default(),
+                    &|reply| events.borrow_mut().push(reply),
+                )
                 .is_err()
         );
         assert!(
@@ -1712,6 +1739,7 @@ fn dock_population_change_never_restores_on_opt_out_sleep_or_an_unrelated_connec
             inventory,
             None,
             &AtomicBool::new(fault == 0),
+            &input_mode::Modes::default(),
             &|_| {},
         )?;
         assert_eq!(session.scene_tokens().is_empty(), fault != 2);
@@ -1739,6 +1767,7 @@ fn dock_population_change_does_not_release_a_naga_on_its_own_receiver() -> Resul
         inventory,
         Some(DONGLE),
         &AtomicBool::new(false),
+        &input_mode::Modes::default(),
         &|_| {},
     )?;
     assert_eq!(session.link.as_ref().unwrap().pid, DONGLE);

@@ -485,6 +485,16 @@ impl App {
                 Ok(None) => {}
             }
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.hardware.connected.contains(&p.pid)
+            && self
+                .library
+                .products
+                .get(&p.model)
+                .is_some_and(|set| set.selected != name)
+        {
+            self.leave_fly_profile(p.pid);
+        }
         if self.load_catalog_editor(p, name, false) && self.hardware.connected.contains(&p.pid) {
             // An explicit switch to a software-only profile supersedes the
             // previous manual slot. Never reselect it on the next launch.
@@ -591,6 +601,8 @@ impl App {
         }
     }
     pub(super) fn request_switch(&mut self, choice: Selection) {
+        #[cfg(any(windows, target_os = "macos"))]
+        self.stop_fly();
         self.resume.disconnect(choice.pid);
         if self
             .switching
@@ -721,12 +733,26 @@ impl App {
         {
             return;
         }
+        if let Some(s) = self.switching.queue.front()
+            && !self.games.still_requested(s)
+        {
+            self.switching.queue.pop_front();
+            return;
+        }
+        // Hybrid cleanup can temporarily block a profile write. Retain the
+        // selection until its original device is safe to switch.
+        if self
+            .switching
+            .queue
+            .front()
+            .is_some_and(|s| self.hybrid_switch_waiting(s.pid))
+        {
+            return;
+        }
         let Some(s) = self.switching.queue.pop_front() else {
             return;
         };
-        if self.games.still_requested(&s) {
-            self.begin_switch(s);
-        }
+        self.begin_switch(s);
     }
     pub(super) fn begin_switch(&mut self, s: Selection) {
         if !self.save_profile_edits() {

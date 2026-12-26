@@ -178,7 +178,7 @@ pub(super) fn baseline(l: &mut Link) -> Result<Option<u8>> {
         Ok(None)
     }
 }
-pub(super) fn guard(l: &mut Link, before: Option<u8>) -> Result<()> {
+pub(crate) fn guard(l: &mut Link, before: Option<u8>) -> Result<()> {
     ensure!(
         before == baseline(l)?,
         "The active profile changed. Read controls again."
@@ -957,6 +957,17 @@ impl super::Session {
         active_key(&mut self.0.as_mut()?.0, slot)
             .ok()
             .map(|(key, _)| key)
+    }
+    /// Live mouse controls use selector zero and do not switch device mode.
+    /// Keep the active slot and its identity verified without requiring an
+    /// unrelated mode GET (which some receiver routes do not implement).
+    pub fn observed_control_key(&mut self) -> Option<crate::model::Slot> {
+        let (pid, slot) = self.observed()?;
+        if PRODUCTS.get(&pid).is_some_and(|p| p.family == "Mouse") {
+            polling_key(&mut self.0.as_mut()?.0, slot).ok()
+        } else {
+            self.observed_key()
+        }
     }
     pub fn physical_switch(&mut self) -> Option<(u16, u8)> {
         let (pid, slot) = self.observed()?;

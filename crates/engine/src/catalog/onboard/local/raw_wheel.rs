@@ -157,24 +157,23 @@ pub(crate) fn mouse_paths() -> Result<Vec<(HANDLE, String)>> {
         .iter()
         .filter(|d| d.dwType == RIM_TYPEMOUSE && !d.hDevice.is_null())
     {
-        let mut path = [0_u16; 512];
-        let mut len = path.len() as u32;
-        let n = unsafe {
-            GetRawInputDeviceInfoW(
-                item.hDevice,
-                RIDI_DEVICENAME,
-                path.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
-        let Some(name) = path.get(..n as usize) else {
-            continue;
-        };
-        let name = String::from_utf16_lossy(name);
-        let name = name.trim_end_matches('\0');
-        paths.push((item.hDevice, name.to_owned()));
+        if let Some(path) = mouse_path(item.hDevice) {
+            paths.push((item.hDevice, path));
+        }
     }
     Ok(paths)
+}
+
+// Keep the same HID path lookup for enumeration and a live sender check.
+pub(crate) fn mouse_path(handle: HANDLE) -> Option<String> {
+    let mut path = [0_u16; 512];
+    let mut len = path.len() as u32;
+    let n = unsafe {
+        GetRawInputDeviceInfoW(handle, RIDI_DEVICENAME, path.as_mut_ptr().cast(), &mut len)
+    };
+    let name = String::from_utf16_lossy(path.get(..n as usize)?);
+    let name = name.trim_end_matches('\0');
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn device(pid: u16, token: [u8; 24]) -> Result<HANDLE> {
@@ -330,7 +329,7 @@ pub(crate) fn mouse_sender(input: HRAWINPUT) -> Option<HANDLE> {
     (n == hsize && header.dwType == RIM_TYPEMOUSE).then_some(header.hDevice)
 }
 
-fn delta(input: HRAWINPUT, target: HANDLE) -> Option<i16> {
+pub(crate) fn delta(input: HRAWINPUT, target: HANDLE) -> Option<i16> {
     if mouse_sender(input)? != target {
         return None;
     }

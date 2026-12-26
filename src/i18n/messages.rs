@@ -687,6 +687,10 @@ fn translate(text: &str, depth: u8) -> String {
 
 pub(crate) fn notice(text: impl AsRef<str>) -> String {
     let text = text.as_ref();
+    if text == "Hybrid restoration unconfirmed. Reconnect the device." {
+        return tr("Advanced Shortcut Control restoration unconfirmed. Reconnect the device.")
+            .to_owned();
+    }
     if Language::current() == Language::English {
         text.to_owned()
     } else {

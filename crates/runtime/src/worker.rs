@@ -5,6 +5,8 @@ use crate::catalog::{
 use crate::studio::{Group, Output};
 mod game_lights;
 mod lighting_groups;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod power_events;
 mod receiver;
 use crate::catalog::polling::{Rule, Status};
 mod catalog_state;
@@ -264,6 +266,7 @@ pub enum Reply {
     Activated(Box<profiles::Local>, Box<Snapshot>, KeyRead),
     CalibrateKeys(u16, Result<actuation::magnetic::Reply, String>),
     Actuation(u16, Result<Box<actuation::Snapshot>, String>),
+    SnapTapGateStopped(u16),
     GlobalBrightness(crate::brightness::Report),
     Backlight(u16, Result<u8, String>),
     Scene(Result<(), String>),
@@ -275,6 +278,13 @@ pub enum Reply {
     Panel(u16, Result<scenes::Panel, String>),
     SceneTokens(BTreeMap<Output, u64>),
     LightingRules(scenes::adaptive::Status),
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    DesktopPowerCapabilities(unsynapsed_base::power_events::Capabilities),
+    #[cfg(windows)]
+    HybridPower {
+        blocked: bool,
+        generation: u64,
+    },
     PowerRules(crate::catalog::system::follow::Active),
     Cooling(crate::catalog::system::cooling::session::Active),
     Fans(crate::catalog::vent::session::Active),
@@ -398,7 +408,7 @@ impl Job {
             Self::Button(t, _) => Some(t.pid),
             Self::StoreButton(plan) => Some(plan.target().pid),
             Self::Memory(r) => Some(r.pid()),
-            Self::SelectMap(pid, ..) | Self::Controller(pid, _) => Some(*pid),
+            Self::SelectMap(pid, ..) => Some(*pid),
             Self::Switch(s) if !s.mouse => Some(s.pid),
             Self::Boss(_) => Some(crate::product::boss::MODEL),
             Self::CalibrateKeys(r) => Some(r.pid),
@@ -416,12 +426,55 @@ impl Job {
     }
     /// A receiver child is keyed by its logical PID, but any new transport
     /// must be opened on the same physical master the editor saw.
+    pub fn hybrid_profile_change_pid(&self) -> Option<u16> {
+        use crate::catalog::onboard::Request as R;
+        match self {
+            Self::Switch(s) => Some(s.pid),
+            Self::Activate(s, _) => Some(s.pid),
+            Self::Memory(R::Activate(inv, _)) => Some(inv.pid),
+            Self::Memory(R::Store(plan)) => Some(plan.source.pid),
+            _ => None,
+        }
+        .filter(|pid| crate::catalog::gaming::hybrid::test_connection(*pid))
+    }
+
+    fn hybrid_write_pid(&self) -> Option<u16> {
+        if let Self::RestoreSettings(request) = self
+            && request.touches_gaming_mode()
+            && crate::catalog::gaming::hybrid::test_connection(request.unit.pid)
+        {
+            return Some(request.unit.pid);
+        }
+        if let Self::Change(change) = self
+            && matches!(
+                change.control,
+                crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame
+            )
+            && crate::catalog::gaming::hybrid::test_connection(change.pid)
+        {
+            Some(change.pid)
+        } else {
+            self.hybrid_profile_change_pid()
+        }
+    }
+
+    /// Bind reads and calibrations to the same USB lifetime as the UI.
+    /// Neither operation invalidates cached profile or Gaming Mode state.
+    pub fn arrival_pid(&self) -> Option<u16> {
+        match self {
+            Self::Firmware(target) => Some(target.transport()),
+            Self::Controller(pid, _) => Some(*pid),
+            _ => self.profile_pid(),
+        }
+    }
+
+    /// A receiver child is keyed by its logical PID, but any new transport
+    /// must be opened on the same physical master the editor saw.
     pub fn profile_pid(&self) -> Option<u16> {
         match self {
             Self::Switch(s) => Some(s.pid),
             Self::Activate(s, _) => Some(s.pid),
             Self::ReadKeys(pid, _) => Some(*pid),
-            Self::Firmware(target) => Some(target.transport()),
             Self::LiveButtons(s) => Some(s.plan.pid),
             Self::ActivateButtons(s) => Some(s.plan().pid),
             Self::Sensitivity(r) => Some(r.sensor.pid),
@@ -460,6 +513,82 @@ impl Delivery {
     }
 }
 
+// Only explicitly armed, gated input sessions request these read-only
+// samples. The exact connection arrival and active slot are part of the key.
+type GamingKey = (u16, crate::catalog::units::Unit, Option<u8>);
+type GamingWatch =
+    std::sync::Arc<std::sync::Mutex<BTreeMap<GamingKey, (Instant, Option<(Instant, bool)>)>>>;
+
+fn sample_gaming(state: &Session, watches: &GamingWatch) {
+    let now = Instant::now();
+    let keys = {
+        let mut watch = watches.lock().unwrap_or_else(|e| e.into_inner());
+        watch.retain(|_, (requested, _)| now.duration_since(*requested) < Duration::from_secs(2));
+        watch.keys().copied().collect::<Vec<_>>()
+    };
+    for key @ (pid, unit, slot) in keys {
+        let started = Instant::now();
+        let sample = (state.arrival(pid) == Some(unit))
+            .then(|| {
+                on_unit(Some(unit), || {
+                    crate::catalog::gaming::active_via(pid, &state.radios, slot)
+                })
+                .ok()
+            })
+            .flatten()
+            .map(|active| (started, active));
+        if let Some((_, previous)) = watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&key)
+        {
+            *previous = sample;
+        }
+    }
+}
+
+type HybridAutomatic =
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<crate::catalog::units::Unit>>>;
+
+fn hybrid_automatic_scope<'a>(
+    arrivals: &'a BTreeMap<u16, crate::catalog::units::Unit>,
+    radios: &'a crate::pairing::radio::Routes,
+    modes: &'a input_mode::Modes,
+) -> impl Fn(
+    u16,
+) -> (
+    Option<crate::catalog::units::Unit>,
+    Option<crate::catalog::units::Unit>,
+) + 'a {
+    move |pid| {
+        let arrival = arrivals.get(radios.get(&pid).unwrap_or(&pid)).copied();
+        let protected = match arrival {
+            Some(unit) => Some(unit).filter(|unit| modes.hybrid_protected(*unit)),
+            None => modes.hybrid_protected_pid(pid),
+        };
+        (arrival, protected)
+    }
+}
+
+fn protected_hybrid<'a>(
+    arrivals: &'a BTreeMap<u16, crate::catalog::units::Unit>,
+    radios: &'a crate::pairing::radio::Routes,
+    modes: &'a input_mode::Modes,
+) -> impl Fn(u16) -> Option<crate::catalog::units::Unit> + 'a {
+    let scope = hybrid_automatic_scope(arrivals, radios, modes);
+    move |pid| scope(pid).1
+}
+
+fn publish_hybrid_pending(state: &catalog_state::Devices, shared: &HybridAutomatic) -> bool {
+    let next = state.hybrid_pending();
+    let mut pending = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if *pending == next {
+        return false;
+    }
+    *pending = next;
+    true
+}
+
 enum Message {
     Request(Box<Request>),
     Wake,
@@ -476,6 +605,9 @@ pub struct Worker {
     // Power events and lighting handoffs wake the worker without a UI job.
     tx: Sender<Message>,
     monitor_dpi: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    gaming_watch: GamingWatch,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    hybrid_automatic: HybridAutomatic,
     lighting_disabled: Arc<AtomicBool>,
     pub rx: Receiver<Delivery>,
     last_id: u64,
@@ -503,6 +635,40 @@ const POWER_INTERVAL: Duration = Duration::from_secs(5);
 const INVENTORY_INTERVAL: Duration = Duration::from_secs(20);
 
 impl Worker {
+    pub fn gaming_active(
+        &self,
+        pid: u16,
+        unit: crate::catalog::units::Unit,
+        slot: Option<u8>,
+    ) -> bool {
+        self.gaming_sample(pid, unit, slot)
+            .is_some_and(|(_, active)| active)
+    }
+    #[cfg(windows)]
+    pub fn hybrid_automatic_pending(&self, unit: crate::catalog::units::Unit) -> bool {
+        self.hybrid_automatic
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&unit)
+    }
+    /// Return the timestamp as well as the confirmed live indicator state,
+    /// so a closing Hybrid session can reject pre-restoration samples.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn gaming_sample(
+        &self,
+        pid: u16,
+        unit: crate::catalog::units::Unit,
+        slot: Option<u8>,
+    ) -> Option<(Instant, bool)> {
+        let mut watch = self.gaming_watch.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = watch
+            .entry((pid, unit, slot))
+            .or_insert((Instant::now(), None));
+        entry.0 = Instant::now();
+        entry
+            .1
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(2))
+    }
     pub fn manage_lighting(&mut self, enabled: bool) {
         if enabled {
             if self.lighting_disabled.load(Ordering::Acquire) {
@@ -553,11 +719,15 @@ impl Worker {
     /// `wake` runs on the worker thread after each delivery.
     pub fn start(wake: Wake) -> Self {
         let (tx, request) = channel::<Message>();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let power_tx = tx.clone();
         let (res, rx) = channel();
         let monitor_dpi = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = monitor_dpi.clone();
+        let gaming_watch = GamingWatch::default();
+        let watched_gaming = gaming_watch.clone();
+        let hybrid_automatic = HybridAutomatic::default();
+        let automatic_pending = hybrid_automatic.clone();
         let lighting_disabled = Arc::new(AtomicBool::new(false));
         let mut blocked = lighting_disabled.clone();
         let chroma = std::sync::Arc::new(std::sync::OnceLock::<crate::chroma::Feed>::new());
@@ -574,7 +744,22 @@ impl Worker {
             state.adaptive.wake_on_power(Wake::new(move || {
                 let _ = power_tx.send(Message::Wake);
             }));
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let desktop_power = power_events::Listener::start(Wake::new(move || {
+                let _ = power_tx.send(Message::Wake);
+            }));
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let mut last_desktop_caps = desktop_power.capabilities();
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                state.adaptive.set_desktop_capabilities(last_desktop_caps);
+                send(Reply::DesktopPowerCapabilities(last_desktop_caps));
+            }
             let mut input_modes = input_mode::Modes::default();
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let mut last_desktop_power = (false, 0u64);
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let mut lighting_generation = 0;
             #[cfg(target_os = "windows")]
             if !unsynapsed_engine::TEST_SUPPORT
                 && crate::catalog::units::selected().is_none()
@@ -602,6 +787,11 @@ impl Worker {
             let mut colors = Instant::now();
             let mut sdk_poll = Instant::now();
             let mut clutch: Option<sensitivity::Clutch> = None;
+            let mut fly_restore =
+                BTreeMap::<u16, (crate::catalog::units::Unit, sensitivity::FlyRestore)>::new();
+            // Remember only successfully restored overrides for this session.
+            // A logical profile can share the same physical bank with another.
+            let mut fly_saved = BTreeMap::<(u16, String), (Unit, sensitivity::FlyRestore)>::new();
             let mut side_keys: Option<side_buttons::Active> = None;
             let release = |held: sensitivity::Clutch| {
                 send(Reply::Sensitivity(
@@ -676,17 +866,17 @@ impl Worker {
                     state.extra.focus_turns(&state.radios, &send);
                     focus_check = Instant::now() + Duration::from_millis(180);
                 }
-                let wake = if pairing.is_none() && state.extra.turns_pending() {
+                let wake_at = if pairing.is_none() && state.extra.turns_pending() {
                     deadline.min(focus_check)
                 } else {
                     deadline
                 };
-                let wake = if clutch.is_some() || state.held_map.is_some() {
-                    wake.min(Instant::now() + Duration::from_millis(10))
+                let wake_at = if clutch.is_some() || state.held_map.is_some() {
+                    wake_at.min(Instant::now() + Duration::from_millis(10))
                 } else if side_keys.is_some() {
-                    wake.min(Instant::now() + Duration::from_millis(60))
+                    wake_at.min(Instant::now() + Duration::from_millis(60))
                 } else {
-                    wake
+                    wake_at
                 };
                 let deadline = if pairing.is_none()
                     && let Some(d) = state.emote.deadline()
@@ -702,26 +892,31 @@ impl Worker {
                 } else {
                     deadline
                 };
-                let wake = wake.min(deadline);
+                let wake_at = wake_at.min(deadline);
                 // Local input and meter wakes skip USB and lighting work.
                 // They must not increase polling or frame rates on other devices.
-                let wake = if pairing.is_none()
+                let wake_at = if pairing.is_none()
                     && !blocked.load(std::sync::atomic::Ordering::Acquire)
                     && let Some(next) = state.panels.sample_keys()
                 {
-                    wake.min(next)
+                    wake_at.min(next)
                 } else {
-                    wake
+                    wake_at
                 };
-                let wake = state.freyja.deadline().map_or(wake, |t| wake.min(t));
+                let wake_at = state.freyja.deadline().map_or(wake_at, |t| wake_at.min(t));
                 // Merely enabling the listener doesn't start any USB polling.
                 let watching = pairing.is_none()
                     && !state.lighting_disabled
                     && events
                         .get()
                         .is_some_and(|s| s.listening() || state.games.active());
-                let wake = if watching { wake.min(sdk_poll) } else { wake };
-                let received = request.recv_timeout(wake.saturating_duration_since(Instant::now()));
+                let wake_at = if watching {
+                    wake_at.min(sdk_poll)
+                } else {
+                    wake_at
+                };
+                let received =
+                    request.recv_timeout(wake_at.saturating_duration_since(Instant::now()));
                 // Recheck on both queued requests and timer wakes, before
                 // another frame, profile operation or shutdown restoration.
                 state.manage_lighting(!blocked.load(std::sync::atomic::Ordering::Acquire));
@@ -731,6 +926,63 @@ impl Worker {
                     .power_event(&mut state.panels, pairing.is_some())
                 {
                     send(Reply::Error(format!("{e:#}")));
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                let power_blocked = false;
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                let power_blocked = {
+                    let (sleeping, shutting_down, generation) = desktop_power.drain();
+                    let blocked = sleeping || shutting_down;
+                    let power = (blocked, generation);
+                    if power != last_desktop_power {
+                        last_desktop_power = power;
+                        // A pre-suspend read cannot authorize a post-resume lease.
+                        let mut watch = watched_gaming.lock().unwrap_or_else(|e| e.into_inner());
+                        for (_, sample) in watch.values_mut() {
+                            *sample = None;
+                        }
+                        drop(watch);
+                        #[cfg(windows)]
+                        {
+                            input_modes.set_hybrid_power_blocked(blocked);
+                            send(Reply::HybridPower {
+                                blocked,
+                                generation,
+                            });
+                        }
+                    }
+                    let caps = desktop_power.capabilities();
+                    if caps != last_desktop_caps {
+                        last_desktop_caps = caps;
+                        state.adaptive.set_desktop_capabilities(caps);
+                        send(Reply::DesktopPowerCapabilities(caps));
+                    }
+                    if pairing.is_none() {
+                        let resumed = !blocked && generation != lighting_generation;
+                        lighting_generation = generation;
+                        if let Err(e) = state.adaptive.desktop_power_event(
+                            &mut state.panels,
+                            sleeping,
+                            shutting_down,
+                            resumed,
+                        ) {
+                            send(Reply::Error(format!("{e:#}")));
+                        }
+                    }
+                    blocked
+                };
+                if power_blocked {
+                    if let Some(held) = clutch.take() {
+                        release(held);
+                    }
+                    fly_saved.clear();
+                    for (pid, (unit, receipt)) in std::mem::take(&mut fly_restore) {
+                        if state.arrival(pid) == Some(unit) {
+                            let result = on_unit(Some(unit), || receipt.restore(&state.radios))
+                                .map_err(|e| format!("Could not restore live DPI. {e:#}"));
+                            send(Reply::Sensitivity(result));
+                        }
+                    }
                 }
                 let received = match received {
                     Ok(Message::Wake) => continue,
@@ -757,6 +1009,64 @@ impl Worker {
                     }
                     other => other,
                 };
+                // An expired or changed pairing review cannot tear down
+                // any existing input or lighting session. Read only here;
+                // the removal command repeats validation after cleanup.
+                if let Ok(req) = &received
+                    && let Job::Unpair(receiver, pid) = &req.job
+                {
+                    let checked = reviewed
+                        .as_mut()
+                        .filter(|(_, arrival)| Some(*arrival) == req.arrival)
+                        .context("Check the receiver again.")
+                        .and_then(|(review, _)| review.validate_remove(*receiver, *pid));
+                    if let Err(e) = checked {
+                        reviewed = None;
+                        finish(req.id, Reply::Unpaired(Err(format!("{e:#}"))));
+                        continue;
+                    }
+                }
+                if clutch.is_some()
+                    && match &received {
+                        Err(RecvTimeoutError::Disconnected) => true,
+                        Ok(req) => req.job.ends_clutch(),
+                        Err(RecvTimeoutError::Timeout) => false,
+                    }
+                    && let Some(held) = clutch.take()
+                {
+                    release(held);
+                }
+                // Never restore a receipt onto a replacement arrival. Restore before
+                // a deliberate profile transition or shutdown, not after it.
+                fly_restore.retain(|pid, (unit, _)| state.arrival(*pid) == Some(*unit));
+                fly_saved.retain(|(pid, _), (unit, _)| state.arrival(*pid) == Some(*unit));
+                let restore_all = matches!(
+                    &received,
+                    Err(RecvTimeoutError::Disconnected) | Ok(Request { job: Job::Quit, .. })
+                );
+                let restore_pids: Vec<_> = fly_restore
+                    .keys()
+                    .copied()
+                    .filter(|pid| {
+                        restore_all || matches!(&received, Ok(req) if req.job.ends_fly(*pid))
+                    })
+                    .collect();
+                for pid in restore_pids {
+                    if let Some((unit, receipt)) = fly_restore.remove(&pid) {
+                        let result = on_unit(Some(unit), || receipt.restore(&state.radios))
+                            .map_err(|e| format!("Could not restore live DPI. {e:#}"));
+                        if let Err(error) = &result {
+                            eprintln!("{error}");
+                        } else if !restore_all && let Some(profile) = receipt.profile() {
+                            fly_saved.insert((pid, profile.to_owned()), (unit, receipt));
+                        }
+                        send(Reply::Sensitivity(result));
+                    }
+                }
+                if let Ok(req) = &received {
+                    fly_restore.retain(|pid, _| !req.job.replaces_fly(*pid));
+                    fly_saved.retain(|(pid, _), _| !req.job.replaces_fly(*pid));
+                }
                 if let Some(keys) = side_keys.as_ref() {
                     let stopped = match &received {
                         Err(RecvTimeoutError::Disconnected) => true,
@@ -794,16 +1104,6 @@ impl Worker {
                 if matches!(received, Err(RecvTimeoutError::Timeout)) && Instant::now() < deadline {
                     continue;
                 }
-                if clutch.is_some()
-                    && match &received {
-                        Err(RecvTimeoutError::Disconnected) => true,
-                        Ok(req) => req.job.ends_clutch(),
-                        Err(RecvTimeoutError::Timeout) => false,
-                    }
-                    && let Some(held) = clutch.take()
-                {
-                    release(held);
-                }
                 if matches!(
                     &received,
                     Err(RecvTimeoutError::Disconnected)
@@ -821,15 +1121,36 @@ impl Worker {
                         send(Reply::Error(format!("Could not resume lighting. {e:#}")));
                     }
                 }
-                if received.is_ok() {
+                if let Ok(req) = &received {
                     state.live.invalidate();
+                    if let Some(pid) = req.job.profile_pid() {
+                        let mut watch = watched_gaming.lock().unwrap_or_else(|e| e.into_inner());
+                        for ((id, _, _), (_, sample)) in watch.iter_mut() {
+                            if *id == pid {
+                                *sample = None;
+                            }
+                        }
+                    }
                 }
                 match received {
                     Ok(Request {
                         job: Job::AudioGames(game),
                         ..
                     }) => {
-                        state.extra.audio_games(game, &send);
+                        state.extra.audio_games(
+                            game,
+                            &hybrid_automatic_scope(&state.arrivals, &state.radios, &input_modes),
+                            &send,
+                        );
+                        state
+                            .extra
+                            .tick_snap_tap(&state.arrivals, &state.radios, &send);
+                        if !power_blocked {
+                            sample_gaming(&state, &watched_gaming);
+                        }
+                        if publish_hybrid_pending(&state.extra, &automatic_pending) {
+                            wake.now();
+                        }
                     }
                     Ok(Request {
                         job: Job::Turns(rules),
@@ -844,6 +1165,22 @@ impl Worker {
                     }) => {
                         if let Some(error) = input_modes.process(cmd, pairing.is_some()) {
                             send(Reply::Error(error));
+                        }
+                        if !state.extra.hybrid_pending().is_empty() {
+                            state.extra.retry_hybrid_automatic(
+                                &hybrid_automatic_scope(
+                                    &state.arrivals,
+                                    &state.radios,
+                                    &input_modes,
+                                ),
+                                &send,
+                            );
+                            if !power_blocked {
+                                sample_gaming(&state, &watched_gaming);
+                            }
+                        }
+                        if publish_hybrid_pending(&state.extra, &automatic_pending) {
+                            wake.now();
                         }
                     }
                     Ok(Request { job: Job::Quit, .. }) | Err(RecvTimeoutError::Disconnected) => {
@@ -863,7 +1200,11 @@ impl Worker {
                         if let Err(e) = state.panels.stop(None, None, None) {
                             eprintln!("{e:#}");
                         }
-                        if let Err(e) = state.extra.stop_all(None, &send) {
+                        if let Err(e) = state.extra.stop_all(
+                            None,
+                            &protected_hybrid(&state.arrivals, &state.radios, &input_modes),
+                            &send,
+                        ) {
                             eprintln!("{e:#}");
                         }
                         if let Err(e) = state.restore() {
@@ -965,13 +1306,94 @@ impl Worker {
                         } else {
                             state.usb.contains(&pid) || state.radios.contains_key(&pid)
                         };
-                        let result = if connected {
-                            on_unit(arrival, || request.apply(&state.radios))
-                                .map(|(change, held)| {
-                                    clutch = held;
-                                    change
-                                })
-                                .map_err(|e| format!("{e:#}"))
+                        let result = if power_blocked {
+                            Err("Desktop power transition stopped sensitivity input.".into())
+                        } else if connected {
+                            let profile =
+                                request.fly_profile.as_ref().map(|name| (pid, name.clone()));
+                            if matches!(
+                                &request.trigger,
+                                sensitivity::Trigger::RestoreOwned
+                                    | sensitivity::Trigger::LeaveProfile
+                            ) {
+                                let leaving =
+                                    matches!(&request.trigger, sensitivity::Trigger::LeaveProfile);
+                                if !leaving && let Some(key) = &profile {
+                                    fly_saved.remove(key);
+                                }
+                                if fly_restore
+                                    .get(&pid)
+                                    .is_some_and(|(_, receipt)| receipt.matches_request(&request))
+                                {
+                                    let (unit, receipt) =
+                                        fly_restore.remove(&pid).expect("checked receipt");
+                                    let result =
+                                        on_unit(Some(unit), || receipt.restore(&state.radios))
+                                            .map_err(|e| format!("{e:#}"));
+                                    if result.is_ok()
+                                        && leaving
+                                        && let Some(key) = profile
+                                    {
+                                        fly_saved.insert(key, (unit, receipt));
+                                    } else if result.is_err() && !leaving {
+                                        // A disable can be retried in the same profile. Never
+                                        // retain an old logical owner's failed leave receipt.
+                                        fly_restore.insert(pid, (unit, receipt));
+                                    }
+                                    result
+                                } else {
+                                    on_unit(arrival, || request.read_reviewed(&state.radios))
+                                        .map_err(|e| format!("{e:#}"))
+                                }
+                            } else if matches!(
+                                &request.trigger,
+                                sensitivity::Trigger::ResumeProfile(..)
+                            ) {
+                                if !fly_restore.contains_key(&pid)
+                                    && let Some((unit, receipt)) = profile
+                                        .and_then(|key| fly_saved.remove(&key))
+                                        .filter(|(unit, receipt)| {
+                                            Some(*unit) == arrival
+                                                && receipt.matches_request(&request)
+                                        })
+                                {
+                                    // A changed base DPI is not ours to overwrite.
+                                    match on_unit(Some(unit), || {
+                                        receipt.resume(&state.radios, &request)
+                                    }) {
+                                        Ok(change) => {
+                                            fly_restore.insert(pid, (unit, receipt));
+                                            Ok(change)
+                                        }
+                                        Err(_) => on_unit(arrival, || {
+                                            request.read_reviewed(&state.radios)
+                                        })
+                                        .map_err(|e| format!("{e:#}")),
+                                    }
+                                } else {
+                                    on_unit(arrival, || request.read_reviewed(&state.radios))
+                                        .map_err(|e| format!("{e:#}"))
+                                }
+                            } else {
+                                on_unit(arrival, || request.apply_tracked(&state.radios))
+                                    .map(|(change, held, receipt)| {
+                                        clutch = held;
+                                        if let (Some(unit), Some(mut receipt)) = (arrival, receipt)
+                                        {
+                                            if let Some((old_unit, old)) = fly_restore.get(&pid)
+                                                && *old_unit == unit
+                                            {
+                                                receipt.inherit(old);
+                                            }
+                                            if let Some(profile) = receipt.profile() {
+                                                fly_saved.remove(&(pid, profile.to_owned()));
+                                            }
+                                            fly_restore.insert(pid, (unit, receipt));
+                                        }
+                                        change
+                                    })
+                                    .map_err(|e| format!("{e:#}"))
+                            }
                         } else {
                             Err("The target mouse disconnected.".into())
                         };
@@ -1019,6 +1441,7 @@ impl Worker {
                                         slots,
                                         Some(pid),
                                         &blocked,
+                                        &input_modes,
                                         &send,
                                     )
                                 })
@@ -1048,6 +1471,19 @@ impl Worker {
                         }
                     }
                     Ok(Request { id, job, arrival }) => {
+                        if job.hybrid_write_pid().is_some_and(|pid| {
+                            protected_hybrid(&state.arrivals, &state.radios, &input_modes)(pid)
+                                .is_some()
+                        }) {
+                            finish(
+                                id,
+                                aborted(
+                                    job,
+                                    "Advanced Shortcut Control restoration unconfirmed. Reconnect the device.".into(),
+                                ),
+                            );
+                            continue;
+                        }
                         if let Err(e) = state
                             .check_keymap(&job)
                             .and_then(|()| state.before_lighting_change(&job))
@@ -1073,7 +1509,27 @@ impl Worker {
                                 | Job::Delete(..)
                         );
                         let inspecting = matches!(job, Job::Inspect(_));
-                        match on_unit(arrival, || state.dispatch(job)) {
+                        let gaming_changed = matches!(&job, Job::Change(c)
+                            if matches!(c.control, crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame));
+                        let result = on_unit(arrival, || state.dispatch(job));
+                        if matches!(&result, Ok(Reply::Switched(Err(_)))) && state.link.is_some() {
+                            // Physical selection may have succeeded while
+                            // the complete snapshot failed. Read the active
+                            // slot sooner; never resend the profile write.
+                            tick = Instant::now();
+                        }
+                        if publish_hybrid_pending(&state.extra, &automatic_pending) {
+                            wake.now();
+                        }
+                        if gaming_changed {
+                            state
+                                .extra
+                                .tick_snap_tap(&state.arrivals, &state.radios, &send);
+                            if !power_blocked {
+                                sample_gaming(&state, &watched_gaming);
+                            }
+                        }
+                        match result {
                             Ok(reply @ Reply::Controls(pid, _)) => {
                                 // The OS enumerates panel modes independently of access
                                 // to the keyboard's or monitor stand's USB controls.
@@ -1119,7 +1575,14 @@ impl Worker {
                         if let Some((id, session, arrival)) = pairing.as_mut() {
                             let was_reviewing = session.found().is_some();
                             let result = match session.poll_before_bind(|slots| {
-                                state.release_receiver(*arrival, slots, None, &blocked, &send)
+                                state.release_receiver(
+                                    *arrival,
+                                    slots,
+                                    None,
+                                    &blocked,
+                                    &input_modes,
+                                    &send,
+                                )
                             }) {
                                 Ok(None) => {
                                     if !was_reviewing && let Some(ids) = session.found() {
@@ -1191,7 +1654,20 @@ impl Worker {
                         if let Some(scan) = state.background_scan() {
                             send(Reply::Products(scan.map_err(|e| e.to_string()), false));
                         }
-                        state.extra.tick(&send);
+                        input_modes.forget_replaced_hybrid(|pid| state.arrival(pid));
+                        state.extra.tick(
+                            &hybrid_automatic_scope(&state.arrivals, &state.radios, &input_modes),
+                            &send,
+                        );
+                        state
+                            .extra
+                            .tick_snap_tap(&state.arrivals, &state.radios, &send);
+                        if !power_blocked {
+                            sample_gaming(&state, &watched_gaming);
+                        }
+                        if publish_hybrid_pending(&state.extra, &automatic_pending) {
+                            wake.now();
+                        }
                         if let Some(monitor) = &mut state.browser
                             && let Err(e) = monitor.tick()
                         {
@@ -1244,6 +1720,8 @@ impl Worker {
             chroma,
             last_id: 0,
             monitor_dpi,
+            gaming_watch,
+            hybrid_automatic,
             lighting_disabled,
             handle: Some(handle),
         }
@@ -1375,6 +1853,17 @@ impl Session {
             .copied()
     }
     fn on_arrival(&self, job: &Job, unit: crate::catalog::units::Unit) -> bool {
+        if let Job::Sensitivity(r) = job {
+            let pid = r.sensor.pid;
+            if unit.bluetooth || unit.pid != self.radios.get(&pid).copied().unwrap_or(pid) {
+                return false;
+            }
+        }
+        if let Job::Controller(pid, _) = job
+            && (unit.bluetooth || unit.pid != *pid)
+        {
+            return false;
+        }
         #[cfg(windows)]
         if let Job::LightingOwner(pid, _) = job
             && (unit.bluetooth
@@ -1392,7 +1881,7 @@ impl Session {
         {
             return false;
         }
-        job.profile_pid().and_then(|pid| self.arrival(pid)) == Some(unit)
+        job.arrival_pid().and_then(|pid| self.arrival(pid)) == Some(unit)
     }
     fn current_request(&self, request: &Request) -> bool {
         if let Job::Firmware(target) = &request.job {
@@ -1422,7 +1911,15 @@ impl Session {
         }
         // A foreground link must never fall back to selecting by PID.
         match &request.job {
+            Job::Actuation(r) => r.gate.is_none(),
             Job::LiveButtons(r) => r.focus.is_none(),
+            // Passive calibration reads may predate the known arrival.
+            Job::Controller(pid, action) => {
+                matches!(action, crate::catalog::gamepad::calibration::Action::Test)
+                    && self.arrival(*pid).is_none()
+            }
+            // All DPI shortcuts must retain the original mouse arrival.
+            Job::Sensitivity(_) => false,
             Job::ActivateButtons(_) => false,
             #[cfg(windows)]
             Job::LightingOwner(..) => false,
@@ -1431,7 +1928,6 @@ impl Session {
             Job::Fans(r) if r.start.is_some() => self.arrival(r.pid).is_none(),
             Job::SystemAudio(r) => self.arrival(r.pid).is_none(),
             Job::Emote(Some(_)) => self.arrival(crate::catalog::emote::PID).is_none(),
-            Job::Sensitivity(r) => !matches!(r.trigger, sensitivity::Trigger::Focus(..)),
             Job::Scene(group, arrivals) => self.scene_arrivals_match(group, arrivals),
             Job::GamePresets(presets) => presets
                 .iter()
@@ -1754,7 +2250,12 @@ impl Session {
             Job::Actuation(r) => {
                 let pid = r.pid;
                 let result = if self.usb.contains(&pid) || self.radios.contains_key(&pid) {
-                    r.run(&self.radios).map_err(|e| format!("{e:#}"))
+                    let unit = self.arrival(pid);
+                    // New native automation always needs the same verified
+                    // physical arrival used by the UI request.
+                    self.extra
+                        .actuation(r, unit, &self.radios)
+                        .map_err(|e| format!("{e:#}"))
                 } else {
                     Err("Keyboard disconnected.".into())
                 };
@@ -2128,27 +2629,65 @@ impl Session {
                 let receiver = self.radios.get(&pid).copied().unwrap_or(pid);
                 let result = if let Some(&master) = self.arrivals.get(&receiver) {
                     let lighting = !self.lighting_disabled
-                        && !self.games.active()
-                        && !self
-                            .panels
-                            .tokens()
-                            .any(|(o, _)| o == crate::studio::Output::Product(pid))
-                        && !self.adaptive.status().contains_key(&pid);
+                        && !self.adaptive.recovering(pid)
+                        && !self.games.owns_pid(pid)
+                        && !crate::catalog::PRODUCTS.get(&pid).is_some_and(|p| {
+                            let output = crate::studio::Output::model(p.model);
+                            self.scene_tokens().contains_key(&output)
+                        })
+                        && !self.extra.power_status().contains_key(&pid);
                     #[cfg(windows)]
                     let lighting = lighting && self.require_app_lighting(pid).is_ok();
-                    let dim = request.rules.lighting.clone().filter(|_| lighting);
+                    let dim =
+                        request
+                            .rules
+                            .lighting
+                            .clone()
+                            .filter(|_| lighting)
+                            .map(|mut settings| {
+                                if !scenes::adaptive::wireless(pid, &self.radios) {
+                                    settings.options.moving = None;
+                                }
+                                settings
+                            });
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    let dim = dim.map(|mut settings| {
+                        if !self.adaptive.desktop_power_available(pid) {
+                            settings.options.sleep = false;
+                        }
+                        settings
+                    });
+                    let active = self.adaptive.status();
+                    let dim = dim.filter(|settings| {
+                        if settings.options.enabled() {
+                            active.get(&pid) != Some(settings)
+                        } else {
+                            active.contains_key(&pid)
+                        }
+                    });
+                    let lighting = lighting && !active.contains_key(&pid);
                     self.extra
                         .restore_settings(*request, master, &self.radios, lighting, &mut activated)
                         .and_then(|count| {
                             if let Some(settings) = dim {
-                                self.adaptive.change(
-                                    scenes::adaptive::Request {
-                                        pid,
-                                        target: Some(settings),
-                                    },
-                                    &mut self.panels,
-                                    &self.radios,
-                                )?;
+                                crate::catalog::units::Scope::Device(master).run(|| {
+                                    if let Some(slot) = settings.slot.as_ref() {
+                                        let mut session = crate::catalog::Session::default();
+                                        session.read_via(pid, &self.radios)?;
+                                        anyhow::ensure!(
+                                            session.observed_key().as_ref() == Some(slot),
+                                            "Profile changed before restoring lighting rules"
+                                        );
+                                    }
+                                    self.adaptive.change(
+                                        scenes::adaptive::Request {
+                                            pid,
+                                            target: settings.options.enabled().then_some(settings),
+                                        },
+                                        &mut self.panels,
+                                        &self.radios,
+                                    )
+                                })?;
                             }
                             Ok(count)
                         })
@@ -2734,10 +3273,17 @@ impl Session {
         let mut status = String::new();
         if let (Some(p), Some(before)) = (&self.policy, self.rate) {
             let (full, app) = if p.smart {
-                foreground::polling_active().unwrap_or_else(|| {
-                    status = "Fullscreen detection unavailable".into();
-                    (false, String::new())
-                })
+                match foreground::polling_active() {
+                    Some(state) => state,
+                    None if p.eco && !charging && battery.is_some_and(|n| n <= p.low) => {
+                        // A confirmed low-battery cap does not need focus.
+                        (false, String::new())
+                    }
+                    None => {
+                        status = "Fullscreen detection unavailable".into();
+                        return Some(Reply::Tick(battery, charging, observed, status));
+                    }
+                }
             } else {
                 (false, String::new())
             };
@@ -2936,7 +3482,7 @@ mod delivery_tests {
                 job: Job::Firmware(Target { pid, via }),
                 arrival: None,
             };
-            assert_eq!(request.job.profile_pid(), Some(master));
+            assert_eq!(request.job.arrival_pid(), Some(master));
             if via == Some(0xa4) {
                 state.radios.insert(pid, master);
             }
@@ -3046,6 +3592,8 @@ mod delivery_tests {
             rx: channel().1,
             chroma: Default::default(),
             monitor_dpi: Default::default(),
+            gaming_watch: Default::default(),
+            hybrid_automatic: Default::default(),
             lighting_disabled: Default::default(),
             last_id: u64::MAX,
             handle: None,
@@ -3105,6 +3653,73 @@ mod delivery_tests {
     }
 
     #[test]
+    fn firmware_reads_require_the_queued_physical_arrival() {
+        use crate::catalog::{firmware::Target, units::Unit};
+        for (pid, via) in [(0xa8, None), (0xa8, Some(0xa4)), (WIRED, Some(DOCK))] {
+            let mut state = Session::default();
+            let mut request = Request {
+                id: RequestId(1),
+                job: Job::Firmware(Target { pid, via }),
+                arrival: None,
+            };
+            let physical = via.unwrap_or(pid);
+            if let Some(receiver) = via.filter(|&via| via != DOCK) {
+                state.radios.insert(pid, receiver);
+            }
+            assert_eq!(request.job.profile_pid(), None);
+            assert_eq!(request.job.arrival_pid(), Some(physical));
+            assert!(!state.current_request(&request));
+            let first = Unit::new(physical, b"port", 1);
+            state.usb.push(physical);
+            state.arrivals.insert(physical, first);
+            assert!(!state.current_request(&request));
+            request.arrival = Some(first);
+            assert!(state.current_request(&request));
+            state
+                .arrivals
+                .insert(physical, Unit::new(physical, b"port", 2));
+            assert!(!state.current_request(&request));
+        }
+    }
+
+    #[test]
+    fn controller_calibration_requires_a_direct_usb_arrival_through_save() {
+        use crate::catalog::{
+            gamepad::calibration::{Action, Part},
+            units::Unit,
+        };
+        let pid = 0xa75;
+        for action in [
+            Action::Test,
+            Action::Begin(Part::LeftTrigger),
+            Action::Read(7),
+            Action::Next(7),
+            Action::Save(7),
+        ] {
+            let mut state = Session::default();
+            let mut request = Request {
+                id: RequestId(1),
+                job: Job::Controller(pid, action),
+                arrival: None,
+            };
+            assert_eq!(request.job.profile_pid(), None);
+            assert_eq!(request.job.arrival_pid(), Some(pid));
+            assert_eq!(state.current_request(&request), action == Action::Test);
+            let first = Unit::new(pid, b"port", 1);
+            state.arrivals.insert(pid, first);
+            assert!(!state.current_request(&request));
+            request.arrival = Some(first);
+            assert!(state.current_request(&request));
+            state.arrivals.insert(pid, Unit::new(pid, b"port", 2));
+            assert!(!state.current_request(&request));
+            let wireless = Unit::paired(pid, b"port");
+            request.arrival = Some(wireless);
+            state.arrivals.insert(pid, wireless);
+            assert!(!state.current_request(&request));
+        }
+    }
+
+    #[test]
     fn linked_input_requires_the_queued_mouse_or_receiver_arrival() -> Result<()> {
         use crate::catalog::{PRODUCTS, units::Unit};
         use crate::product::{Assignment, Layers};
@@ -3126,13 +3741,29 @@ mod delivery_tests {
             plan,
             focus: Some((target.clone(), Default::default())),
         });
-        let dpi = Job::Sensitivity(sensitivity::Request {
-            sensor: sensitivity::Sensor::new(pid).unwrap(),
-            action: sensitivity::Action::Clutch([800, 800]),
-            trigger: sensitivity::Trigger::Focus(target, Default::default()),
-            expected: Some(1),
-        });
-        for job in [buttons, dpi] {
+        let dpi = |action, trigger| {
+            Job::Sensitivity(sensitivity::Request {
+                sensor: sensitivity::Sensor::new(pid).unwrap(),
+                action,
+                trigger,
+                expected: Some(1),
+                expected_key: None,
+                fly_profile: None,
+            })
+        };
+        use sensitivity::{Action, Trigger};
+        let clutch = Action::Clutch([800; 2]);
+        for job in [
+            buttons,
+            dpi(clutch, Trigger::Focus(target, Default::default())),
+            dpi(clutch, Trigger::Key(104)),
+            dpi(Action::Increase, Trigger::Key(105)),
+            dpi(
+                Action::OnTheFly,
+                Trigger::Wheel(104, Default::default(), 1, 100),
+            ),
+            dpi(Action::OnTheFly, Trigger::Manual([800; 2], [1000; 2])),
+        ] {
             let mut state = Session::default();
             let mut request = Request {
                 id: RequestId(1),
@@ -3141,6 +3772,17 @@ mod delivery_tests {
             };
             assert_eq!(request.job.profile_pid(), Some(pid));
             let direct = Unit::new(pid, b"mouse", 1);
+            if matches!(request.job, Job::Sensitivity(_)) {
+                for wrong in [
+                    Unit::paired(pid, b"paired"),
+                    Unit::new(DOCK, b"unrelated", 1),
+                ] {
+                    state.arrivals.insert(pid, wrong);
+                    request.arrival = Some(wrong);
+                    assert!(!state.current_request(&request));
+                }
+                request.arrival = None;
+            }
             state.arrivals.insert(pid, direct);
             assert!(!state.current_request(&request));
             request.arrival = Some(direct);
@@ -3177,6 +3819,13 @@ mod delivery_tests {
             true,
         )?
         .unwrap();
+        let local = Job::LiveButtons(side_buttons::Request {
+            plan: plan.clone(),
+            focus: None,
+        });
+        assert!(local.ends_fly(pid));
+        assert!(!local.ends_fly(pid + 1));
+        assert!(!local.replaces_fly(pid));
         let mut request = Request {
             id: RequestId(1),
             job: Job::ActivateButtons(Box::new(side_buttons::Activation::new(
@@ -3192,6 +3841,8 @@ mod delivery_tests {
         request.arrival = Some(old);
         assert!(state.current_request(&request));
         assert!(request.job.ends_clutch());
+        assert!(request.job.ends_fly(pid));
+        assert!(!request.job.replaces_fly(pid));
         state.arrivals.insert(pid, new);
         assert!(!state.current_request(&request));
         request.arrival = Some(new);
@@ -3383,7 +4034,16 @@ mod delivery_tests {
             .unwrap();
         let read = worker.submit(Job::ReadKeys(DOCK, BTreeMap::new())).unwrap();
         for expected in [apply, upload, read] {
-            let event = worker.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let event = loop {
+                let event = worker
+                    .rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                if event.completed.is_some() {
+                    break event;
+                }
+            };
             assert_eq!(event.completed, Some(expected));
             if expected != read {
                 assert!(
@@ -3404,8 +4064,16 @@ mod delivery_tests {
         let b = worker.submit(Job::StopPairing).unwrap();
         assert_ne!(a, b);
         for expected in [a, b] {
-            wakes.recv_timeout(Duration::from_secs(3)).unwrap();
-            let event = worker.rx.try_recv().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let event = loop {
+                wakes
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                let event = worker.rx.try_recv().unwrap();
+                if event.completed.is_some() {
+                    break event;
+                }
+            };
             assert_eq!(event.completed, Some(expected));
             assert!(matches!(event.reply, Reply::Acknowledged));
         }
@@ -3440,6 +4108,37 @@ impl Job {
             _ => false,
         }
     }
+    fn ends_fly(&self, pid: u16) -> bool {
+        use crate::catalog::onboard::Request as Memory;
+        match self {
+            Self::Switch(s) => s.pid == pid,
+            Self::Activate(..) | Self::ActivateButtons(_) => self.profile_pid() == Some(pid),
+            Self::StoreOnboard(review) => review.pid() == pid,
+            Self::LiveButtons(r) => {
+                r.plan.pid == pid && r.focus.is_none() && r.plan.selection().is_some()
+            }
+            Self::Memory(r @ (Memory::Store(_) | Memory::Activate(..))) => r.pid() == pid,
+            _ => false,
+        }
+    }
+    fn replaces_fly(&self, pid: u16) -> bool {
+        use crate::catalog::Control;
+        match self {
+            Self::Change(c) => {
+                c.pid == pid && matches!(c.control, Control::Dpi { .. } | Control::Stages { .. })
+            }
+            Self::Apply(Area::Sensor | Area::All, ..)
+            | Self::Edit(_, _, Area::Sensor | Area::All, ..) => self.profile_pid() == Some(pid),
+            Self::Sensitivity(r) => {
+                r.sensor.pid == pid
+                    && !matches!(
+                        r.action,
+                        sensitivity::Action::OnTheFly | sensitivity::Action::Clutch(_)
+                    )
+            }
+            _ => false,
+        }
+    }
     fn ends_clutch(&self) -> bool {
         use crate::catalog::{Control, onboard::Request as Memory};
         if let Self::LiveButtons(request) = self {
@@ -3450,6 +4149,7 @@ impl Job {
             Self::Quit
                 | Self::Sensitivity(_)
                 | Self::ActivateButtons(_)
+                | Self::Activate(..)
                 | Self::Open(_)
                 | Self::Pair(..)
                 | Self::ConfirmPair(..)

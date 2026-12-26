@@ -10,6 +10,7 @@ impl Session {
         slots: pairing::Inventory,
         removing: Option<u16>,
         blocked: &AtomicBool,
+        modes: &input_mode::Modes,
         send: &impl Fn(Reply),
     ) -> Result<()> {
         let receiver = slots.receiver;
@@ -21,6 +22,19 @@ impl Session {
                 && removing.is_none_or(|pid| slots.devices().any(|d| d.pid == pid)),
             "Check the receiver again."
         );
+        // Never unwind temporary settings underneath an unconfirmed
+        // Advanced Shortcut Control owner on this receiver.
+        let protected = protected_hybrid(&self.arrivals, &self.radios, modes);
+        anyhow::ensure!(
+            slots.devices().all(|device| {
+                let pid = device.pid;
+                (removing != Some(pid) && receiver != DOCK)
+                    || self.radios.get(&pid) != Some(&receiver)
+                    || protected(pid).is_none()
+            }),
+            "Stop Advanced Shortcut Control and confirm native mode first."
+        );
+        drop(protected);
         self.last_scan = None;
         for device in slots.devices() {
             let pid = device.pid;
@@ -77,7 +91,11 @@ impl Session {
                 self.yield_game_pid(pid)?;
                 self.adaptive.stop(Some(pid), &mut self.panels)?;
                 self.panels.stop(None, None, Some(pid))?;
-                self.extra.stop_all(Some(pid), send)?;
+                self.extra.stop_all(
+                    Some(pid),
+                    &protected_hybrid(&self.arrivals, &self.radios, modes),
+                    send,
+                )?;
             }
             if remove {
                 self.radios.remove(&pid);

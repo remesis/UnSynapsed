@@ -456,6 +456,40 @@ mod tests {
     }
 
     #[test]
+    fn dock_route_replacement_discards_pending_and_completed_versions() {
+        use crate::model::{DOCK, WIRED};
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.hardware.discovered(Ok(vec![DOCK]));
+        app.hardware.paired_routes.insert(DOCK);
+        let selected = target(&app.hardware, WIRED);
+        assert_eq!(selected.via, Some(DOCK));
+        assert_eq!(Job::Firmware(selected).arrival_pid(), Some(DOCK));
+        app.hardware
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"dock", 1));
+        app.firmware.select(&app.hardware, Some(selected));
+        let old = app.worker.submit(Job::StopBrowser).unwrap();
+        app.firmware.reading = Some(old);
+        app.firmware.installed = Some(Ok(Installed::default()));
+        app.firmware.reference = Some(Ok(Publication::default()));
+        let (tx, rx) = channel();
+        app.firmware.incoming = Some(rx);
+        app.retain_firmware_target();
+        assert!(app.firmware.busy());
+        app.hardware
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"dock", 2));
+        app.retain_firmware_target();
+        assert!(app.firmware.installed.is_none() && app.firmware.reference.is_none());
+        assert!(!app.firmware.busy());
+        assert!(tx.send(Ok(Publication::default())).is_err());
+        app.firmware
+            .installed(Some(old), selected, Ok(Installed::default()));
+        assert!(app.firmware.installed.is_none());
+    }
+
+    #[test]
     fn hyperflux_requirement_needs_a_real_direct_connection() {
         let mut browser = hardware::Browser::default();
         let pad = 0xcf;

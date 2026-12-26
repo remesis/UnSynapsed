@@ -1,33 +1,48 @@
 //! Observe the controller's own left bumper only while the stick wizard
 //! is visible. Other controllers, keyboards and virtual pads cannot advance it.
+use crate::catalog::units::{Scope, Unit};
 use anyhow::Result;
 #[cfg(not(target_os = "macos"))]
 use anyhow::{Context, ensure};
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub struct Listener(Arc<AtomicBool>);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Event {
+    #[default]
+    Idle,
+    Released,
+    Unavailable,
+}
+pub struct Listener(Arc<Mutex<Event>>);
 impl Listener {
-    pub fn start(pid: u16) -> Option<Self> {
-        super::spec(pid)?;
-        if crate::TEST_SUPPORT {
-            return None;
+    pub fn start(unit: Unit) -> Result<Option<Self>> {
+        if unit.bluetooth || super::spec(unit.pid).is_none() || crate::TEST_SUPPORT {
+            return Ok(None);
         }
-        let state = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(Event::Idle));
         let handle = Arc::downgrade(&state);
         std::thread::Builder::new()
             .name("Controller bumper".into())
-            .spawn(crate::catalog::units::scoped(move || {
-                let _ = watch(pid, handle);
-            }))
-            .ok()?;
-        Some(Self(state))
+            .spawn(move || {
+                if Scope::Device(unit)
+                    .run(|| watch(unit.pid, handle.clone()))
+                    .is_err()
+                    && let Some(state) = handle.upgrade()
+                {
+                    *state.lock().unwrap_or_else(|e| e.into_inner()) = Event::Unavailable;
+                }
+            })?;
+        Ok(Some(Self(state)))
     }
-    pub fn released(&self) -> bool {
-        self.0.swap(false, Ordering::AcqRel)
+    pub fn poll(&self) -> Event {
+        let mut event = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *event == Event::Released {
+            *event = Event::Idle;
+            Event::Released
+        } else {
+            *event
+        }
     }
 }
 
@@ -41,7 +56,17 @@ fn decode(pid: u16, buf: &[u8]) -> Option<bool> {
     };
     (buf.len() == n).then(|| buf[10] & 16 != 0)
 }
-fn watch(pid: u16, handle: Weak<AtomicBool>) -> Result<()> {
+// Require a complete press and release since the wizard opened. A held
+// button on entry or a gap in the input stream cannot advance a step.
+fn released(previous: &mut Option<bool>, down: Option<bool>) -> bool {
+    let released = *previous == Some(true) && down == Some(false);
+    if previous.is_some() || down != Some(true) {
+        *previous = down;
+    }
+    released
+}
+
+fn watch(pid: u16, handle: Weak<Mutex<Event>>) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     let device = {
         let api = hidapi::HidApi::new()?;
@@ -75,14 +100,10 @@ fn watch(pid: u16, handle: Weak<AtomicBool>) -> Result<()> {
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
-        if let Some(down) = decode(pid, &data[..n]) {
-            if previous == Some(true)
-                && !down
-                && let Some(value) = handle.upgrade()
-            {
-                value.store(true, Ordering::Release);
-            }
-            previous = Some(down);
+        if released(&mut previous, decode(pid, &data[..n]))
+            && let Some(value) = handle.upgrade()
+        {
+            *value.lock().unwrap_or_else(|e| e.into_inner()) = Event::Released;
         }
     }
     Ok(())
@@ -90,6 +111,39 @@ fn watch(pid: u16, handle: Weak<AtomicBool>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bumper_needs_an_uninterrupted_press_and_release() {
+        let mut previous = None;
+        let reports = [
+            Some(true),
+            Some(false),
+            Some(true),
+            None,
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(false),
+            Some(false),
+        ];
+        let edges = reports.map(|down| released(&mut previous, down));
+        assert_eq!(
+            edges,
+            [false, false, false, false, false, false, false, true, false]
+        );
+    }
+
+    #[test]
+    fn a_release_is_consumed_once_and_disconnect_supersedes_it() {
+        let state = Arc::new(Mutex::new(Event::Released));
+        let listener = Listener(state.clone());
+        assert_eq!(listener.poll(), Event::Released);
+        assert_eq!(listener.poll(), Event::Idle);
+        *state.lock().unwrap() = Event::Released;
+        *state.lock().unwrap() = Event::Unavailable;
+        assert_eq!(listener.poll(), Event::Unavailable);
+        assert_eq!(listener.poll(), Event::Unavailable);
+    }
+
     #[test]
     fn splits_window_and_native_report_lengths() {
         let mut input = [0_u8; 16];

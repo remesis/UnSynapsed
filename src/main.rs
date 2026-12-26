@@ -2,6 +2,7 @@
 mod audit;
 mod i18n;
 mod instance;
+mod local_api;
 mod recorder;
 mod tray;
 mod ui;
@@ -52,6 +53,11 @@ fn main() -> eframe::Result {
         && flag == "--wheel-input"
     {
         catalog::onboard::local::raw_wheel::helper(pid);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if args == ["--dpi-wheel-input"] {
+        catalog::sensitivity::gesture::helper();
         return Ok(());
     }
     #[cfg(windows)]

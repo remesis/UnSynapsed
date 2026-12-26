@@ -900,6 +900,12 @@ mod tests {
             assert_eq!(Kind::of(device).tx(HYPERFLUX), expected);
         }
         assert_eq!(Kind::Mouse.tx(DOCK_PRO), 0xff);
+        for receiver in [DOCK, HYPERFLUX] {
+            assert_eq!(Kind::Mouse.pairing_tx(receiver), 0x1f);
+            assert_eq!(Kind::Keyboard.pairing_tx(receiver), 0x9f);
+        }
+        assert_eq!(Kind::Mouse.pairing_tx(HYPERPOLLING), 0x1f);
+        assert_eq!(Kind::Mouse.pairing_tx(DOCK_PRO), BASE);
         for receiver in [DOCK_PRO, HYPERPOLLING] {
             assert_eq!(Kind::Keyboard.pairing_tx(receiver), BASE);
         }
@@ -1043,6 +1049,21 @@ mod tests {
         assert!(reviewed(&rig)?.remove(DOCK, DONGLE).is_err());
         assert_eq!(*rig.writes.borrow(), [vec![0x42, 0, 232]]);
         assert_eq!(*rig.endpoints.borrow(), [0x9f]);
+        Ok(())
+    }
+    #[test]
+    fn removal_preflight_never_writes_or_authorizes_a_later_pairing() -> Result<()> {
+        let rig = Rig::new();
+        rig.slots.set(BOTH);
+        let mut review = reviewed(&rig)?;
+        assert!(review.validate_remove(HYPERFLUX, DONGLE).is_err());
+        assert!(review.validate_remove(DOCK, 0x271).is_err());
+        review.validate_remove(DOCK, DONGLE)?;
+        assert!(rig.writes.borrow().is_empty());
+        rig.slots.set(ACTIVE);
+        assert!(review.validate_remove(DOCK, DONGLE).is_err());
+        assert!(review.remove(DOCK, DONGLE).is_err());
+        assert!(rig.writes.borrow().is_empty());
         Ok(())
     }
     #[test]

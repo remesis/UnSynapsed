@@ -180,14 +180,25 @@ impl Review {
     pub fn expired(&self) -> bool {
         self.examined.elapsed() >= TIMEOUT
     }
-    pub(super) fn claim(mut self, receiver: u16) -> Result<Link> {
+    fn validate(&mut self, receiver: u16) -> Result<()> {
         ensure!(
             !self.expired() && self.dock.pid == receiver,
             "Check the receiver again before continuing."
         );
-        self.inventory
-            .unchanged(&Inventory::read(&mut self.dock)?)?;
+        self.inventory.unchanged(&Inventory::read(&mut self.dock)?)
+    }
+    pub(super) fn claim(mut self, receiver: u16) -> Result<Link> {
+        self.validate(receiver)?;
         Ok(self.dock)
+    }
+    /// Read-only preflight before the worker releases any live sessions.
+    /// remove_after() revalidates the reviewed inventory before the write.
+    pub fn validate_remove(&mut self, receiver: u16, pid: u16) -> Result<()> {
+        ensure!(
+            self.inventory.known() && self.inventory.devices().any(|d| d.pid == pid),
+            "Choose a paired device from this receiver."
+        );
+        self.validate(receiver)
     }
     /// One SET, then independent read-back. A missing acknowledgment never
     /// triggers a second removal. Do not claim undo for a lost radio pairing.

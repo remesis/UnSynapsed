@@ -179,6 +179,7 @@ impl App {
             }
         };
         let ambient = matches!(&program,Program::Layers(t)if t.layers.iter().any(|l|l.quick.is_some_and(|v|v.screen.is_some())));
+        crate::ui::style::FeatureDisclosure::software_with_origin(true, false).show(ui);
         if ambient {
             #[cfg(target_os = "linux")]
             let wayland = crate::foreground::LINUX_SESSION.wayland;

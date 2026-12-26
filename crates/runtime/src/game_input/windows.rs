@@ -27,22 +27,26 @@ use windows_sys::Win32::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Block(u8);
 impl Block {
+    fn field(prefs: &Preferences, name: &str) -> Option<bool> {
+        ["Gaming Mode", "Gaming mode"]
+            .into_iter()
+            .find_map(
+                |title| match prefs.get(&preference_key("Customize", title, name)) {
+                    Some(Preference::Toggle(b)) => Some(*b),
+                    _ => None,
+                },
+            )
+    }
     pub(super) fn saved(prefs: &Preferences, enabled: Option<&crate::catalog::Value>) -> Self {
-        let field = |name| {
-            ["Gaming Mode", "Gaming mode"]
-                .into_iter()
-                .find_map(
-                    |title| match prefs.get(&preference_key("Customize", title, name)) {
-                        Some(Preference::Toggle(b)) => Some(*b),
-                        _ => None,
-                    },
-                )
-        };
         if matches!(enabled, Some(crate::catalog::Value::Toggle(false)))
-            || enabled.is_none() && field("Enabled") == Some(false)
+            || enabled.is_none() && Self::field(prefs, "Enabled") == Some(false)
         {
             return Self::default();
         }
+        Self::configured(prefs)
+    }
+    /// Read the configured mask only after the saved enable policy is checked.
+    fn configured(prefs: &Preferences) -> Self {
         let mut mask = 0;
         for (label, bits) in [
             ("Disable Windows Key", 3),
@@ -51,7 +55,7 @@ impl Block {
             ("Disable Alt + F4", 16),
             ("Disable Alt + Space", 32),
         ] {
-            if field(label) == Some(true) {
+            if Self::field(prefs, label) == Some(true) {
                 mask |= bits;
             }
         }
@@ -241,6 +245,17 @@ fn finish_keys(keys: &mut State, mut release: impl FnMut(u8) -> Result<()>) -> R
         result = result.and(up);
     }
     result.and(keys.routing.finish())
+}
+#[cfg(test)]
+pub(super) fn declining_guard() -> Guard {
+    let (tx, rx) = mpsc::sync_channel(1);
+    Guard {
+        ping: Some(tx),
+        join: Some(thread::spawn(move || {
+            while rx.recv().is_ok() {}
+            bail!("declined release")
+        })),
+    }
 }
 impl Guard {
     pub(super) fn start(target: &Target, config: &Config) -> Result<Self> {
@@ -436,6 +451,86 @@ mod tests {
         );
     }
     use super::*;
+    use crate::game_keys::{PANEL, field, section};
+    #[test]
+    fn linked_snap_tap_never_reblocks_advanced_shortcut_routes() -> Result<()> {
+        for pid in [0x02b3, 0x02b4] {
+            let p = &crate::catalog::PRODUCTS[&pid];
+            let mut set = Profiles::default();
+            let prefs = set.preferences.entry(set.selected.clone()).or_default();
+            prefs.insert(
+                preference_key("Customize", "Gaming Mode", "Enabled"),
+                Preference::Toggle(true),
+            );
+            for label in ["Disable Alt + Tab", "Disable Alt + F4"] {
+                prefs.insert(
+                    preference_key("Customize", "Gaming Mode", label),
+                    Preference::Toggle(true),
+                );
+            }
+            let tab = section(p).expect("Local Snap Tap support");
+            prefs.insert(
+                preference_key(tab, PANEL, "Enabled"),
+                Preference::Toggle(true),
+            );
+            let config = Config::saved(p, Some(&set))?;
+            assert_eq!(config.block, Block::default());
+            assert!(!config.pairs.is_empty());
+        }
+        Ok(())
+    }
+    #[test]
+    fn gaming_gate_does_not_revive_disabled_shortcuts() -> Result<()> {
+        use crate::catalog::PRODUCTS;
+        use crate::games::{Game, LocalKeys};
+        let p = &PRODUCTS[&0x0203];
+        let tab = section(p).expect("Local Snap Tap support");
+        let mut set = Profiles::default();
+        let name = set.selected.clone();
+        let enabled = preference_key("Customize", "Gaming Mode", "Enabled");
+        let shortcut = preference_key("Customize", "Gaming Mode", "Disable Alt + Tab");
+        let prefs = set.preferences.entry(name.clone()).or_default();
+        prefs.insert(field(tab), Preference::KeyPairs(Pairs(vec![[4, 7]])));
+        prefs.insert(
+            preference_key(tab, PANEL, "Enabled"),
+            Preference::Toggle(true),
+        );
+        prefs.insert(
+            crate::game_keys::gaming_only_field(),
+            Preference::Toggle(true),
+        );
+        prefs.insert(shortcut.clone(), Preference::Toggle(true));
+        prefs.insert(enabled.clone(), Preference::Toggle(false));
+        let game = Game {
+            program: Some(std::env::temp_dir().join("example")),
+            keyboard: Some(LocalKeys {
+                model: p.model,
+                profile: name.clone(),
+            }),
+            ..Default::default()
+        };
+        let off = Config::saved(p, Some(&set))?;
+        assert_eq!(off.gaming_only, Some(p.pid));
+        assert_eq!(off.block, Block::default());
+        assert_eq!(
+            off.effective(off.activation(false, false)).block,
+            Block::default()
+        );
+        set.preferences
+            .get_mut(&name)
+            .unwrap()
+            .insert(enabled, Preference::Toggle(true));
+        let on = Config::saved(p, Some(&set))?;
+        assert_eq!(on.block, Block(8));
+        assert_ne!(off.approval(&game)?, on.approval(&game)?);
+        set.preferences
+            .get_mut(&name)
+            .unwrap()
+            .insert(shortcut, Preference::Toggle(false));
+        let changed = Config::saved(p, Some(&set))?;
+        assert_ne!(on.approval(&game)?, changed.approval(&game)?);
+        Ok(())
+    }
     fn listener() -> Filter {
         Filter {
             target: Target {

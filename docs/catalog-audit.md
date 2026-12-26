@@ -23,6 +23,8 @@ The [catalog](../devices/catalog.tsv) has a further 174 entries, including four 
 
 `chroma_game_candidate` means the connection has a [game lighting](guide.md#game-lighting) route. The device must still expose usable lighting zones. On Linux, `pipewire_app_audio` lists the [temporary playback and microphone routes](controls.md#linux-audio-for-other-apps) offered on that connection. The inventory never starts a session.
 
+For [Snap Tap](guide.md#snap-tap), check `snap_tap` on the exact connection. `firmware` means the app can read and edit a device table if the installed firmware supports it. `software` means reviewed pairs work while a linked game has focus. Linux requires a local X11 session for software pairs. The top-level `legacy_software_snap_tap` list covers older connection IDs from `--catalog` outside the dashboard counts. An explicit `null` means that connection has no compiled Snap Tap backend. Older releases may omit both fields; this does not establish support or lack of support. These fields describe compiled capabilities, not live device readings or successful hardware tests.
+
 The `additional_connections` list covers historical and ambiguous IDs separately. Its `desktop_inputs` are local profile triggers, `system_audio` uses the operating system mixer and `input_test` indicates a controller test without an editor. You can use `has_controls` to match the **With controls** filter. A dashboard connection can also list separate USB components under `component_ids`. These are search references only.
 
 ### Additional USB functions

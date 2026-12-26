@@ -1092,9 +1092,9 @@ fn switching_eq_presets_does_not_authorize_writing_a_curve() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[test]
-fn sleep_rule_needs_both_a_confirmed_edit_and_the_current_profile_preference() {
+fn sleep_rule_uses_current_profile_preference_and_respects_restore_scope() {
     use crate::product::{Preference, Profiles, preference_key};
     let unit = Unit::new(0xf52, b"dock", 1);
     let mut profiles = Profiles::default();
@@ -1108,21 +1108,63 @@ fn sleep_rule_needs_both_a_confirmed_edit_and_the_current_profile_preference() {
         .entry(profiles.selected.clone())
         .or_default()
         .insert(key.clone(), Preference::Toggle(true));
-    assert!(request(&saved, &profiles).is_none());
-    saved.lighting = Some(adaptive::Options {
-        sleep: true,
-        ..Default::default()
-    });
+    // The selected profile policy does not require a separate lighting receipt.
     let mut restored = request(&saved, &profiles).unwrap();
     assert!(restored.rules.lighting.as_ref().unwrap().options.sleep);
     restored.skip_lighting();
     assert!(restored.rules.lighting.is_none());
+    saved.lighting = Some(adaptive::Options {
+        sleep: true,
+        ..Default::default()
+    });
     profiles
         .preferences
         .get_mut(&profiles.selected)
         .unwrap()
         .insert(key, Preference::Toggle(false));
+    // Explicitly clear a previous rule rather than leaving it running.
+    let restored = request(&saved, &profiles).unwrap();
+    assert_eq!(
+        restored.rules.lighting.unwrap().options,
+        adaptive::Options::default()
+    );
+    saved.paused = true;
     assert!(request(&saved, &profiles).is_none());
+    saved.paused = false;
+    profiles.selected = "Preview".into();
+    assert!(request(&saved, &profiles).is_none());
+}
+
+#[test]
+fn hybrid_restore_guard_detects_manual_and_automatic_gaming_settings() {
+    let unit = Unit::new(0x02b3, b"keyboard", 1);
+    let control = Control::GameMode { live: true };
+    for value in [
+        Value::Toggle(false),
+        Value::Toggle(true),
+        Value::GameOnly,
+        Value::FullscreenOnly,
+    ] {
+        let request = Request::assemble(
+            unit,
+            vec![(control, Target::Setting(value))],
+            BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(request.touches_gaming_mode());
+    }
+    let request = Request::assemble(
+        unit,
+        vec![(
+            Control::Polling(0x1f),
+            Target::Setting(Value::Polling(1000)),
+        )],
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    assert!(!request.touches_gaming_mode());
 }
 
 #[test]

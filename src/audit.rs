@@ -173,21 +173,31 @@ fn connection(p: &Product) -> Value {
         "windows_filter_inputs": windows_filter,
         "report4_codes": codes,
         "onboard_tuning": tuning,
-        "keymap_selection": p.pid == catalog::onboard::joystick::PID,
-        "naga_v2_wheel": crate::wheel::supports_haptics(p.pid),
-        "dedicated_mouse": dedicated.map(|r| r.model.name),
-        "requires_paired_id": dedicated.and_then(|r| r.paired()).map(|id| format!("{id:04X}")),
-        "dedicated_mappings": mappings,
-        "dedicated_lighting_zones": zones,
-        "resizable_dpi_stages": dedicated.is_some() || catalog::can_resize_stages(p.pid),
-        "automatic_polling": fast || dedicated.is_some(),
-        "registered_fields": matched,
-        "profile_fields": local,
-        "panels_without_generic_fields": empty,
-        "tabs_outside_generic_editor": unreachable,
-        "polling_rates": rates,
-        "dpi_limit": limit
+        "snap_tap": if catalog::onboard::actuation::priority::Feature::Tap.available(p.pid) {
+            Some("firmware")
+        } else if crate::game_keys::software_snap_tap(p) {
+            Some("software")
+        } else { None },
+        "keymap_selection": p.pid == catalog::onboard::joystick::PID
     });
+    result["naga_v2_wheel"] = json!(crate::wheel::supports_haptics(p.pid));
+    result["dedicated_mouse"] = json!(dedicated.map(|r| r.model.name));
+    result["requires_paired_id"] = json!(
+        dedicated
+            .and_then(|r| r.paired())
+            .map(|id| format!("{id:04X}"))
+    );
+    result["dedicated_mappings"] = json!(mappings);
+    result["dedicated_lighting_zones"] = json!(zones);
+    result["resizable_dpi_stages"] =
+        json!(dedicated.is_some() || catalog::can_resize_stages(p.pid));
+    result["automatic_polling"] = json!(fast || dedicated.is_some());
+    result["registered_fields"] = json!(matched);
+    result["profile_fields"] = json!(local);
+    result["panels_without_generic_fields"] = json!(empty);
+    result["tabs_outside_generic_editor"] = json!(unreachable);
+    result["polling_rates"] = json!(rates);
+    result["dpi_limit"] = json!(limit);
     let components = catalog::components::related(p.pid);
     if !components.is_empty() {
         result["component_ids"] = json!(
@@ -351,6 +361,13 @@ pub fn report() -> Value {
         .filter(|p| p.variant == "Shared")
         .map(|p| format!("{:04X}", p.pid))
         .collect::<Vec<_>>();
+    // Legacy IDs are listed by --catalog, outside the dashboard model counts.
+    // Publish their software capability without changing their hardware scope.
+    let legacy_software_snap_tap = PRODUCTS
+        .values()
+        .filter(|p| p.variant == "Other" && crate::game_keys::software_snap_tap(p))
+        .map(|p| format!("{:04X}", p.pid))
+        .collect::<Vec<_>>();
     json!({
         "products": rows.len(),
         "platform": std::env::consts::OS,
@@ -360,6 +377,7 @@ pub fn report() -> Value {
         "models_with_commands_including_sessions": actions,
         "without_hardware": rows.len() - devices,
         "shared_ids": shared_ids,
+        "legacy_software_snap_tap": legacy_software_snap_tap,
         "additional_connections": PRODUCTS.values()
             .filter(|p| matches!(p.variant,"Shared" | "Other"))
             .map(additional).collect::<Vec<_>>(),
@@ -374,6 +392,53 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snap_tap_follows_the_connection_including_legacy_ids() {
+        let audit = report();
+        let legacy = audit["legacy_software_snap_tap"].as_array().unwrap();
+        let mut routes = std::collections::BTreeMap::new();
+        for model in audit["models"].as_array().unwrap() {
+            for route in model["connections"].as_array().unwrap() {
+                let pid = route["pid"].as_str().unwrap();
+                let backend = route.get("snap_tap").expect("Missing Snap Tap capability");
+                match backend {
+                    Value::Null => {}
+                    Value::String(value) => {
+                        assert!(matches!(value.as_str(), "firmware" | "software"));
+                        assert!(routes.insert(pid, value.as_str()).is_none());
+                    }
+                    _ => panic!("Invalid Snap Tap capability for {pid}"),
+                }
+            }
+        }
+        for pid in legacy {
+            let pid = pid.as_str().unwrap();
+            assert_eq!(
+                PRODUCTS[&u16::from_str_radix(pid, 16).unwrap()].variant,
+                "Other"
+            );
+            assert!(routes.insert(pid, "software").is_none());
+        }
+        for p in PRODUCTS.values() {
+            let expected = if catalog::onboard::actuation::priority::Feature::Tap.available(p.pid) {
+                Some("firmware")
+            } else if crate::game_keys::software_keyboard(p) && p.variant != "Shared" {
+                Some("software")
+            } else {
+                None
+            };
+            let pid = format!("{:04X}", p.pid);
+            assert_eq!(routes.get(pid.as_str()).copied(), expected, "{pid}");
+        }
+        // Same keyboard over USB, receiver and Bluetooth, then a fixed native
+        // table without onboard profiles, and a legacy keypad without a map.
+        assert_eq!(routes["02D7"], "firmware");
+        assert_eq!(routes["02D5"], "firmware");
+        assert_eq!(routes["02D6"], "software");
+        assert_eq!(routes["02E3"], "firmware");
+        assert_eq!(routes["0113"], "software");
+    }
+
     #[test]
     fn dashboard_and_additional_inventory_cover_each_id_once() {
         let audit = report();

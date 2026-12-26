@@ -170,6 +170,21 @@ pub struct Link {
     pub io: Box<dyn Transport>,
 }
 
+// Hybrid's UI LED reader and worker-owned mode guard open separate handles
+// to the same feature-report collection. A SET/GET pair must not interleave
+// with another handle's command or the firmware's reply can be overwritten.
+// Restrict serialization to the two registered direct Hybrid connections.
+#[cfg(any(windows, test))]
+fn hybrid_report_gate(pid: u16) -> Option<&'static std::sync::Mutex<()>> {
+    static WIRED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static RECEIVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match pid {
+        0x02b3 => Some(&WIRED),
+        0x02b4 => Some(&RECEIVER),
+        _ => None,
+    }
+}
+
 /// A matching negative reply to the first page of the factory slot's
 /// name. Callers must distinguish it from a timeout or a truncated read.
 #[derive(Debug)]
@@ -236,6 +251,13 @@ impl Link {
         data[2] = row;
         data[4] = (rgb.len() / 3 - 1) as u8;
         data[5..len].copy_from_slice(rgb);
+        #[cfg(any(windows, test))]
+        let _gate = hybrid_report_gate(self.pid)
+            .map(|gate| {
+                gate.lock()
+                    .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
+            })
+            .transpose()?;
         self.io.send(&packet(tx, 15, 3, len as u8, &data[..len])?)?;
         thread::sleep(Duration::from_millis(1));
         Ok(())
@@ -265,6 +287,13 @@ impl Link {
         allow_empty: bool,
     ) -> Result<Vec<u8>> {
         let cmd = packet(tx, class, op, len, args)?;
+        #[cfg(any(windows, test))]
+        let _gate = hybrid_report_gate(self.pid)
+            .map(|gate| {
+                gate.lock()
+                    .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
+            })
+            .transpose()?;
         // On the V3 dock, after assigning the top button the unused second
         // layer can echo layer 1 with the checksum for layer 0. Accept only
         // this exact empty frame on three separate GETs. Strict reads (in
@@ -708,6 +737,15 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn hybrid_report_gates_are_shared_per_connection_not_per_handle() {
+        let wired = hybrid_report_gate(0x02b3).unwrap();
+        let receiver = hybrid_report_gate(0x02b4).unwrap();
+        assert!(std::ptr::eq(wired, hybrid_report_gate(0x02b3).unwrap()));
+        assert!(!std::ptr::eq(wired, receiver));
+        assert!(hybrid_report_gate(0x00f1).is_none());
+    }
+
     #[test]
     fn only_the_repeated_empty_dock_layer_is_accepted_for_non_destructive_reads() {
         struct Reply([u8; 90]);

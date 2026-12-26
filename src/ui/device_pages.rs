@@ -2,7 +2,7 @@ use super::*;
 mod dock;
 
 fn rates(ui: &mut Ui, o: Pos2, selected: &mut u16, supported: &[u16], smart: bool) -> bool {
-    let mut row = child(ui, rect(o, 0., 0., 520., 32.), ("polling-rates", smart));
+    let mut row = child(ui, rect(o, 0., 0., 520., 36.), ("polling-rates", smart));
     if let Some(hz) = hardware::rate_choices(&mut row, supported, u16::MAX, Some(*selected)) {
         let same = *selected == hz;
         *selected = hz;
@@ -151,7 +151,13 @@ impl App {
         let route = route(self.pid);
         let h = sensitivity::height(&self.p);
         let matcher_height = matcher::controls_height(ui, 520.);
-        let o = surface(ui, (615. + matcher_height).max(h + 40.));
+        let status_rows = mouse_status_rows(ui);
+        let extra = if status_rows.is_empty() {
+            0.
+        } else {
+            44. + 24. * status_rows.len() as f32
+        };
+        let o = surface(ui, (615. + matcher_height + extra).max(h + 40.));
         let ruler = sensitivity::Ruler::for_route(route);
         sensitivity::panel(ui, o, &mut self.p, ruler);
         let a = o + vec2(620., 0.);
@@ -167,7 +173,7 @@ impl App {
         let a = a + vec2(0., 100. + matcher_height);
         panel_at(
             ui,
-            rect(a, 0., 0., 600., 146.),
+            rect(a, 0., 0., 600., 146. + extra),
             tr("MOUSE PROPERTIES"),
             tr("Open the operating system’s mouse preferences."),
         );
@@ -178,6 +184,18 @@ impl App {
         {
             self.info(format!("Could not open mouse settings. {e}"))
         }
+        if !status_rows.is_empty() {
+            let mut sub = child(
+                ui,
+                rect(a, 40., 130., 520., 60. + 24. * status_rows.len() as f32),
+                "mouse-os-status",
+            );
+            draw_mouse_status(&mut sub, status_rows);
+        }
+    }
+    pub(super) fn mouse_status_rows(&self, ui: &mut Ui) {
+        let rows = mouse_status_rows(ui);
+        draw_mouse_status(ui, rows);
     }
     pub(super) fn properties_icon(&mut self, ui: &Ui, center: Pos2) {
         if cfg!(windows) {
@@ -258,6 +276,16 @@ impl App {
             pos2((title.right() + 14.).max(cap.x + 153.), cap.y + 33.),
             "eco",
             &mut self.p.eco,
+        );
+        let at = pos2(
+            (title.right() + 14.).max(cap.x + 153.) + 42.,
+            title.center().y,
+        );
+        crate::ui::style::FeatureDisclosure::software_with_origin(true, false).show_compact(
+            ui,
+            at,
+            cap.x + 560. - at.x,
+            "polling-cap-backend",
         );
         let info = tr("Reduce polling at the low battery threshold while on battery.");
         fit_label(
@@ -356,11 +384,18 @@ impl App {
             on,
         );
         let a = o + vec2(0., 187.);
-        panel_at(
+        let title = panel_at(
             ui,
             rect(a, 0., 0., 600., 224.),
             tr("SWITCH OFF LIGHTING"),
             tr("Display and idle detection run while UnSynapsed is open."),
+        );
+        let at = pos2(title.right() + 8., title.center().y);
+        crate::ui::style::FeatureDisclosure::software_with_origin(true, false).show_compact(
+            ui,
+            at,
+            a.x + 560. - at.x,
+            "lighting-rule-backend",
         );
         let p = &mut self.p.options;
         check(
@@ -387,16 +422,6 @@ impl App {
         );
         if minutes != p.minutes.max(1) || (p.idle && p.minutes == 0) {
             p.minutes = minutes;
-        }
-        if p.display || p.idle {
-            fit_label(
-                ui,
-                rect(a, 40., 194., 520., 28.),
-                Align::LEFT,
-                tr("Automatic brightness runs while UnSynapsed is open."),
-                14.,
-                INK,
-            );
         }
         let a = o + vec2(620., 0.);
         panel_at(
@@ -1048,4 +1073,165 @@ fn localized_mouse_lighting_keeps_zone_names_and_effect_controls_visible() {
         }
     }
     Language::English.activate();
+}
+
+// OS settings apply to all mice in this desktop session. Cache per app
+// context, never poll external utilities on a timer or from a paint callback.
+use crate::launcher::properties::mouse_status::{self, MouseStatus};
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Default)]
+struct MouseStatusCache {
+    value: MouseStatus,
+    pending: Option<Arc<OnceLock<MouseStatus>>>,
+    last_frame: Option<u64>,
+    focused: bool,
+    dirty: bool,
+}
+impl MouseStatusCache {
+    fn visit(&mut self, frame: u64, focused: bool) -> Option<Arc<OnceLock<MouseStatus>>> {
+        if let Some(value) = self.pending.as_deref().and_then(OnceLock::get) {
+            self.value = value.clone();
+            self.pending = None;
+        }
+        let opening = self
+            .last_frame
+            .is_none_or(|last| frame.saturating_sub(last) > 1);
+        self.last_frame = Some(frame);
+        self.dirty |= opening || (focused && !self.focused);
+        self.focused = focused;
+        if !focused || !self.dirty || self.pending.is_some() {
+            return None;
+        }
+        self.dirty = false;
+        let result = Arc::new(OnceLock::new());
+        self.pending = Some(result.clone());
+        Some(result)
+    }
+}
+
+fn mouse_status_rows(ui: &Ui) -> Vec<(&'static str, String, bool)> {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let focused = ui.input(|i| i.focused);
+    let (value, pending) = ui.data_mut(|data| {
+        let cache =
+            data.get_temp_mut_or_default::<MouseStatusCache>(Id::new("system-mouse-settings"));
+        let pending = cache.visit(frame, focused);
+        (cache.value.clone(), pending)
+    });
+    if let Some(pending) = pending {
+        let ctx = ui.ctx().clone();
+        let result = pending.clone();
+        if std::thread::Builder::new()
+            .name("mouse-status".into())
+            .spawn(move || {
+                let value = if cfg!(test) {
+                    MouseStatus::default()
+                } else {
+                    mouse_status::read()
+                };
+                let _ = result.set(value);
+                ctx.request_repaint();
+            })
+            .is_err()
+        {
+            let _ = pending.set(MouseStatus::default());
+        }
+    }
+    status_rows(&value)
+}
+
+fn status_rows(value: &MouseStatus) -> Vec<(&'static str, String, bool)> {
+    let mut rows = Vec::new();
+    let boolean = |v: bool| tr(if v { "Enabled" } else { "Disabled" }).to_owned();
+    if let Some(v) = value.precision {
+        rows.push(("Enhance pointer precision", boolean(v), v));
+    }
+    if let Some(v) = &value.speed {
+        rows.push(("Pointer speed", v.clone(), false));
+    }
+    if let Some(v) = value.scroll_lines {
+        rows.push((
+            "Scroll lines",
+            if v == u32::MAX {
+                tr("One page at a time").to_owned()
+            } else {
+                v.to_string()
+            },
+            false,
+        ));
+    }
+    if let Some(v) = value.natural_scroll {
+        rows.push(("Natural scrolling", boolean(v), v));
+    }
+    if let Some(v) = value.acceleration {
+        rows.push(("Acceleration profile", tr(v).to_owned(), false));
+    }
+    if let Some(v) = &value.x11_acceleration {
+        rows.push(("X11 pointer acceleration", v.clone(), false));
+    }
+    rows
+}
+fn draw_mouse_status(ui: &mut Ui, rows: Vec<(&'static str, String, bool)>) {
+    if rows.is_empty() {
+        return;
+    }
+    ui.add_space(8.);
+    ui.separator();
+    for (label, value, enabled) in rows {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(label));
+            ui.label(RichText::new(value).color(if enabled { GREEN } else { INK }));
+        });
+    }
+}
+
+#[test]
+fn mouse_settings_refresh_on_entry_or_return_without_polling_or_overlapping_reads() {
+    let mut state = MouseStatusCache::default();
+    assert!(state.visit(10, false).is_none());
+    let first = state.visit(11, true).unwrap();
+    assert!(state.visit(11, true).is_none());
+    assert!(state.visit(12, false).is_none());
+    assert!(state.visit(13, true).is_none());
+    assert!(first.set(MouseStatus::default()).is_ok());
+    let second = state.visit(14, true).unwrap();
+    assert!(
+        second
+            .set(MouseStatus {
+                scroll_lines: Some(u32::MAX),
+                ..Default::default()
+            })
+            .is_ok()
+    );
+    for frame in 15..=500 {
+        assert!(state.visit(frame, true).is_none());
+    }
+    let rows = status_rows(&state.value);
+    assert_eq!(
+        rows,
+        [("Scroll lines", tr("One page at a time").to_owned(), false)]
+    );
+    assert!(state.visit(502, true).is_some());
+    assert!(status_rows(&MouseStatus::default()).is_empty());
+}
+
+#[test]
+fn shared_dock_polling_without_inventory_distinguishes_live_reads_from_local_edits() {
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    app.pid = DOCK;
+    app.online = true;
+    app.snap.slot = 1;
+    app.snap
+        .update_polling(Some(crate::device::PollingReading::SharedDock(1000)));
+    assert!(app.shared_polling_read_only());
+    assert!(app.reported_rate().contains("1000 Hz"));
+    assert!(app.reported_rate().contains(tr("Read only")));
+    app.preview_mouse = true;
+    assert!(!app.shared_polling_read_only());
+    app.preview_mouse = false;
+    app.snap.update_polling(None);
+    assert!(!app.shared_polling_read_only());
+    assert!(!app.reported_rate().contains("1000 Hz"));
 }
