@@ -1,238 +1,406 @@
-//! Cooling pad dashboard. Only the parent dispatches reviewed device actions.
+//! Cooling pad Performance card. The gauge always comes from readback.
+//! The separate program editor never uses sensor readings to set a speed.
 use super::*;
-use crate::catalog::system::cooling::TemperatureHistory;
+use crate::catalog::system::cooling::{TemperatureHistory, profile::Temperatures};
 use std::time::Instant;
 
-const LIME: Color32 = Color32::from_rgb(116, 235, 98);
 const ICE: Color32 = Color32::from_rgb(92, 202, 255);
-const MUTE: Color32 = Color32::from_rgb(164, 173, 177);
-const LINE: Color32 = Color32::from_gray(53);
-const WHITE: Color32 = Color32::from_gray(242);
+const LINE: Color32 = Color32::from_gray(58);
+const STEP: u16 = 50;
+const HEIGHT: f32 = 120.;
 
 fn panel(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(Color32::from_gray(25))
         .stroke(Stroke::new(1., LINE))
-        .corner_radius(12)
-        .inner_margin(18)
+        .corner_radius(7)
+        .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_min_height(HEIGHT);
             f(ui);
         });
 }
-fn text(p: &Painter, at: Pos2, align: Align2, value: impl ToString, size: f32, color: Color32) {
-    p.text(at, align, value, FontId::proportional(size), color);
-}
-fn gauge(ui: &mut Ui, current: Option<Reading>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 198.), Sense::hover());
-    let p = ui.painter();
-    let center = rect.center() + vec2(0., 16.);
-    let (rpm, label) = match current {
-        Some(Reading::PadTargets {
-            software: [_, step],
-            ..
-        }) => (Some(u16::from(step) * 50), tr("Software target")),
-        Some(Reading::Pad {
-            step, mode: 0..=2, ..
-        }) if step >= 10 => (Some(u16::from(step) * 50), tr("Fan target")),
-        Some(Reading::Pad { mode: 6, .. }) => (None, tr("Off preset")),
-        Some(Reading::Pad { .. }) => (None, tr("On device")),
-        _ => (None, tr("Target unavailable")),
-    };
-    let ratio = f32::from(rpm.unwrap_or_default()) / 2700.;
-    for i in 0..61 {
-        let t = i as f32 / 60.;
-        let dir = Vec2::angled((145. + 250. * t).to_radians());
-        let color = if t <= ratio && rpm.is_some() {
-            LIME
-        } else {
-            LINE
-        };
-        p.line_segment(
-            [center + dir * 82., center + dir * 94.],
-            Stroke::new(3., color),
-        );
+
+fn target(current: Option<Reading>) -> Option<u16> {
+    match current {
+        Some(
+            Reading::PadTargets {
+                software: [0..=2, step],
+                ..
+            }
+            | Reading::Pad {
+                mode: 0..=2, step, ..
+            },
+        ) if (10..=54).contains(&step) => Some(u16::from(step) * STEP),
+        _ => None,
     }
-    text(
-        p,
-        center - vec2(0., 23.),
-        Align2::CENTER_CENTER,
-        rpm.map_or_else(|| "—".to_owned(), |n| n.to_string()),
-        42.,
-        WHITE,
-    );
-    text(
-        p,
-        center + vec2(0., 10.),
-        Align2::CENTER_CENTER,
-        "RPM",
-        13.,
-        MUTE,
-    );
-    text(
-        p,
-        center + vec2(0., 41.),
-        Align2::CENTER_CENTER,
-        label,
-        15.,
-        WHITE,
-    );
-    text(
-        p,
-        center + vec2(0., 70.),
-        Align2::CENTER_CENTER,
-        tr("Target only · No tachometer"),
-        12.,
-        MUTE,
-    );
 }
-fn temperatures(ui: &mut Ui, history: &TemperatureHistory) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 198.), Sense::hover());
+
+/// A matching selector needs no separate "Apply saved" shortcut. This
+/// says nothing about fan motion or which selector currently owns the pad.
+pub(super) fn reported(current: Reading, target: Reading) -> bool {
+    match (current, target) {
+        (
+            Reading::PadTargets { firmware, software },
+            Reading::Pad {
+                software: manual, ..
+            },
+        ) => {
+            let [mode, step] = if manual { software } else { firmware };
+            Reading::Pad {
+                software: manual,
+                mode,
+                step,
+            }
+            .same(target)
+        }
+        _ => current.same(target),
+    }
+}
+
+fn gauge(ui: &mut Ui, current: Option<Reading>) {
+    let rpm = target(current);
+    let dual = matches!(current, Some(Reading::PadTargets { .. }));
+    let off = matches!(current, Some(Reading::Pad { mode: 6, .. }));
+    let title = match (rpm, dual) {
+        (Some(_), true) => tr("Software target"),
+        (Some(_), false) => tr("Fan target"),
+        (None, _) if off => tr("Off preset"),
+        (None, _) => tr("Target unavailable"),
+    };
+    ui.horizontal_top(|ui| {
+        let radius = (ui.available_width() * 0.2).clamp(40., 62.);
+        let (rect, _) = ui.allocate_exact_size(vec2(radius * 2. + 4., HEIGHT), Sense::hover());
+        let p = ui.painter();
+        let center = rect.center() + vec2(0., 6.);
+        for i in 0..=48 {
+            let t = i as f32 / 48.;
+            let dir = Vec2::angled((145. + 250. * t).to_radians());
+            let color = if rpm
+                .is_some_and(|value| t <= f32::from(value) / f32::from(vent::limits(PAD).1))
+            {
+                GREEN
+            } else {
+                LINE
+            };
+            p.line_segment(
+                [center + dir * (radius - 9.), center + dir * radius],
+                Stroke::new(2.5, color),
+            );
+        }
+        p.text(
+            center - vec2(0., 8.),
+            Align2::CENTER_CENTER,
+            rpm.map_or_else(|| "—".to_owned(), |n| n.to_string()),
+            FontId::proportional(radius * 0.48),
+            Color32::WHITE,
+        );
+        p.text(
+            center + vec2(0., 15.),
+            Align2::CENTER_CENTER,
+            "RPM",
+            FontId::proportional(12.),
+            SOFT,
+        );
+
+        // Let egui wrap translated text outside the dial. The pad cannot
+        // tell us which of two reported targets currently owns the fan.
+        ui.vertical(|ui| {
+            ui.add_space(6.);
+            ui.label(RichText::new(title).strong().color(Color32::WHITE));
+            caption(ui, tr("Target only · No tachometer"));
+            if let Some(v) = current.filter(|_| !off) {
+                ui.add_space(4.);
+                match v {
+                    Reading::PadTargets {
+                        firmware: [mode, step],
+                        ..
+                    } => {
+                        ui.label(tr("Firmware"));
+                        caption(
+                            ui,
+                            notice(
+                                Reading::Pad {
+                                    software: false,
+                                    mode,
+                                    step,
+                                }
+                                .title(),
+                            ),
+                        );
+                    }
+                    Reading::Pad { mode: 0..=2, .. } if rpm.is_some() => {
+                        ui.label(tr("On device"));
+                        caption(ui, tr(v.initial(PAD).preset(PAD)));
+                    }
+                    _ => {
+                        ui.label(notice(v.title()));
+                    }
+                }
+            }
+        });
+    });
+}
+
+pub(super) fn temperature(n: u16, fahrenheit: bool) -> String {
+    if fahrenheit {
+        format!("{:.1} °F", f32::from(n) * 0.18 + 32.)
+    } else {
+        format!("{:.1} °C", f32::from(n) / 10.)
+    }
+}
+
+fn temperatures(ui: &mut Ui, history: &TemperatureHistory, fahrenheit: bool) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let p = ui.painter();
     let now = Instant::now();
     let latest = history.latest();
-    let values = [latest.cpu, latest.gpu];
-    let plot = Rect::from_min_max(rect.min + vec2(0., 74.), rect.max - vec2(36., 22.));
-    for c in [20, 40, 60, 80, 100] {
-        let y = plot.bottom() - (c - 20) as f32 / 100. * plot.height();
+    let plot = Rect::from_min_max(rect.min + vec2(3., 34.), rect.max - vec2(34., 23.));
+    for c in [0, 50, 100, 125] {
+        let y = plot.bottom() - c as f32 / 125. * plot.height();
         p.hline(plot.x_range(), y, Stroke::new(1., LINE));
-        text(
-            p,
+        p.text(
             pos2(plot.right() + 7., y),
             Align2::LEFT_CENTER,
-            format!("{c}°"),
-            11.,
-            MUTE,
+            format!("{}°", if fahrenheit { c * 9 / 5 + 32 } else { c }),
+            FontId::proportional(11.),
+            SOFT,
         );
     }
-    for (i, (name, color)) in [("CPU", LIME), ("GPU", ICE)].into_iter().enumerate() {
+    for (i, (name, color, value)) in [("CPU", GREEN, latest.cpu), ("GPU", ICE, latest.gpu)]
+        .into_iter()
+        .enumerate()
+    {
         let at = rect.min + vec2(rect.width() * 0.5 * i as f32, 0.);
-        p.circle_filled(at + vec2(4., 9.), 4., color);
-        text(p, at + vec2(16., 9.), Align2::LEFT_CENTER, name, 13., MUTE);
-        let v = values[i].map_or_else(|| "—".into(), |n| format!("{:.1} °C", f32::from(n) / 10.));
-        text(p, at + vec2(0., 23.), Align2::LEFT_TOP, v, 27., WHITE);
+        let v = value.map_or_else(|| "—".into(), |n| temperature(n, fahrenheit));
+        let size = (rect.width() / 16.).clamp(11., 17.);
+        p.text(
+            at,
+            Align2::LEFT_TOP,
+            format!("{name}  {v}"),
+            FontId::proportional(size),
+            color,
+        );
         let mut prev: Option<(Pos2, f32)> = None;
         for (t, pair) in history.samples() {
-            let pair = [pair.cpu, pair.gpu];
             let age = now.saturating_duration_since(*t).as_secs_f32();
-            let Some(n) = pair[i].filter(|_| age <= 120.) else {
+            let Some(n) = [pair.cpu, pair.gpu][i].filter(|_| age <= 120.) else {
                 prev = None;
                 continue;
             };
             let pt = pos2(
                 plot.right() - plot.width() * age / 120.,
-                plot.bottom() - plot.height() * ((f32::from(n) - 200.) / 1000.).clamp(0., 1.),
+                plot.bottom() - plot.height() * f32::from(n) / 1250.,
             );
             if let Some((last, a)) = prev
-                && a - age < 8.
+                && a - age < 5.
             {
                 p.line_segment([last, pt], Stroke::new(2., color));
+            } else {
+                p.circle_filled(pt, 2., color);
             }
             prev = Some((pt, age));
         }
-        if let Some((pt, _)) = prev {
+        if let Some((pt, age)) = prev
+            && age < 6.
+        {
             p.circle_filled(pt, 3., color);
         }
     }
-    text(
-        p,
+    p.text(
         rect.left_bottom(),
         Align2::LEFT_BOTTOM,
         tr("2 min ago"),
-        11.,
-        MUTE,
+        FontId::proportional(11.),
+        SOFT,
     );
-    text(
-        p,
+    p.text(
         pos2(plot.right(), rect.bottom()),
         Align2::RIGHT_BOTTOM,
         tr("Now"),
-        11.,
-        MUTE,
+        FontId::proportional(11.),
+        SOFT,
     );
+    // Leave prior points visible if a sensor stops responding.
+    if history
+        .samples()
+        .iter()
+        .all(|(_, v)| *v == Temperatures::default())
+    {
+        let status = if history.waiting_for_first_sample() {
+            tr("Reading local sensors…")
+        } else {
+            tr("Unavailable")
+        };
+        let galley = p.layout(status.into(), FontId::proportional(13.), INK, plot.width());
+        let bounds = Align2::CENTER_CENTER.anchor_size(plot.center(), galley.size());
+        p.rect_filled(bounds.expand(3.), 4., PANEL);
+        p.galley(bounds.min, galley, INK);
+    }
+    if cfg!(windows) && latest.cpu.is_none() {
+        response.on_hover_text(tr("CPU temperature needs a running LibreHardwareMonitor with its WMI sensors enabled. GPU temperature uses Windows."));
+    }
 }
+
 pub(super) fn overview(
     ui: &mut Ui,
     current: Option<Reading>,
     connected: bool,
     samples: Option<&TemperatureHistory>,
-) {
+    refresh: bool,
+    fahrenheit: &mut bool,
+) -> bool {
+    let mut read = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(tr("Fan control"))
-                .size(23.)
-                .strong()
-                .color(WHITE),
-        );
-        ui.add_space(6.);
-        let (name, col) = if current.is_some() {
-            (tr("USB connected"), LIME)
-        } else if connected {
-            (tr("Waiting for pad"), MUTE)
+        heading(ui, tr("Fan control"));
+        let (name, color) = if !connected {
+            (tr("Offline"), SOFT)
+        } else if current.is_some() {
+            (tr("USB connected"), GREEN)
         } else {
-            (tr("Offline"), MUTE)
+            (tr("Waiting for pad"), SOFT)
         };
-        ui.label(RichText::new(name).size(13.).color(col));
+        ui.label(RichText::new(name).size(13.).color(color));
+        if connected {
+            read = ui
+                .add_enabled(refresh, Button::new(tr("Refresh")))
+                .clicked();
+        }
+        ui.selectable_value(fahrenheit, false, "°C");
+        ui.selectable_value(fahrenheit, true, "°F");
     });
-    ui.add_space(10.);
-    match samples {
-        Some(samples) if ui.available_width() > 690. => {
-            ui.columns(2, |cols| {
-                panel(&mut cols[0], |ui| gauge(ui, current));
-                panel(&mut cols[1], |ui| temperatures(ui, samples));
-            });
-        }
-        samples => {
-            panel(ui, |ui| gauge(ui, current));
-            if let Some(samples) = samples {
-                ui.add_space(6.);
-                panel(ui, |ui| temperatures(ui, samples));
-            }
+    ui.add_space(6.);
+    if let Some(samples) = samples
+        && ui.available_width() >= 660.
+    {
+        ui.columns(2, |cols| {
+            panel(&mut cols[0], |ui| gauge(ui, current));
+            panel(&mut cols[1], |ui| temperatures(ui, samples, *fahrenheit));
+        });
+    } else {
+        panel(ui, |ui| gauge(ui, current));
+        if let Some(samples) = samples {
+            ui.add_space(4.);
+            panel(ui, |ui| temperatures(ui, samples, *fahrenheit));
         }
     }
-    if let Some(v) = current {
-        ui.add_space(6.);
-        ui.label(RichText::new(notice(v.title())).color(MUTE).size(13.));
-    }
-    ui.add_space(10.);
+    ui.add_space(8.);
+    read
 }
+
 fn choice(ui: &mut Ui, label: &str, selected: bool, width: f32, enabled: bool) -> bool {
     let (bg, fg, border) = if selected {
-        (Color32::from_rgb(28, 53, 33), LIME, LIME)
+        (SELECTED, Color32::WHITE, GREEN)
     } else {
-        (Color32::from_gray(36), WHITE, LINE)
+        (TILE, INK, LINE)
     };
     ui.add_enabled(
         enabled,
         Button::new(RichText::new(label).color(fg).size(14.))
-            .min_size(vec2(width, 36.))
+            .min_size(vec2(width, 34.))
             .fill(bg)
             .stroke(Stroke::new(1., border))
-            .corner_radius(7),
+            .corner_radius(6)
+            .wrap(),
     )
     .clicked()
 }
-pub(super) fn controls(ui: &mut Ui, program: &mut Program, current: Option<Reading>) {
-    let locked = current.is_some_and(|v| !v.allows(Mode::Curve));
+
+fn percent(value: u16) -> u16 {
+    let max = u32::from(vent::limits(PAD).1);
+    ((u32::from(value) * 100 + max / 2) / max) as u16
+}
+
+fn fixed_speed(ui: &mut Ui, program: &mut Program, rpm: &mut bool) {
+    let index = usize::from(program.fixed);
+    let n = &mut program.levels[index];
+    let (lo, hi) = vent::limits(PAD);
+    let default = Program::default_for(PAD).levels[index];
     ui.horizontal_wrapped(|ui| {
-        for (mode, label) in [
-            (Mode::Fixed, "Fixed RPM"),
-            (Mode::Auto, "On device"),
-            (Mode::Curve, "Smart Fan Curve"),
-            (Mode::Off, "Fan off"),
-        ] {
+        units(ui, rpm);
+        ui.label(RichText::new(trf!("{0} RPM · {1}%", *n, percent(*n))).strong());
+        if ui
+            .add_enabled(*n != default, Button::new(tr("Reset speed")).small())
+            .clicked()
+        {
+            *n = default;
+        }
+    });
+    ui.horizontal(|ui| {
+        let button = |label| Button::new(label).min_size(vec2(32., 28.));
+        if ui
+            .add_enabled(*n > lo, button("−"))
+            .on_hover_text(trf!("{0} RPM", STEP))
+            .clicked()
+        {
+            *n = (*n - STEP).max(lo);
+        }
+        let show = ui.available_width() >= 212.;
+        ui.spacing_mut().slider_width = (ui.available_width()
+            - 32.
+            - ui.spacing().item_spacing.x
+            - if show { 92. } else { 0. })
+        .max(50.);
+        // Keep physical steps in RPM in both views. A display change must
+        // never round a stored setpoint or create a completed edit.
+        let slider = Slider::new(n, lo..=hi)
+            .step_by(f64::from(STEP))
+            .show_value(show)
+            .update_while_editing(false)
+            .trailing_fill(true);
+        if *rpm {
+            ui.add(slider.suffix(" RPM"));
+        } else {
+            ui.add(
+                slider
+                    .suffix("%")
+                    .custom_formatter(|n, _| percent(n as u16).to_string())
+                    .custom_parser(|s| {
+                        let pct = s.trim().trim_end_matches('%').parse::<u16>().ok()?;
+                        (percent(lo)..=100)
+                            .contains(&pct)
+                            .then(|| f64::from(pct) * f64::from(hi) / 100.)
+                    }),
+            );
+        }
+        if ui
+            .add_enabled(*n < hi, button("+"))
+            .on_hover_text(trf!("{0} RPM", STEP))
+            .clicked()
+        {
+            *n = (*n + STEP).min(hi);
+        }
+    });
+}
+
+/// Return an explicit preset/Off click even when the selected profile
+/// already shows that choice. Slider gestures are completed by the parent.
+pub(super) fn controls(
+    ui: &mut Ui,
+    program: &mut Program,
+    rpm: &mut bool,
+    current: Option<Reading>,
+    fahrenheit: bool,
+) -> bool {
+    let locked = current.is_some_and(|v| !v.allows(Mode::Curve));
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        for &mode in vent::modes(PAD) {
             if choice(
                 ui,
-                tr(label),
+                tr(mode.label(PAD)),
                 program.mode == mode,
-                108.,
+                94.,
                 mode != Mode::Curve || !locked,
             ) {
                 program.mode = mode;
+                clicked = mode == Mode::Off;
             }
         }
     });
-    ui.add_space(8.);
+    ui.add_space(6.);
     if locked {
         let msg = if matches!(current, Some(Reading::PadTargets { .. })) {
             tr(
@@ -241,27 +409,16 @@ pub(super) fn controls(ui: &mut Ui, program: &mut Program, current: Option<Readi
         } else {
             tr("Read a verified fan setting to unlock Smart Fan Curve.")
         };
-        ui.label(RichText::new(msg).color(MUTE).size(13.));
-        ui.add_space(6.);
+        caption(ui, msg);
+        ui.add_space(4.);
     }
     match program.mode {
         Mode::Off => {
-            ui.colored_label(Color32::from_rgb(255,186,108),tr("Turning off the fan stops airflow. Select a speed or use the pad button to restart it."));
+            ui.colored_label(Color32::from_rgb(255, 186, 108), tr("Turning off the fan stops airflow. Select a speed or use the pad button to restart it."));
         }
         Mode::Curve => {
             if !locked {
-                let labels = program.options(PAD).into_iter().map(tr).collect::<Vec<_>>();
-                if let Some(i) = option_strip(ui, &labels, program.index as usize) {
-                    program.index = i as u8;
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for &s in vent::sources(PAD) {
-                        if ui.selectable_label(program.source == s, s.name()).clicked() {
-                            program.source = s;
-                        }
-                    }
-                });
-                super::super::performance::graph::external(ui, PAD, program, true);
+                curve(ui, PAD, program, rpm, Some(fahrenheit));
             }
         }
         Mode::Auto | Mode::Fixed => {
@@ -271,11 +428,12 @@ pub(super) fn controls(ui: &mut Ui, program: &mut Program, current: Option<Readi
             ui.columns(3, |cols| {
                 for (i, col) in cols.iter_mut().enumerate() {
                     let name = if fixed {
-                        format!("{}   {} RPM", tr(names[i]), program.levels[i])
+                        format!("{}\n{}", tr(names[i]), trf!("{0} RPM", program.levels[i]))
                     } else {
                         tr(names[i]).to_owned()
                     };
                     if choice(col, &name, i == selected, col.available_width(), true) {
+                        clicked = true;
                         if fixed {
                             program.fixed = i as u8
                         } else {
@@ -284,62 +442,19 @@ pub(super) fn controls(ui: &mut Ui, program: &mut Program, current: Option<Readi
                     }
                 }
             });
-            ui.add_space(10.);
+            ui.add_space(6.);
             if fixed {
-                let n = &mut program.levels[program.fixed as usize];
-                let (lo, hi) = vent::limits(PAD);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{} RPM", *n))
-                            .strong()
-                            .size(20.)
-                            .color(WHITE),
-                    );
-                    ui.label(
-                        RichText::new(trf!("{0}% of maximum", u32::from(*n) * 100 / u32::from(hi)))
-                            .color(MUTE),
-                    );
-                    if ui.small_button(tr("Reset speed")).clicked() {
-                        *n = Program::default_for(PAD).levels[program.fixed as usize];
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(*n > lo, Button::new("− 50").min_size(vec2(56., 30.)))
-                        .clicked()
-                    {
-                        *n = (*n - 50).max(lo);
-                    }
-                    ui.spacing_mut().slider_width =
-                        (ui.available_width() - 56. - ui.spacing().item_spacing.x).max(60.);
-                    ui.add(
-                        Slider::new(n, lo..=hi)
-                            .step_by(50.)
-                            .show_value(false)
-                            .trailing_fill(true),
-                    );
-                    if ui
-                        .add_enabled(*n < hi, Button::new("+ 50").min_size(vec2(56., 30.)))
-                        .clicked()
-                    {
-                        *n = (*n + 50).min(hi);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.colored_label(MUTE, "500 RPM");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.colored_label(MUTE, "2,700 RPM");
-                    });
-                });
+                fixed_speed(ui, program, rpm);
             } else {
-                ui.colored_label(
-                    MUTE,
+                caption(
+                    ui,
                     tr("The pad manages fan speed using the selected firmware preset."),
                 );
             }
         }
     }
-    ui.add_space(8.);
+    ui.add_space(4.);
+    clicked
 }
 
 #[cfg(test)]
@@ -382,5 +497,117 @@ mod tests {
             assert!(form.draft.is_empty());
             assert!(app.pending.is_none() && app.confirmation.is_none());
         }
+    }
+
+    #[test]
+    fn unknown_and_non_fixed_readings_never_display_a_numeric_target() {
+        assert_eq!(target(None), None);
+        assert_eq!(target(Some(Reading::PadUnknown([1, 1, 44]))), None);
+        for (mode, step) in [(0, 9), (1, 55), (3, 44), (6, 44)] {
+            assert_eq!(
+                target(Some(Reading::Pad {
+                    software: false,
+                    mode,
+                    step
+                })),
+                None
+            );
+        }
+        for step in 10..=54 {
+            let n = u16::from(step) * STEP;
+            assert_eq!(
+                target(Some(Reading::Pad {
+                    software: true,
+                    mode: 2,
+                    step
+                })),
+                Some(n)
+            );
+            assert_eq!((f64::from(percent(n)) * 27. / 50.).round() as u16 * STEP, n);
+        }
+    }
+
+    #[test]
+    fn translated_dashboard_fits_narrow_and_wide_cards() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let original = Language::current();
+        let history = TemperatureHistory::default();
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            for &(width, scale) in &[(280., 1.25), (390., 1.), (660., 1.5), (1120., 1.)] {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1600.))),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                for (mode, actual) in [
+                    (
+                        Mode::Fixed,
+                        Reading::PadTargets {
+                            firmware: [0, 32],
+                            software: [1, 44],
+                        },
+                    ),
+                    (
+                        Mode::Curve,
+                        Reading::Pad {
+                            software: true,
+                            mode: 1,
+                            step: 44,
+                        },
+                    ),
+                    (
+                        Mode::Auto,
+                        Reading::Pad {
+                            software: false,
+                            mode: 4,
+                            step: 0,
+                        },
+                    ),
+                    (
+                        Mode::Off,
+                        Reading::Pad {
+                            software: false,
+                            mode: 6,
+                            step: 0,
+                        },
+                    ),
+                ] {
+                    let current = Some(actual);
+                    let mut program = actual.initial(PAD);
+                    program.mode = mode;
+                    let out = crate::ui::offscreen_frame(&ctx, input.clone(), |ui| {
+                        ui.set_width(width);
+                        let mut fahrenheit = mode == Mode::Curve;
+                        overview(ui, current, true, Some(&history), true, &mut fahrenheit);
+                        let mut rpm = true;
+                        controls(ui, &mut program, &mut rpm, current, fahrenheit);
+                        assert!(
+                            ui.min_size().x <= width + 1.,
+                            "{language:?} {width} {:?}",
+                            ui.min_size()
+                        );
+                    });
+                    for shape in &out.shapes {
+                        if let Shape::Text(t) = &shape.shape {
+                            assert!(
+                                t.pos.x >= -2. && t.pos.x + t.galley.size().x <= width + 2.,
+                                "{language:?} at {width}: {} starts at {:?}, size {:?}",
+                                t.galley.text(),
+                                t.pos,
+                                t.galley.size()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        original.activate();
     }
 }
