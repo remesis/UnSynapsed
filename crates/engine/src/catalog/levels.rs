@@ -16,6 +16,8 @@ mod backend;
 #[cfg(target_os = "linux")]
 #[path = "levels/linux.rs"]
 mod backend;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(super) use backend::adapter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Flow {
@@ -117,7 +119,9 @@ pub fn binding(p: &Product, flow: Flow) -> Option<Binding> {
     let (tab, group, level) = match flow {
         Flow::Playback if p.model == 0xf1b => ("Sound", "Playback Volume", "Playback Volume"),
         Flow::Playback => ("Sound", "Volume", "Volume"),
-        Flow::Capture if super::microphone::supported(p.pid) => return None,
+        // On Linux a separate PipeWire/Pulse software fader can remain useful
+        // even when a USB mixer reports no writable volume or mute switch.
+        Flow::Capture if cfg!(windows) && super::microphone::supported(p.pid) => return None,
         Flow::Capture if p.model == 0xf1b => ("Sound", "Mic Volume", "Mic Volume"),
         Flow::Capture => ("Mic", "Microphone", "Microphone Volume"),
     };

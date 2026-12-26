@@ -2,10 +2,13 @@
 //! delegates microphone volume and mute to the audio service. The other
 //! models below expose microphone level in their Sound or Mic panel.
 //! Core Audio can emulate both functions, so require the hardware flag for
-//! each one independently. Nothing here records sound or changes routing.
+//! each one independently. Linux uses only the USB driver's capture mixer.
+//! Nothing here records sound or changes routing.
 use super::{Change, Control, Readings, Value};
 use anyhow::{Context, Result, bail, ensure};
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod linux;
 #[cfg(windows)]
 pub(super) mod windows;
 
@@ -14,7 +17,10 @@ pub(super) fn known(pid: u16) -> bool {
 }
 
 pub(super) fn supported(pid: u16) -> bool {
-    cfg!(windows) && known(pid)
+    cfg!(any(
+        windows,
+        all(target_os = "linux", target_pointer_width = "64")
+    )) && known(pid)
 }
 
 pub(super) fn controls() -> [Control; 2] {
@@ -26,7 +32,11 @@ pub fn connected() -> Vec<u16> {
     {
         windows::present().unwrap_or_default()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        linux::present()
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
     Vec::new()
 }
 
@@ -52,6 +62,10 @@ impl Reading {
 
 trait Endpoint {
     fn read(&self, control: Control) -> Result<Reading>;
+    // Some USB capture faders have fewer than 101 positions.
+    fn target(&self, setting: Reading) -> Result<Reading> {
+        Ok(setting)
+    }
     fn write(&self, setting: Reading) -> Result<()>;
 }
 
@@ -67,8 +81,12 @@ pub(super) fn open(pid: u16) -> Result<(Session, Readings)> {
     {
         Ok(Session::read(pid, Box::new(windows::open(pid)?)))
     }
-    #[cfg(not(windows))]
-    bail!("Microphone endpoint controls require Windows")
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        Ok(Session::read(pid, Box::new(linux::open(pid)?)))
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+    bail!("Microphone controls unavailable")
 }
 
 impl Session {
@@ -76,7 +94,7 @@ impl Session {
         self.pid
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, test, all(target_os = "linux", target_pointer_width = "64")))]
     fn read(pid: u16, endpoint: Box<dyn Endpoint>) -> (Self, Readings) {
         let mut initial = Vec::new();
         let readings = controls()
@@ -121,6 +139,11 @@ impl Session {
                 && self.endpoint.read(c)? == *initial,
             "Microphone changed. Read again"
         );
+        let target = self.endpoint.target(next)?.value()?;
+        ensure!(
+            target != change.previous,
+            "Choose a different microphone level"
+        );
         self.endpoint
             .write(next)
             .context("Microphone write failed. Read again")?;
@@ -130,7 +153,7 @@ impl Session {
             .context("Microphone may have changed. Read again")?
             .value()?;
         ensure!(
-            actual == change.next,
+            actual == target,
             "Microphone reported a different setting. Read again"
         );
         Ok(())
@@ -147,6 +170,7 @@ mod tests {
         volume: Cell<f32>,
         mute: Cell<bool>,
         software: Cell<bool>,
+        quantized: Cell<bool>,
         ignore: Cell<bool>,
         writes: Cell<usize>,
     }
@@ -161,7 +185,16 @@ mod tests {
                 _ => bail!("No hardware support"),
             }
         }
+        fn target(&self, next: Reading) -> Result<Reading> {
+            match next {
+                Reading::Volume(n) if self.quantized.get() => {
+                    Ok(Reading::Volume((n * 32.).round() / 32.))
+                }
+                _ => Ok(next),
+            }
+        }
         fn write(&self, next: Reading) -> Result<()> {
+            let next = self.target(next)?;
             self.writes.set(self.writes.get() + 1);
             if !self.ignore.get() {
                 match next {
@@ -207,6 +240,31 @@ mod tests {
         io.ignore.set(true);
         assert!(read().apply(change()).is_err());
         assert_eq!(io.writes.get(), 4);
+    }
+
+    #[test]
+    fn discrete_fader_verifies_the_hardware_position_without_writing_no_ops() {
+        let io = Rc::new(Sim::default());
+        io.quantized.set(true);
+        let read = || Session::read(0x0542, Box::new(io.clone())).0;
+        let set = |next| Change {
+            next: Value::MicrophoneVolume(next),
+            ..change()
+        };
+        assert!(read().apply(set(1)).is_err());
+        assert_eq!(io.writes.get(), 0);
+        read().apply(set(33)).unwrap();
+        assert_eq!(io.volume.get(), 11. / 32.);
+        io.ignore.set(true);
+        assert!(
+            read()
+                .apply(Change {
+                    previous: Value::MicrophoneVolume(34),
+                    ..set(65)
+                })
+                .is_err()
+        );
+        assert_eq!(io.writes.get(), 2);
     }
 
     #[test]

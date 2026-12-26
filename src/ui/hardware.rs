@@ -2598,6 +2598,9 @@ pub(crate) fn control_group(c: Control) -> &'static str {
         Control::BluetoothLight => "Brightness",
         Control::BluetoothSleep => "Wireless Power Saving",
         Control::Sound(s) => s.group(),
+        Control::MicrophoneMute | Control::MicrophoneVolume if cfg!(target_os = "linux") => {
+            "USB microphone"
+        }
         Control::MicMute | Control::MicrophoneMute | Control::MicrophoneVolume => "Microphone",
         Control::Display(f) => f.group(),
         Control::Camera(p) => p.group(),
