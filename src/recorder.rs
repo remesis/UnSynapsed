@@ -112,9 +112,15 @@ pub(crate) fn modifier_bits(m: Modifiers) -> u8 {
 }
 
 enum Input {
-    Key { code: u8, pressed: bool, mods: u8 },
+    Key {
+        code: u8,
+        pressed: bool,
+        mods: u8,
+    },
     Modifiers(u8),
     Pointer(Event),
+    #[cfg(windows)]
+    StopShortcut(u8),
 }
 
 fn editor_events(events: Vec<Event>) -> Vec<Input> {
@@ -187,6 +193,9 @@ impl Recorder {
             self.ignore_mods = key.map_or(0, |k| k.mods);
         }
         self
+    }
+    pub(crate) fn shortcut(&self) -> Option<crate::hotkeys::Chord> {
+        self.shortcut
     }
     // If the shortcut chord arrived across several frames, only erase
     // trailing modifier presses that haven't contributed to a recorded action.
@@ -334,7 +343,7 @@ impl Recorder {
         #[cfg(windows)]
         let (events, mods) = match windows::recording(ctx) {
             Some(batch) if batch.overflow => return self.stop(steps),
-            Some(batch) => batch.interleave(events),
+            Some(batch) => batch.interleave(events, self.shortcut),
             None => fallback(events),
         };
         #[cfg(not(windows))]
@@ -367,6 +376,8 @@ impl Recorder {
                     }
                     continue;
                 }
+                #[cfg(windows)]
+                Input::StopShortcut(mask) => return self.finish_shortcut(steps, mask),
                 Input::Pointer(e) => e,
             };
             let accepted = match e {

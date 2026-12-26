@@ -887,7 +887,18 @@ impl App {
     pub(in crate::ui) fn global_links(&self) -> &[shortcuts::Link] {
         &self.desk.prefs.data.global
     }
+    // The editor saves on a later frame and the write can fail. Do not
+    // let a new global action take the key that would return on restart.
+    pub(in crate::ui) fn record_reservations(&self) -> [Option<crate::hotkeys::Chord>; 2] {
+        [
+            self.editor.record.shortcut,
+            self.desk.prefs.data.record.shortcut,
+        ]
+    }
     pub(in crate::ui) fn save_global_links(&mut self, links: Vec<shortcuts::Link>) -> bool {
+        if !self.check_recording_reservation(&links) {
+            return false;
+        }
         let mut next = self.desk.prefs.data.clone();
         next.global = links;
         self.store_preferences(next)

@@ -609,13 +609,15 @@ impl App {
                         INK,
                     );
                     let source = ui.make_persistent_id(("inline-key", i));
-                    if !outside && let Some((k, mods)) = keyboard::captured(ui, source) {
+                    if outside || !keyboard::can_capture(ui, field) {
+                        open = false;
+                    } else if let Some((k, mods)) = keyboard::captured(ui, source) {
                         out = Some(Down(k));
                         held = mods;
                         open = false;
                     }
                     #[cfg(windows)]
-                    if !outside && open && ui.input(|i| i.focused) {
+                    if open {
                         crate::recorder::windows::listen(ui.ctx(), source);
                     }
                 }

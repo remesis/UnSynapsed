@@ -193,6 +193,237 @@ fn clicking_key_value_and_typing_edits_both_endpoints_across_delays() {
 }
 
 #[test]
+fn a_dialog_cancels_inline_key_entry_before_the_next_chord() {
+    let original = vec![Down(4), Up(4)];
+    let mut h = Harness::new(original.clone());
+    h.app.page = Screen::Macro;
+    h.click(461., 95.);
+    assert!(h.app.refresh_macro_key_entry());
+
+    #[cfg(windows)]
+    let mut native = crate::recorder::windows::Input::default();
+    #[cfg(windows)]
+    {
+        native.finish(&h.ctx, false);
+        assert!(native.message(
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
+            0,
+            0x2e << 16,
+        ));
+        native.begin(&h.ctx);
+    }
+    crate::ui::offscreen_frame(
+        &h.ctx,
+        RawInput {
+            screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 690.)),
+            events: vec![Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            ui.disable();
+            h.app.macros(ui);
+        },
+    );
+    #[cfg(windows)]
+    {
+        native.finish(&h.ctx, false);
+        assert!(!native.armed());
+    }
+    assert!(!h.app.refresh_macro_key_entry());
+    assert!(h.app.editor.inline.is_none());
+    assert_eq!(h.app.seq.steps, original);
+}
+
+#[test]
+fn recording_field_keeps_the_prior_key_when_an_app_shortcut_is_enabled() -> Result<()> {
+    use crate::hotkeys::Chord;
+    let dir = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    app.test_desktop(&dir);
+    let f5 = Chord { usage: 62, mods: 0 };
+    let action = serde_json::from_value(serde_json::json!({
+        "chord": f5,
+        "enabled": true,
+        "action": {"Cycle": {"model": WIRED, "backward": false}}
+    }))?;
+    assert!(app.save_global_links(vec![action]));
+    let set_key = |app: &mut App, key, modifiers| {
+        app.editor.listening = true;
+        crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                events: [true, false]
+                    .map(|pressed| Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .into(),
+                ..Default::default()
+            },
+            |ui| app.record_options(ui),
+        );
+        assert!(!app.editor.listening);
+        app.store_record_settings();
+    };
+    set_key(&mut app, Key::F5, Modifiers::CTRL);
+    let prior = Some(Chord { mods: 1, ..f5 });
+    assert_eq!(app.editor.record.shortcut, prior);
+    let file = dir.path().join("desktop.json");
+    let saved = std::fs::read(&file)?;
+    set_key(&mut app, Key::F5, Modifiers::NONE);
+    assert_eq!(app.editor.shortcut_conflict, Some(f5));
+    assert_eq!(app.editor.record.shortcut, prior);
+    assert_eq!(std::fs::read(&file)?, saved);
+    set_key(&mut app, Key::F6, Modifiers::NONE);
+    assert_eq!(app.editor.shortcut_conflict, None);
+    assert_eq!(
+        app.editor.record.shortcut,
+        Some(Chord { usage: 63, mods: 0 })
+    );
+    assert!(app.assigned_shortcut(f5));
+    Ok(())
+}
+
+#[test]
+fn overlapping_old_settings_allow_manual_takes_and_explicit_repair() -> Result<()> {
+    use crate::hotkeys::Chord;
+    let dir = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let key = Chord { usage: 62, mods: 0 };
+    let old = serde_json::json!({
+        "record": {"shortcut": key, "start": 3},
+        "global": [{
+            "chord": key,
+            "enabled": true,
+            "action": {"Cycle": {"model": WIRED, "backward": false}}
+        }]
+    });
+    let path = dir.path().join("desktop.json");
+    let bytes = serde_json::to_vec(&old)?;
+    std::fs::write(&path, &bytes)?;
+    let mut app = App::workspace(&ctx);
+    app.test_desktop(&dir);
+    app.page = Screen::Macro;
+    assert!(app.assigned_shortcut(key));
+    assert_eq!(app.recording_conflict(), Some(key));
+    let press = |time| RawInput {
+        time: Some(time),
+        events: [true, false]
+            .map(|pressed| Event::Key {
+                key: Key::F5,
+                physical_key: Some(Key::F5),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .into(),
+        ..Default::default()
+    };
+    let timeline = |app: &mut App, time| {
+        crate::ui::offscreen_frame(&ctx, press(time), |ui| app.timeline(ui, ui.max_rect()));
+    };
+    timeline(&mut app, 1.);
+    assert!(app.recorder.is_none());
+    crate::ui::offscreen_frame(
+        &ctx,
+        RawInput {
+            time: Some(2.),
+            ..Default::default()
+        },
+        |ui| app.begin_take(ui),
+    );
+    let mut recorder = app.recorder.take().unwrap();
+    assert!(recorder.shortcut().is_none());
+    crate::ui::offscreen_frame(&ctx, press(3.), |ui| {
+        assert!(
+            app.editor
+                .record_frame(ui.ctx(), &mut recorder, &mut app.seq.steps)
+                .1
+        );
+    });
+    assert_eq!(std::fs::read(&path)?, bytes);
+    // Clearing the App Shortcut explicitly restores the saved editor key.
+    assert!(app.save_global_links(vec![]));
+    assert!(app.recording_conflict().is_none());
+    timeline(&mut app, 4.);
+    assert_eq!(
+        app.recorder.as_ref().and_then(Recorder::shortcut),
+        Some(key)
+    );
+    Ok(())
+}
+
+#[test]
+fn record_key_entry_requires_a_visible_interactive_field() {
+    for (disabled, clipped, focused) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.page = Screen::Macro;
+        app.editor.listening = true;
+        let prior = app.editor.record.shortcut;
+        assert!(app.refresh_macro_key_entry());
+        crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                focused,
+                events: vec![Event::Key {
+                    key: Key::F3,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                if disabled {
+                    ui.disable();
+                }
+                if clipped {
+                    ui.set_clip_rect(Rect::NOTHING);
+                }
+                app.record_options(ui);
+            },
+        );
+        assert!(!app.refresh_macro_key_entry());
+        assert_eq!(app.editor.record.shortcut, prior);
+    }
+}
+
+#[test]
+fn leaving_the_timeline_cancels_pending_key_entry() {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    h.app.page = Screen::Macro;
+    h.click(461., 95.);
+    assert!(h.app.refresh_macro_key_entry());
+    h.app.editor.view = 1;
+    assert!(!h.app.refresh_macro_key_entry());
+    h.app.editor.view = 0;
+    assert!(h.app.editor.inline.is_none());
+    assert!(!h.app.refresh_macro_key_entry());
+
+    h.app.editor.listening = true;
+    h.app.page = Screen::Dashboard;
+    assert!(!h.app.refresh_macro_key_entry());
+    h.app.page = Screen::Macro;
+    assert!(!h.app.refresh_macro_key_entry());
+}
+
+#[test]
 fn capturing_a_chord_keeps_both_modifiers_and_survives_onboard_roundtrip() {
     let original = vec![Down(4), Delay(31), Up(4)];
     let mut h = Harness::new(original.clone());

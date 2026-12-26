@@ -85,7 +85,8 @@ impl App {
                     ui.selectable_value(&mut ed.record.start, n, format!("{n}s"));
                 }
             });
-        shortcut(ui, rect(o, 20., 94., 220., 28.), ed);
+        shortcut(ui, rect(o, 20., 94., 220., 28.), self);
+        let ed = &mut self.editor;
 
         let editable = self
             .seq
@@ -316,7 +317,8 @@ fn input(ui: &mut Ui, bounds: Rect, id: impl std::hash::Hash + std::fmt::Debug) 
     field
 }
 
-fn shortcut(ui: &mut Ui, key: Rect, ed: &mut Editor) {
+fn shortcut(ui: &mut Ui, key: Rect, app: &mut App) {
+    let ed = &mut app.editor;
     let show_clear = ed.record.shortcut.is_some();
     let clear = key.with_min_x(key.max.x - 26.);
     let field = if show_clear {
@@ -325,8 +327,12 @@ fn shortcut(ui: &mut Ui, key: Rect, ed: &mut Editor) {
         key
     };
     let response = hit(ui, field, "shortcut");
-    if response.clicked() {
+    if !keyboard::can_capture(ui, field) {
+        ed.listening = false;
+    } else if response.clicked() {
         ed.listening = true;
+        ed.shortcut_warning = false;
+        ed.shortcut_conflict = None;
     } else if response.clicked_elsewhere() {
         ed.listening = false;
     }
@@ -341,6 +347,7 @@ fn shortcut(ui: &mut Ui, key: Rect, ed: &mut Editor) {
         if remove.clicked() {
             ed.record.shortcut = None;
             ed.shortcut_warning = false;
+            ed.shortcut_conflict = None;
             ed.listening = false;
         }
     }
@@ -348,16 +355,33 @@ fn shortcut(ui: &mut Ui, key: Rect, ed: &mut Editor) {
         && let Some((usage, mods)) = ui.input(keyboard::capture)
     {
         let key = crate::hotkeys::Chord { usage, mods };
+        let taken = app.assigned_shortcut(key);
+        let ed = &mut app.editor;
         ed.shortcut_warning = false;
+        ed.shortcut_conflict = None;
         match usage {
             41 => (),
             42 | 76 => ed.record.shortcut = None,
+            _ if taken => ed.shortcut_conflict = Some(key),
             _ if RecordSettings::usable(key) => ed.record.shortcut = Some(key),
             _ => ed.shortcut_warning = true,
         }
         ed.listening = false;
     }
-    if ed.shortcut_warning {
+    let ed = &app.editor;
+    let conflict = ed.shortcut_conflict.or_else(|| app.recording_conflict());
+    if let Some(chord) = conflict {
+        // The field still shows the previous choice. Name the rejected
+        // chord explicitly and keep the full explanation in the tooltip.
+        let message = format!(
+            "{} · {}",
+            chord.label(),
+            tr("That shortcut is already in use.")
+        );
+        let line = input_line(ui, &message, 10., key.width(), Color32::LIGHT_RED);
+        ui.painter()
+            .galley(key.left_bottom() + vec2(0., 1.), line, Color32::LIGHT_RED);
+    } else if ed.shortcut_warning {
         text(
             ui,
             key.left_bottom() + vec2(0., 7.),
@@ -373,10 +397,15 @@ fn shortcut(ui: &mut Ui, key: Rect, ed: &mut Editor) {
         0,
         if ed.listening || response.hovered() {
             GREEN
+        } else if conflict.is_some() {
+            Color32::LIGHT_RED
         } else {
             EDGE
         },
     );
+    if let Some(key) = conflict {
+        response.on_hover_text(record_conflict_warning(key));
+    }
     text(
         ui,
         key.left_center() + vec2(6., 0.),

@@ -227,6 +227,7 @@ enum Action {
 impl App {
     fn wheel_preview(&self, p: &Product, wheel: Wheel, mode: Mode) -> Result<Preview> {
         let mut links = self.global_links().to_vec();
+        let unavailable = self.unavailable_chords();
         let mut rows = Vec::new();
         let mut local = false;
         let mut onboard = false;
@@ -244,7 +245,7 @@ impl App {
                         let chord = assignments::next_chord(
                             &links,
                             &self.library,
-                            &self.shortcuts.unavailable,
+                            &unavailable,
                             false,
                         )
                         .context(
@@ -550,6 +551,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dial_preset_never_assigns_the_recording_shortcut() -> Result<()> {
+        let mut app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0x0228];
+        let wheel = p
+            .layout()
+            .buttons
+            .iter()
+            .find_map(|b| Wheel::detect(p, b))
+            .unwrap();
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        app.editor.record.shortcut = Some(key);
+        let preview = app.wheel_preview(p, wheel, Mode::GlobalBrightness)?;
+        assert_eq!(preview.links.len(), 3);
+        assert!(preview.links.iter().all(|l| l.chord != key));
+        Ok(())
+    }
+
     #[test]
     fn dial_actions_are_grouped_by_physical_direction_not_layout_order() {
         let ctx = Context::default();

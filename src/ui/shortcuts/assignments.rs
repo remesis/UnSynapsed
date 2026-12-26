@@ -223,13 +223,18 @@ impl App {
     fn free_chord(&self, action: &Destination) -> Option<Chord> {
         self.find_chord(action, None)
     }
-    fn find_chord(&self, action: &Destination, only: Option<Chord>) -> Option<Chord> {
-        let held = action.plain_trigger();
+    pub(super) fn unavailable_chords(&self) -> BTreeSet<Chord> {
         let mut unavailable = self.shortcuts.unavailable.clone();
+        unavailable.extend(self.record_reservations().into_iter().flatten());
         #[cfg(target_os = "linux")]
         if let Some(keys) = self.shortcuts.registry.unavailable_wayland_keys() {
             skip_unmapped(&mut unavailable, keys);
         }
+        unavailable
+    }
+    fn find_chord(&self, action: &Destination, only: Option<Chord>) -> Option<Chord> {
+        let held = action.plain_trigger();
+        let mut unavailable = self.unavailable_chords();
         // A previously occupied, earlier key can become available during a
         // write. Recheck the chosen trigger, never substitute a different one.
         if let Some(chord) = only {
@@ -1139,6 +1144,9 @@ impl App {
             return false;
         }
         let added = &links[original.len()..];
+        if !self.check_recording_reservation(links) {
+            return false;
+        }
         for link in added.iter().filter(|l| l.mouse6()) {
             if let Err(e) = playback::Session::check_button6(link.chord) {
                 self.info(e.to_string());
@@ -1429,6 +1437,49 @@ mod tests {
         assert!(!draft.pending_content());
         draft.sequence = Some("Another".into());
         assert!(draft.pending_content());
+    }
+    #[test]
+    fn automatic_triggers_leave_the_record_key_available_for_the_editor() {
+        let mut app = App::workspace(&Context::default());
+        let first = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let next = Chord {
+            usage: 105,
+            mods: 0,
+        };
+        for method in [Playback::Held, Playback::Queue] {
+            let action = Destination::Macro {
+                name: "Example".into(),
+                revision: [7; 32],
+                method,
+            };
+            for mods in [0, 3] {
+                app.editor.record.shortcut = Some(Chord { mods, ..first });
+                // A held trigger must also be free of modified chords. The
+                // original proposal cannot be silently substituted on save.
+                assert_eq!(app.free_chord(&action), Some(next));
+                assert_eq!(app.find_chord(&action, Some(first)), None);
+            }
+            app.editor.record.shortcut = None;
+            assert_eq!(app.free_chord(&action), Some(first));
+        }
+        app.editor.record.shortcut = Some(first);
+        app.shortcuts
+            .unavailable
+            .extend((105..=115).map(|usage| Chord { usage, mods: 0 }));
+        assert_eq!(
+            app.free_chord(&Destination::MouseButton6 { model: WIRED }),
+            None
+        );
+        assert_eq!(
+            app.free_chord(&Destination::HorizontalScroll {
+                model: WIRED,
+                right: true
+            }),
+            None
+        );
     }
     #[test]
     fn pending_macro_keeps_the_local_name_and_playback_but_not_the_proposed_key() {

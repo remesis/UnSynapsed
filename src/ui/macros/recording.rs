@@ -1,6 +1,37 @@
 use super::*;
 
 impl Editor {
+    pub(in crate::ui) fn record_frame(
+        &mut self,
+        ctx: &Context,
+        recorder: &mut Recorder,
+        steps: &mut Vec<Step>,
+    ) -> (f64, bool) {
+        let Some(at) = self.record_at else {
+            return (0., recorder.capture(ctx, steps, self.take_movement));
+        };
+        let remaining = at - ctx.input(|i| i.time);
+        let stop = ctx.input(|i| {
+            !i.focused
+                || i.events.contains(&Event::WindowFocused(false))
+                || i.key_pressed(Key::Escape)
+                || record_pressed(i, recorder.shortcut())
+        });
+        if stop {
+            return (remaining, recorder.stop(steps));
+        }
+        if remaining > 0. {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else {
+            // The frame crossing zero still carries input from the countdown.
+            // Arm the native recorder at the end of this frame, so both input
+            // sources start with the next batch even if the UI was stalled.
+            self.record_at = None;
+            ctx.request_repaint();
+        }
+        (remaining, true)
+    }
+
     pub(super) fn change_type(&mut self, seq: &mut Sequence, kind: MacroLayout) {
         if seq.steps.iter().any(|s| !matches!(s, Step::Part(_))) {
             return;
@@ -65,7 +96,12 @@ impl App {
         if self.recorder.is_some() {
             return;
         }
-        let record = self.editor.record.for_take(&self.seq.steps);
+        let mut record = self.editor.record.for_take(&self.seq.steps);
+        // A legacy conflict must not prevent a manual take or turn a
+        // recorded key into a stop request, including during the countdown.
+        if self.recording_conflict().is_some() {
+            record.shortcut = None;
+        }
         self.editor.take_movement = record.tracking;
         if self.seq.steps.len() >= 8192 {
             self.info("This macro already has 8,192 events. Start a new macro or remove events before recording.");
@@ -83,11 +119,12 @@ impl App {
             self.info("Cannot determine this window’s screen position. Move it to the primary display or select Scale window to screen in Record options.");
         } else {
             self.editor.record_start = self.seq.steps.len();
-            self.editor.record_at = ui.input(|i| i.time) + self.editor.record.start as f64;
+            self.editor.record_at =
+                (record.start > 0).then(|| ui.input(|i| i.time) + record.start as f64);
             self.recorder = Some(Recorder::new(record.timing).with_shortcut(
                 record.shortcut,
                 self.editor.record_start,
-                ui.input(|i| record.triggered(i)),
+                ui.input(|i| record_pressed(i, record.shortcut)),
             ));
             ui.ctx().request_repaint();
         }
@@ -235,6 +272,56 @@ impl App {
 mod tests {
     use super::*;
     use Step::*;
+
+    #[test]
+    fn countdown_boundary_never_records_keystrokes_or_pointer_events_from_the_wait() {
+        let mut editor = Editor {
+            record_at: Some(1.),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let mut recorder = Recorder::new(3);
+        let mut steps = Vec::new();
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for t in [0.99, 1.01, 1.02] {
+            let events = if t < 1.02 {
+                vec![
+                    key(Key::Num3, true),
+                    key(Key::Num3, false),
+                    Event::PointerButton {
+                        pos: Pos2::ZERO,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]
+            } else {
+                vec![key(Key::A, true), key(Key::A, false)]
+            };
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    time: Some(t),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let (_, active) = editor.record_frame(ui.ctx(), &mut recorder, &mut steps);
+                    assert!(active);
+                },
+            );
+            if t < 1.02 {
+                assert!(steps.is_empty(), "{t}: {steps:?}");
+            }
+        }
+        assert_eq!(steps, [Down(4), Up(4)]);
+    }
     #[test]
     fn selected_gap_and_active_phase_receive_the_take() -> Result<()> {
         let mut editor = Editor::default();

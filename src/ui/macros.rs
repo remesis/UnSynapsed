@@ -101,10 +101,17 @@ impl RecordSettings {
         !((mods & command != 0 && matches!(usage, 4 | 6 | 7 | 20 | 22 | 25 | 26 | 27 | 28 | 29))
             || (mods & 4 != 0 && usage == 61))
     }
-    pub(super) fn triggered(&self, input: &InputState) -> bool {
-        self.shortcut
-            .is_some_and(|c| keyboard::capture(input) == Some((c.usage, c.mods)))
-    }
+}
+
+fn record_pressed(input: &InputState, key: Option<crate::hotkeys::Chord>) -> bool {
+    key.is_some_and(|c| keyboard::capture(input) == Some((c.usage, c.mods)))
+}
+
+pub(super) fn record_conflict_warning(key: crate::hotkeys::Chord) -> String {
+    trf!(
+        "{0} already has an action in App Shortcuts. Choose a free recording key.",
+        key.label()
+    )
 }
 
 #[derive(Default)]
@@ -112,6 +119,7 @@ pub(super) struct Editor {
     pub(super) record: RecordSettings,
     pub(super) store_record: bool,
     shortcut_warning: bool,
+    shortcut_conflict: Option<crate::hotkeys::Chord>,
     undo: Vec<Sequence>,
     redo: Vec<Sequence>,
     all: bool,
@@ -124,7 +132,7 @@ pub(super) struct Editor {
     launch_web: bool,
     capture_key: bool,
     phase: phases::State,
-    pub(super) record_at: f64,
+    pub(super) record_at: Option<f64>,
     pub(super) take_movement: Movement,
     listening: bool,
     game_name: Option<String>,
@@ -1151,6 +1159,20 @@ impl App {
             }
         }
     }
+    pub(super) fn refresh_macro_key_entry(&mut self) -> bool {
+        // A page change can skip the field's normal click-away cleanup.
+        // Returning to the timeline must not rearm that old key field.
+        if self.page != Screen::Macro || self.editor.view != 0 {
+            self.editor.listening = false;
+            self.editor.shortcut_conflict = None;
+            if self.editor.capture_key {
+                self.editor.capture_key = false;
+                self.editor.inline = None;
+            }
+        }
+        self.editor.capture_key || self.editor.listening
+    }
+
     fn can_edit_rows(&self, ui: &Ui) -> bool {
         ui.is_enabled()
             && self.desk.guide.is_none()
@@ -1246,7 +1268,10 @@ impl App {
         let save_key = key(Key::S, true, false);
         let duplicate = key(Key::D, true, false);
         let delete = key(Key::Delete, false, false);
-        let shortcut = can_shortcut && ui.input(|i| self.editor.record.triggered(i));
+        let conflict = self.recording_conflict();
+        let shortcut = can_shortcut
+            && conflict.is_none()
+            && ui.input(|i| record_pressed(i, self.editor.record.shortcut));
         let (selected, total) = self.editor.action_counts(&self.seq.steps);
         let mut all = total > 0 && selected == total;
         let was_all = all;
@@ -1347,19 +1372,24 @@ impl App {
             BG,
             Stroke::NONE,
         ));
-        if res
-            .on_hover_text(if self.editor.game_name.is_some() {
-                tr("Arm a take in the selected game. Use the function key to start or stop.")
-            } else {
-                tr("Record in this window. Escape or switching windows stops capture.")
-            })
-            .clicked()
-            || shortcut
-        {
+        let res = if let Some(key) = conflict {
+            border(ui, arrow, 2, Color32::LIGHT_RED);
+            res.on_hover_text(record_conflict_warning(key))
+        } else if self.editor.game_name.is_some() {
+            res.on_hover_text(tr(
+                "Arm a take in the selected game. Use the function key to start or stop.",
+            ))
+        } else {
+            res.on_hover_text(tr(
+                "Record in this window. Escape or switching windows stops capture.",
+            ))
+        };
+        if res.clicked() || shortcut {
             self.begin_take(ui);
         }
         let height = (ui.ctx().content_rect().bottom() - arrow.bottom() - 12.).clamp(160., 580.);
         let prior = self.editor.record;
+        let enabled = ui.is_enabled();
         let popup = Popup::from_toggle_button_response(&settings)
             .align(RectAlign::BOTTOM_END)
             .align_alternatives(&[])
@@ -1367,6 +1397,10 @@ impl App {
             .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1., EDGE)))
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
+                // A popup has its own layer, independent of the editor below.
+                if !enabled {
+                    ui.disable();
+                }
                 ui.set_width(266.);
                 ui.set_height(height);
                 ui.spacing_mut().scroll = eframe::egui::style::ScrollStyle::solid();
@@ -1394,6 +1428,7 @@ impl App {
         if popup.is_none() {
             self.editor.listening = false;
             self.editor.shortcut_warning = false;
+            self.editor.shortcut_conflict = None;
         }
         for (i, key) in ["undo", "redo"].into_iter().enumerate() {
             let b = rect(o, 391. + 36. * i as f32, 14., 31., 27.);

@@ -69,6 +69,15 @@ pub(super) fn listening(ctx: &Context) -> bool {
     active(ctx).is_some()
 }
 
+// Input events belong to the window, including when an editor is still
+// being drawn under a dialog. Never take a chord from the newly focused UI.
+pub(super) fn can_capture(ui: &Ui, field: Rect) -> bool {
+    ui.is_enabled()
+        && ui.is_rect_visible(field)
+        && ui.memory(|m| m.allows_interaction(ui.layer_id()))
+        && ui.input(|i| i.focused && !i.events.contains(&Event::WindowFocused(false)))
+}
+
 pub(super) fn capture(input: &InputState) -> Option<(u8, u8)> {
     let mut mods = input.modifiers;
     input.events.iter().find_map(|event| {
@@ -112,9 +121,7 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
     let mut value = None;
     let error = id.with("invalid");
     if live {
-        if !ui.is_enabled()
-            || !ui.is_rect_visible(r)
-            || !ui.input(|i| i.focused)
+        if !can_capture(ui, r)
             || response.clicked_elsewhere()
             || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -131,7 +138,7 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
             ctx.data_mut(|d| d.remove::<Armed>(capture_id()));
             response.surrender_focus();
         }
-    } else if response.clicked() {
+    } else if response.clicked() && can_capture(ui, r) {
         response.request_focus();
         ctx.data_mut(|d| d.remove::<bool>(error));
         ctx.request_repaint();
@@ -400,6 +407,20 @@ mod tests {
         assert!(!listening(&ctx));
         arm(&ctx);
         assert_eq!(frame(&ctx, vec![key(Key::G, Modifiers::CTRL)], false), None);
+        assert!(!listening(&ctx));
+        arm(&ctx);
+        assert_eq!(
+            frame(
+                &ctx,
+                vec![
+                    Event::WindowFocused(false),
+                    Event::WindowFocused(true),
+                    key(Key::A, Modifiers::ALT)
+                ],
+                true
+            ),
+            None
+        );
         assert!(!listening(&ctx));
     }
 }

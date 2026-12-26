@@ -180,7 +180,11 @@ impl Batch {
     /// Keep pointer and wheel actions in egui order. Key events are anchors
     /// only. Egui can fold Pad 3 into 3 or omit an Alt+numpad key entirely.
     /// Emit each physical transition just once, including any dropped tail.
-    pub(super) fn interleave(self, events: Vec<eframe::egui::Event>) -> (Vec<super::Input>, u8) {
+    pub(super) fn interleave(
+        self,
+        events: Vec<eframe::egui::Event>,
+        shortcut: Option<crate::hotkeys::Chord>,
+    ) -> (Vec<super::Input>, u8) {
         use super::Input as Item;
         use eframe::egui::Event;
         let mut keys = self.keys.iter().copied();
@@ -192,16 +196,43 @@ impl Batch {
         for event in events {
             match event {
                 Event::Key {
+                    key,
+                    physical_key,
                     pressed,
                     repeat: false,
                     ..
                 } => {
-                    for k in keys.by_ref() {
+                    let alias = super::usage(physical_key.unwrap_or(key));
+                    // An editor-only key (for example from an IME) must
+                    // not consume later physical keys across a click.
+                    let Some(at) = keys.clone().position(|k| {
+                        k.key < 224
+                            && k.pressed == pressed
+                            && alias.is_none_or(|code| {
+                                k.editor_key() == code
+                                // Decimal comma on keyboards without a physical egui alias.
+                                || (physical_key.is_none() && k.key == 99 && code == 54)
+                            })
+                    }) else {
+                        continue;
+                    };
+                    for (index, k) in keys.by_ref().take(at + 1).enumerate() {
                         mods = k.mods;
-                        out.push(k.input());
-                        if k.key < 224 && k.pressed == pressed {
-                            break;
+                        // The editor chooses and starts a shortcut from
+                        // egui's physical key. Accept that same alias to
+                        // stop (e.g. Pad Enter as Enter). For every recorded
+                        // action keep the original native usage and side.
+                        if index == at
+                            && pressed
+                            && shortcut.is_some_and(|chord| {
+                                chord.mods == ((mods & 15) | (mods >> 4))
+                                    && alias == Some(chord.usage)
+                            })
+                        {
+                            out.push(Item::StopShortcut(mods));
+                            return (out, self.mods);
                         }
+                        out.push(k.input());
                     }
                 }
                 Event::ModifiersChanged(modifiers)
@@ -250,6 +281,20 @@ impl Batch {
 }
 
 impl Stroke {
+    // egui-winit folds these physical keypad keys into ordinary keys.
+    // A hidden Alt+numpad stroke cannot stand in for an unrelated stop key.
+    fn editor_key(self) -> u8 {
+        match self.key {
+            84 => 56,                 // Divide
+            86 => 45,                 // Subtract
+            88 => 40,                 // Enter
+            89..=97 => self.key - 59, // Pad 1–9
+            98 => 39,                 // Pad 0
+            99 => 55,                 // Decimal
+            other => other,
+        }
+    }
+
     fn input(self) -> super::Input {
         if self.key >= 224 {
             super::Input::Modifiers(self.mods)
@@ -480,6 +525,130 @@ mod tests {
                     [Down(alt), Down(91), Up(91), Up(alt), Buttons(1), Buttons(0)]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn unmatched_editor_event_does_not_move_a_later_stroke_before_a_click() {
+        let ctx = Context::default();
+        let mut input = Input::default();
+        let mut rec = Recorder::new(3);
+        let mut steps = Vec::new();
+        assert!(apply(&mut input, &ctx, &mut rec, &mut steps, vec![]));
+        // An IME-generated key event may not have a recorded physical scan.
+        assert!(!input.message(WM_KEYDOWN, 0, flag(0, false)));
+        assert!(input.message(WM_KEYDOWN, 0, flag(0x1e, false)));
+        assert!(input.message(WM_KEYUP, 0, flag(0x1e, false)));
+        let event = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(apply(
+            &mut input,
+            &ctx,
+            &mut rec,
+            &mut steps,
+            vec![
+                event(Key::Enter, true),
+                click(true, Modifiers::NONE),
+                click(false, Modifiers::NONE),
+                event(Key::A, true),
+                event(Key::A, false),
+            ],
+        ));
+        assert_eq!(steps, [Buttons(1), Buttons(0), Down(4), Up(4)]);
+    }
+
+    #[test]
+    fn hidden_pad_strokes_precede_the_actual_stop_shortcut() {
+        for (key, code, scan, extended) in [(Key::A, 4, 0x1e, false), (Key::Enter, 40, 0x1c, true)]
+        {
+            let ctx = Context::default();
+            let mut input = Input::default();
+            let mut rec = Recorder::new(3).with_shortcut(
+                Some(crate::hotkeys::Chord {
+                    usage: code,
+                    mods: 4,
+                }),
+                0,
+                false,
+            );
+            let mut steps = Vec::new();
+            assert!(apply(&mut input, &ctx, &mut rec, &mut steps, vec![]));
+            for (message, flags) in [
+                (WM_SYSKEYDOWN, flag(0x38, false)),
+                (WM_SYSKEYDOWN, flag(0x51, false)),
+                (WM_SYSKEYUP, flag(0x51, false)),
+                (WM_SYSKEYDOWN, flag(scan, extended)),
+            ] {
+                assert!(input.message(message, 0, flags));
+            }
+            assert!(!apply(
+                &mut input,
+                &ctx,
+                &mut rec,
+                &mut steps,
+                vec![
+                    Event::ModifiersChanged(Modifiers::ALT),
+                    Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::ALT
+                    }
+                ]
+            ));
+            assert_eq!(steps, [Down(226), Down(91), Up(91), Up(226)]);
+        }
+    }
+
+    #[test]
+    fn recording_shortcut_accepts_the_same_keypad_alias_to_start_and_stop() {
+        use crate::hotkeys::Chord;
+        for (alias, scan, keypad) in [
+            (Key::Num3, flag(0x51, false), 91),
+            (Key::Enter, flag(0x1c, true), 88),
+        ] {
+            let ctx = Context::default();
+            let mut input = Input::default();
+            let chord = Chord {
+                usage: crate::recorder::usage(alias).unwrap(),
+                mods: 1,
+            };
+            let mut rec = Recorder::new(3).with_shortcut(Some(chord), 0, true);
+            let mut steps = Vec::new();
+            assert!(apply(&mut input, &ctx, &mut rec, &mut steps, vec![]));
+            let key = |pressed, modifiers| Event::Key {
+                key: alias,
+                physical_key: Some(alias),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            // Without Ctrl the pad key keeps its own identity. With
+            // right Ctrl it stops the take without leaving Ctrl held.
+            assert!(input.message(WM_KEYDOWN, 0, scan));
+            assert!(input.message(WM_KEYUP, 0, scan));
+            assert!(input.message(WM_KEYDOWN, 0, flag(0x1d, true)));
+            assert!(input.message(WM_KEYDOWN, 0, scan));
+            assert!(!apply(
+                &mut input,
+                &ctx,
+                &mut rec,
+                &mut steps,
+                vec![
+                    key(true, Modifiers::NONE),
+                    key(false, Modifiers::NONE),
+                    Event::ModifiersChanged(Modifiers::CTRL),
+                    key(true, Modifiers::CTRL)
+                ]
+            ));
+            assert_eq!(steps, [Down(keypad), Up(keypad)]);
+            assert!(!input.armed());
         }
     }
 

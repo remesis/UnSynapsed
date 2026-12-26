@@ -2110,7 +2110,11 @@ impl eframe::App for App {
             tray.finish_keys(
                 !self.closing
                     && self.recorder.is_some()
-                    && root.input(|i| i.time >= self.editor.record_at),
+                    && self.editor.game_take.is_none()
+                    && self.editor.armed.as_ref().map_or_else(
+                        || self.editor.record_at.is_none(),
+                        |take| take.started.is_some(),
+                    ),
             );
         }
     }
@@ -2178,16 +2182,9 @@ impl App {
             return;
         }
         if let Some(recorder) = &mut self.recorder {
-            let remaining = self.editor.record_at - root.input(|i| i.time);
-            let stop = remaining > 0. && root.input(|i| self.editor.record.triggered(i));
-            let recording = if stop {
-                recorder.stop(&mut self.seq.steps)
-            } else if remaining > 0. {
-                root.ctx().request_repaint_after(Duration::from_millis(50));
-                root.input(|i| i.focused && !i.key_pressed(Key::Escape))
-            } else {
-                recorder.capture(root.ctx(), &mut self.seq.steps, self.editor.take_movement)
-            };
+            let (remaining, recording) =
+                self.editor
+                    .record_frame(root.ctx(), recorder, &mut self.seq.steps);
             CentralPanel::default().show(root, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(168.);

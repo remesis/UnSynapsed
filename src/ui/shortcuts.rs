@@ -417,6 +417,21 @@ impl App {
                     .is_some_and(|p| p.model == model && !p.dedicated())
             })
     }
+    // A registered key can go to the global listener instead of the field
+    // or recorder. Keep portal grants, but discard their events.
+    fn shortcut_requests(&mut self, ctx: &Context, portal: bool) -> (BTreeSet<Chord>, bool) {
+        let capturing = self.refresh_macro_key_entry()
+            || self.recorder.is_some()
+            || self.product.calibrating_switch()
+            || keyboard::listening(ctx);
+        let keys = if !portal && capturing {
+            BTreeSet::new()
+        } else {
+            self.available_chords()
+        };
+        (keys, capturing)
+    }
+
     fn available_chords(&self) -> BTreeSet<Chord> {
         self.global_links()
             .iter()
@@ -459,6 +474,40 @@ impl App {
         self.global_links()
             .iter()
             .any(|l| l.enabled && l.conflicts(k, false))
+    }
+    // Older settings can contain both shortcuts. Leave the global action
+    // and the stored recording preference intact until the user edits one.
+    pub(super) fn recording_conflict(&self) -> Option<Chord> {
+        self.editor
+            .record
+            .shortcut
+            .filter(|&key| self.assigned_shortcut(key))
+    }
+    fn recording_reservation(key: Chord) -> String {
+        format!(
+            "{} · {} · {}",
+            tr("RECORD"),
+            key.label(),
+            tr("That shortcut is already in use.")
+        )
+    }
+    pub(super) fn check_recording_reservation(&mut self, links: &[Link]) -> bool {
+        // Allow an unrelated edit or a repair in a pre-existing file. Never
+        // reserve a new colliding trigger with the OS, even temporarily.
+        for key in self.record_reservations().into_iter().flatten() {
+            if links.iter().any(|l| {
+                l.enabled
+                    && l.conflicts(key, false)
+                    && !self
+                        .global_links()
+                        .iter()
+                        .any(|old| old.enabled && old.chord == l.chord && old.conflicts(key, false))
+            }) {
+                self.info(Self::recording_reservation(key));
+                return false;
+            }
+        }
+        true
     }
     pub(super) fn macro_trigger(&self, name: &str) -> Option<String> {
         self.global_links().iter().find_map(|l| {
@@ -862,13 +911,7 @@ impl App {
             }
             return;
         }
-        // Keep portal grants across temporary pauses. The blocked branch
-        // below drains notifications without dispatching them.
-        let keys = if !portal && (keyboard::listening(ctx) || self.product.calibrating_switch()) {
-            BTreeSet::new()
-        } else {
-            self.available_chords()
-        };
+        let (keys, capturing) = self.shortcut_requests(ctx, portal);
         #[cfg(target_os = "linux")]
         let keys = if portal {
             // The desktop must approve a proposed trigger before Save can
@@ -904,8 +947,7 @@ impl App {
         self.shortcuts
             .registry
             .set_with_mouse(&self.wake, keys, mouse);
-        let blocked = self.recorder.is_some()
-            || self.product.calibrating_switch()
+        let blocked = capturing
             || self.macro_update_open()
             || self.welcome.is_some()
             || self.import_modal()
@@ -917,8 +959,7 @@ impl App {
             || self.pair.busy()
             || self.desk.assignment
             || (self.page == Screen::Product && self.product.assigning())
-            || (self.page == Screen::Shortcuts && self.shortcuts.editing.is_some())
-            || keyboard::listening(ctx);
+            || (self.page == Screen::Shortcuts && self.shortcuts.editing.is_some());
         if blocked {
             self.shortcuts.revoke_launches();
         }
@@ -1082,6 +1123,8 @@ impl App {
     }
     pub(super) fn global_shortcuts(&mut self, ui: &mut Ui) {
         let mut next = self.global_links().to_vec();
+        let record = self.editor.record.shortcut;
+        let reserved = self.record_reservations();
         let actions = self.destinations();
         #[cfg(target_os = "linux")]
         let portal = crate::hotkeys::wayland::session();
@@ -1242,6 +1285,9 @@ impl App {
                     if l.mouse6() && !playback::Session::supports_button6() {
                         caption(ui, tr("Mouse Button 6 needs macOS or a local X11 session."));
                     }
+                    if let Some(key) = record.filter(|&key| l.enabled && l.conflicts(key, false)) {
+                        ui.colored_label(Color32::LIGHT_RED, macros::record_conflict_warning(key));
+                    }
                     if let Some(e) = self.shortcuts.registry.errors.get(&l.chord) {
                         #[cfg(target_os = "linux")]
                         if e == crate::hotkeys::wayland::PENDING {
@@ -1336,6 +1382,7 @@ impl App {
                 let used = next
                     .iter()
                     .any(|l| Some(l.chord) != d.old && l.conflicts(d.key, false));
+                let recording = reserved.contains(&Some(d.key));
                 let macro_approved = if let Some(Destination::Macro {
                     name,
                     revision,
@@ -1427,6 +1474,9 @@ impl App {
                 if used {
                     ui.label(tr("This key combination already has an action."));
                 }
+                if recording {
+                    ui.colored_label(Color32::LIGHT_RED, Self::recording_reservation(d.key));
+                }
                 if !d.key.valid() {
                     ui.label(tr("Use Ctrl, Alt or Super with letters and numbers."));
                 }
@@ -1457,6 +1507,7 @@ impl App {
                             && approved
                             && d.key.valid()
                             && !used
+                            && !recording
                             && d.action.is_some(),
                     ) && let Some(a) = &d.action
                     {
@@ -1484,6 +1535,7 @@ impl App {
                     .flat_map(|mods| (104..=115).map(move |usage| Chord { mods, usage }))
                     .find(|k| {
                         crate::catalog::onboard::local::supports_key(k.usage)
+                            && !reserved.contains(&Some(*k))
                             && !next.iter().any(|l| l.conflicts(*k, false))
                     })
                     .unwrap_or(Chord { usage: 58, mods: 7 });
@@ -1495,9 +1547,8 @@ impl App {
                 });
             }
         });
-        if next != self.global_links() && Link::valid(&next) {
+        if next != self.global_links() && Link::valid(&next) && self.save_global_links(next) {
             self.shortcuts.sequences.clear();
-            self.save_global_links(next);
         }
     }
 }
@@ -1594,6 +1645,111 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_enabled_shortcut_cannot_take_the_record_key_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let link = Link {
+            chord: key,
+            action: Destination::Cycle {
+                model: WIRED,
+                backward: false,
+            },
+            enabled: true,
+        };
+        let mut first = App::workspace(&ctx);
+        first.test_desktop(&dir);
+        first.editor.record.shortcut = Some(key);
+        first.store_record_settings();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        assert_eq!(app.editor.record.shortcut, Some(key));
+        let path = dir.path().join("desktop.json");
+        let before = std::fs::read(&path).unwrap();
+        assert!(!app.save_global_links(vec![link.clone()]));
+        assert!(
+            app.desk
+                .message
+                .as_ref()
+                .is_some_and(|m| m.contains(&key.label()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(app.global_links().is_empty());
+        let mut disabled = link.clone();
+        disabled.enabled = false;
+        assert!(app.save_global_links(vec![disabled.clone()]));
+        assert!(!app.save_global_links(vec![link.clone()]));
+        assert_eq!(app.global_links(), &[disabled]);
+        for method in [Playback::Held, Playback::Queue] {
+            assert!(!app.save_global_links(vec![Link {
+                action: Destination::Macro {
+                    name: "Example".into(),
+                    revision: [7; 32],
+                    method
+                },
+                ..link.clone()
+            }]));
+        }
+        // A distinct modified chord remains available, except for the
+        // Mouse Button 6 action that registers all modifier combinations.
+        let modified = Chord { mods: 1, ..key };
+        assert!(app.save_global_links(vec![Link {
+            chord: modified,
+            ..link.clone()
+        }]));
+        assert!(app.save_global_links(vec![]));
+        app.editor.record.shortcut = Some(modified);
+        assert!(!app.save_global_links(vec![link.clone()]));
+        app.store_record_settings();
+        assert!(!app.save_global_links(vec![Link {
+            action: Destination::MouseButton6 { model: WIRED },
+            ..link.clone()
+        }]));
+        assert!(app.save_global_links(vec![link]));
+        assert!(app.assigned_shortcut(key));
+        assert!(app.recording_conflict().is_none());
+        assert_eq!(
+            app.shortcut_requests(&ctx, false),
+            (BTreeSet::from([key]), false)
+        );
+        assert_eq!(
+            app.shortcut_requests(&ctx, true),
+            (BTreeSet::from([key]), false)
+        );
+    }
+
+    #[test]
+    fn editor_recording_releases_global_shortcuts_without_losing_saved_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        let chord = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        assert!(app.save_global_links(vec![Link {
+            chord,
+            action: Destination::Cycle {
+                model: WIRED,
+                backward: false,
+            },
+            enabled: true,
+        }]));
+        // Inspect the registration plan only. Never register a real OS key.
+        let keys = BTreeSet::from([chord]);
+        assert_eq!(app.shortcut_requests(&ctx, false), (keys.clone(), false));
+        app.recorder = Some(Recorder::new(0));
+        assert_eq!(app.shortcut_requests(&ctx, false), (BTreeSet::new(), true));
+        assert_eq!(app.shortcut_requests(&ctx, true), (keys.clone(), true));
+        app.recorder = None;
+        assert_eq!(app.shortcut_requests(&ctx, false), (keys, false));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn wayland_device_shortcuts_exclude_launch_text_mouse_and_other_controls() {
