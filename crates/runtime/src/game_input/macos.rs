@@ -168,12 +168,6 @@ impl Guard {
         let tap = unsafe { Tap::attach(pid, CGEventTapOptions::Default, mask, priority, filter) }?;
         Ok(Self { pid, tap })
     }
-    pub(super) fn finish(&mut self) -> Result<()> {
-        // Stop new events before draining the assignment worker. Drop
-        // separately releases the still-owned pair outputs to this PID.
-        self.tap.disable();
-        self.tap.state.get_mut().keys.routing.finish()
-    }
     pub(super) fn running(&mut self) -> Result<bool> {
         if !self.tap.state.borrow().keys.routing.healthy() {
             self.tap.state.borrow_mut().keys.routing.finish()?;
