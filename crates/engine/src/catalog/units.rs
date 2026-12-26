@@ -199,12 +199,39 @@ pub fn same_arrival(
     let port = receiver.copied().unwrap_or(pid);
     receiver == after.get(&pid) && old.get(&port) == new.get(&port)
 }
+
+// Console and audio class drivers can own the entire USB interface.
+// Physical USB arrivals can still identify a device without a HID path.
+// This fallback must never grant settings access or restore a device.
+fn usb_presence(pid: u16) -> bool {
+    (super::gamepad::input::supported(pid) || super::levels::standalone(pid))
+        && super::PRODUCTS
+            .get(&pid)
+            .is_some_and(|p| p.interface.is_none() && p.controls.is_empty() && !p.can_write())
+}
+
+fn include_usb_presence(usb: &mut Vec<u16>, physical: &[Unit]) {
+    usb.extend(
+        physical
+            .iter()
+            .filter_map(|u| (!u.bluetooth && usb_presence(u.pid)).then_some(u.pid)),
+    );
+    usb.sort_unstable();
+    usb.dedup();
+}
+
 pub fn discover() -> Result<Discovery> {
     match ACTIVE.with_borrow(Clone::clone) {
-        Scope::Unfiltered => Ok(Discovery {
-            usb: crate::link::connected()?,
-            ..Default::default()
-        }),
+        Scope::Unfiltered => {
+            let mut usb = crate::link::connected()?;
+            if let Ok(physical) = physical() {
+                include_usb_presence(&mut usb, &physical);
+            }
+            Ok(Discovery {
+                usb,
+                ..Default::default()
+            })
+        }
         Scope::Device(unit) => {
             let present = if unit.bluetooth {
                 super::ble::connected().contains(&unit.pid)
@@ -221,6 +248,7 @@ pub fn discover() -> Result<Discovery> {
         Scope::Primary(split) => {
             let mut usb = Scope::Unfiltered.run(crate::link::connected)?;
             let mut physical = physical()?;
+            include_usb_presence(&mut usb, &physical);
             physical.extend(super::ble::known_units());
             let saved = crate::storage::directory().ok().map(|p| p.join("devices"));
             let mut pinned = split
@@ -243,7 +271,7 @@ pub fn discover() -> Result<Discovery> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_usb(path: &std::path::Path) -> Option<Unit> {
+pub(super) fn linux_usb(path: &std::path::Path) -> Option<Unit> {
     use std::{
         fs,
         os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -406,6 +434,28 @@ pub fn apple(pid: u16, identity: impl FnOnce() -> Option<Unit>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn class_usb_presence_is_deduplicated_and_never_adds_a_control_route() {
+        let mut seen = vec![0x0900];
+        let usb = |pid, arrival| Unit::new(pid, b"pad", arrival);
+        include_usb_presence(
+            &mut seen,
+            &[
+                usb(0x0900, 1),
+                usb(0x0a15, 2),
+                usb(0x0a15, 3),
+                usb(0x0a43, 4),
+                Unit::paired(0x1007, b"other transport"),
+                usb(0x0a45, 5),
+                usb(0x030a, 6),
+                usb(0xffff, 7),
+                usb(0x1400, 8),
+                usb(0x000e, 9),
+                usb(0x000e, 10),
+            ],
+        );
+        assert_eq!(seen, [0x000e, 0x0900, 0x0a15, 0x0a43]);
+    }
     #[test]
     fn every_registered_connection_expires_at_replug_including_receiver_children() {
         for &pid in super::super::PRODUCTS.keys() {

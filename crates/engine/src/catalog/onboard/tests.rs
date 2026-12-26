@@ -833,7 +833,7 @@ fn controller(pid: u16, ids: &[u8]) -> (Link, Rc<RefCell<State>>) {
 fn controller_directory_authorizes_only_reported_presets_on_pc_routes() -> Result<()> {
     let mut routes = 0;
     for p in PRODUCTS.values().filter(|p| p.family == "Gamepad") {
-        if matches!(p.variant, "Xbox" | "PS" | "BLE") {
+        if matches!(p.variant, "Xbox" | "PS" | "BLE" | "Other") {
             assert!(spec(p.pid).is_none());
             continue;
         }

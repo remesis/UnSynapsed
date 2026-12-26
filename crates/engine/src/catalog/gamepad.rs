@@ -5,6 +5,7 @@ use super::{Control, Link, Product, Readings, Value};
 use anyhow::{Context, Result, bail, ensure};
 
 pub mod calibration;
+pub mod input;
 mod motors;
 mod sticks;
 mod triggers;

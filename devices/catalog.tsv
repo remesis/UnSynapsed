@@ -380,6 +380,7 @@
 02F4	02F4	Main	Keyboard	3	0	E1F00	1F/8000	1F	1F	game-live,timers=1F	Reclusa Mini 65%
 02F5	02F4	Receiver	Keyboard	3	0	E9F00	9F/1000	9F	9F	timers=9F	Reclusa Mini 65%
 02F6	02F4	BLE	Keyboard	-	0	-	-	-	-	-	Reclusa Mini 65%
+0300	0300	Other	Gamepad	-	0	-	-	-	-	-	Hydra
 0301	0301	Main	Hue	-	0	-	-	-	-	-	Philips Hue
 0309	0309	Main	Audio	-	0	-	-	-	-	kitty-ble	Kraken BT Sanrio Limited Edition
 030A	030A	Main	Mainboard	-	0	-	-	-	-	asrock	ASRock B550 Taichi Razer Edition
@@ -390,6 +391,8 @@
 0310	0310	Main	Iot strip	-	0	-	-	-	-	-	Aether Light Strip
 0316	0316	Main	Iot strip	-	0	-	-	-	-	-	Aether Monitor Light Bar
 0317	0317	Main	Iot strip	-	0	-	-	-	-	-	Aether Standing Light Bars
+0401	0401	Other	Arcade controller	-	0	-	-	-	-	-	Panthera (PS4)
+0402	0402	Other	Arcade controller	-	0	-	-	-	-	-	Panthera (PS3)
 0501	0501	Other	Audio	3	0	-	-	-	-	kraken	Kraken Classic
 0502	0502	Other	Audio	-	0	-	-	-	-	microphone	Kraken USB
 0503	0503	Other	Microphone	-	0	-	-	-	-	microphone	Seiren
@@ -502,12 +505,20 @@
 05B3	05B3	Main	Audio	0	0	-	-	1F	-	valkyrie	Barracuda V2 X
 05B6	05B6	Main	Audio	0	0	E1F00	-	-	-	-	Kraken Kitty V3
 05B9	05B9	Main	Audio earphones	3	0	E1F00	-	-	-	-	Hammerhead V3 Chroma
+0705	0705	Other	Gamepad	-	0	-	-	-	-	-	Raiju Mobile (USB)
+0900	0900	Other	Gamepad	-	0	-	-	-	-	-	Serval
 0904	0904	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
+0A00	0A00	Other	Arcade controller	-	0	-	-	-	-	-	Atrox Arcade Stick for Xbox One
 0A02	0A02	Other	Audio	-	0	-	-	-	-	microphone	ManO'War
+0A03	0A03	Other	Gamepad	-	0	-	-	-	-	-	Wildcat
+0A14	0A14	Other	Gamepad	-	0	-	-	-	-	-	Wolverine Ultimate
+0A15	0A15	Other	Gamepad	-	0	-	-	-	-	-	Wolverine Tournament Edition
 0A21	0A21	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
 0A22	0A22	Main	Mouse	0	16000	00	00	00	1F	stages=00,timers=00,threshold=00	Turret Mouse Gears Of War 5 Edition
 0A23	0A23	Main	Keyboard	2	0	-	-	00	1F	timers=1F	Turret Keyboard Gears Of War 5 Edition
 0A24	0A24	Main	Keyboard	2	0	E3F05	-	-	1F	game	BlackWidow V3 Tenkeyless
+0A29	0A29	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2
+0A2E	0A2E	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Chroma
 0A3A	0A3A	Other	Earbuds	-	0	-	-	-	-	microphone	Hammerhead HyperSpeed 2.4
 0A3F	0A4C	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Pro Xbox
 0A43	0A45	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Tournament Edition Xbox
@@ -601,6 +612,12 @@
 0F6A	0F6A	Main	Accessory	2	0	-	-	-	1F	-	Base Station V3 Chroma
 0F6D	0F6D	Main	Chair	0	0	-	-	-	-	haptics	Soma Sensa HD Haptics
 0F6E	0F6D	BLE	Chair	-	0	-	-	-	-	-	Soma Sensa HD Haptics
+1000	1000	Other	Gamepad	-	0	-	-	-	-	-	Raiju
+1004	1004	Other	Gamepad	-	0	-	-	-	-	-	Raiju Ultimate (USB)
+1007	1007	Other	Gamepad	-	0	-	-	-	-	-	Raiju Tournament Edition (USB)
+1008	1008	Other	Arcade controller	-	0	-	-	-	-	-	Panthera Evo
+100B	100B	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Wired)
+100C	100C	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Receiver)
 1012	1013	PS	Arcade controller	-	0	-	-	-	-	-	Kitsune
 1013	1013	Main	Arcade controller	2	0	-	-	-	-	gamepad	Kitsune
 101B	101C	Receiver	Audio	5	0	-	-	-	-	headset	BlackShark V3 Pro For Playstation
@@ -621,6 +638,7 @@
 1031	1030	PS	Gamepad	-	0	-	-	-	-	-	Raiju V3 Pro  Signature Edition
 1032	1030	Receiver	Gamepad	1	0	-	-	-	-	gamepad	Raiju V3 Pro  Signature Edition
 1033	1030	BLE	Gamepad	-	0	-	-	-	-	-	Raiju V3 Pro  Signature Edition
+1100	1100	Other	Gamepad	-	0	-	-	-	-	-	Raion Fightpad for PS4
 1400	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
 1401	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
 1402	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27

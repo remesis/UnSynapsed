@@ -3,6 +3,7 @@
 //! <https://github.com/apple-oss-distributions/IOKitUser/blob/main/hid.subproj/IOHIDDevice.h>
 //! <https://github.com/libusb/hidapi/blob/master/mac/hid.c>
 pub mod comparison;
+pub(crate) mod gamepad;
 mod local;
 pub mod ports;
 pub mod tap;
@@ -231,7 +232,11 @@ pub fn connected() -> Result<Vec<u16>> {
     Ok(devices()?
         .iter()
         .filter(|d| prop(d, c"VendorID") == 0x1532)
-        .filter_map(|d| u16::try_from(prop(d, c"ProductID")).ok())
+        .filter_map(|d| {
+            let pid = u16::try_from(prop(d, c"ProductID")).ok()?;
+            (!crate::catalog::gamepad::input::supported(pid) || is_usb(d).unwrap_or(false))
+                .then_some(pid)
+        })
         .collect())
 }
 pub fn open_interface(

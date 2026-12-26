@@ -184,7 +184,7 @@ impl App {
             self.remember_location();
             self.product.close_assignment();
             self.reset_assignment_link();
-            self.product.stop_video();
+            self.product.stop_previews();
             self.product.oled.leave();
             self.page = page;
             self.desk.assignment = false;
@@ -246,7 +246,7 @@ impl App {
             opposite.push(current);
             self.product.close_assignment();
             self.reset_assignment_link();
-            self.product.stop_video();
+            self.product.stop_previews();
             self.product.oled.leave();
             self.page = location.page;
             if let Some(pos) = location.device {

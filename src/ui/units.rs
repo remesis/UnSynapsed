@@ -119,7 +119,7 @@ impl App {
         if !self.save_profile_edits() {
             return;
         }
-        self.product.stop_video();
+        self.product.stop_previews();
         self.devices.next = Some(dest);
     }
 

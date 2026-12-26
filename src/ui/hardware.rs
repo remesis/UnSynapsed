@@ -175,7 +175,7 @@ impl Browser {
         })
     }
     fn connection_label(&self, p: &crate::catalog::Product) -> std::borrow::Cow<'static, str> {
-        if p.variant == "Monitor" {
+        if p.variant == "Monitor" || p.controller_test_only() {
             return p.connection_id().into();
         }
         if p.bluetooth {
@@ -935,6 +935,14 @@ impl App {
                 )
             },
         );
+        if p.controller_test_only() {
+            ui.separator();
+            caption(ui, support_text(p));
+            if primary(ui, tr("Test inputs"), true) {
+                self.open_product(pid);
+            }
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             for alt in PRODUCTS.values().filter(|q| q.model == p.model) {
                 let tag = if self.hardware.via_dock(alt.pid) {
@@ -987,6 +995,12 @@ impl App {
         }
         if primary(ui, tr("Open device page"), true) {
             self.open_product(pid);
+        }
+        if crate::catalog::gamepad::input::supported(pid) && ui.link(tr("Test inputs")).clicked() {
+            self.open_product(pid);
+            if self.page == Screen::Product && self.product.opened(pid) {
+                self.open_section(p.tabs().len() - 1);
+            }
         }
         if p.controls.is_empty() {
             caption(

@@ -2056,6 +2056,7 @@ fn macro_menu(
 }
 impl App {
     fn tick(&mut self, ctx: &Context) {
+        self.guard_pad_input(ctx);
         if self.closing {
             return;
         }
@@ -2077,7 +2078,7 @@ impl App {
             return;
         }
         if self.page == Screen::Product && ctx.input(|i| i.viewport().minimized == Some(true)) {
-            self.product.stop_video();
+            self.product.stop_previews();
         }
         self.guard_mat(ctx);
         self.guard_controller(ctx);

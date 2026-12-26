@@ -166,6 +166,14 @@ On supported high-speed connections, open **Performance**, read the current desk
 
 A failed read after submission can still mean a change took effect. Check the device before retrying. See [hardware checks and limits](#validation-and-limits) for the models and operations tested on physical devices. The [contributor guide](adding-a-mouse.md) explains the sources and how to register more controls.
 
+### Test a USB controller
+
+In **Devices & Modules**, select a gamepad or arcade controller and choose **Test inputs**. On a model with settings, you can also open **?** for the Overview page. Select **Start test**, then press buttons and move the sticks, triggers or directional switches. Highlighted numbers show pressed buttons. Axis percentages run from the minimum to the maximum reported by the system. The numbers follow the system's input order and may differ from the printed labels. A driver can combine controls or omit extra buttons.
+
+Choose **Stop test** to finish. Leaving Overview, switching apps or disconnecting the device also ends the test. The test keeps no input history and sends no calibration, mapping or vibration commands.
+
+A [USB ID](controller-input.md) can identify a controller even when the system provides no readable controller input. This includes older models such as the Serval, Raiju, Panthera and Wolverine Tournament Edition. Connect one controller of that model, check that your system recognizes it as a game controller, then choose **Rescan USB**. Windows requires a matching Windows.Gaming.Input controller. Linux requires read access to a separate gamepad input node. On macOS the test uses an existing Input Monitoring grant and a matching USB gamepad or joystick interface. It never requests permission. Bluetooth connections do not offer this test.
+
 ### Audio and haptics
 
 - On Linux, headset volume and mute can use `pactl` or native PipeWire with `pw-dump` and `wpctl`. Uneven channel levels use `pw-cli` to preserve your balance. The app checks which USB device owns the output or microphone before adjusting it.

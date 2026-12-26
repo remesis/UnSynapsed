@@ -549,6 +549,15 @@ impl Product {
             || onboard::bluetooth(self.pid)
             || self.pid == emote::PID
     }
+    /// Older controllers offer an optional driver readout, never a
+    /// settings editor or assignments inferred from a newer controller.
+    pub fn controller_test_only(&self) -> bool {
+        self.variant == "Other"
+            && self.interface.is_none()
+            && gamepad::input::supported(self.pid)
+            && self.layout().buttons.is_empty()
+            && !self.has_hardware()
+    }
     /// Direct editor and onboard commands. Separate sessions own the
     /// lifetime and restoration of fan programs and accessory mode changes.
     pub fn can_write(&self) -> bool {
@@ -623,7 +632,9 @@ impl Product {
             return levels::SYSTEM_AUDIO.into();
         }
         if self.controls.is_empty() {
-            return if self.layout().buttons.is_empty() {
+            return if self.controller_test_only() {
+                "USB ID · Optional input test"
+            } else if self.layout().buttons.is_empty() {
                 "Identification only"
             } else {
                 "Local assignments only"

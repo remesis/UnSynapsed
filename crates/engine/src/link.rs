@@ -531,6 +531,11 @@ pub fn connected() -> Result<Vec<u16>> {
         .device_list()
         .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| d.vendor_id() == 0x1532)
+        // Some controllers reuse the USB PID on Bluetooth (Serval).
+        .filter(|d| {
+            !matches!(d.bus_type(), hidapi::BusType::Bluetooth)
+                || !crate::catalog::gamepad::input::supported(d.product_id())
+        })
         .map(|d| d.product_id())
         .collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
@@ -579,7 +584,7 @@ pub(crate) fn usb_identity(name: Option<&str>, revision: Option<u16>) -> String 
 
 pub fn inventory() -> Result<String> {
     let mut out = String::new();
-    for pid in connected()? {
+    for pid in crate::catalog::units::discover()?.usb {
         if let Some(p) = crate::catalog::PRODUCTS.get(&pid) {
             out.push_str(&format!(
                 "{} {} • {}\n",

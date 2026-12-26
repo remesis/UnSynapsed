@@ -4,6 +4,7 @@ pub(super) mod actuation;
 mod analog;
 mod controller;
 mod emote;
+mod gamepad_input;
 mod hand;
 mod magnetic;
 mod maps;
@@ -171,6 +172,7 @@ pub(super) struct Page {
     controller: controller::Palette,
     surfaces: surfaces::Editor,
     calibration: pad_calibration::Editor,
+    input_test: gamepad_input::Test,
     shortcuts: settings::instructions::Selection,
     report: Option<Box<settings::report::Viewer>>,
     pod_confirm: Option<crate::catalog::ble::pod::Destination>,
@@ -403,7 +405,8 @@ impl Page {
             self.wheels.rename(old, new);
         }
     }
-    pub(super) fn stop_video(&mut self) {
+    pub(super) fn stop_previews(&mut self) {
+        self.input_test = Default::default();
         #[cfg(any(windows, target_os = "linux"))]
         {
             self.video = Default::default();
@@ -413,7 +416,7 @@ impl Page {
         if !self.opened(pid) {
             return;
         }
-        self.stop_video();
+        self.stop_previews();
         self.shortcuts = None;
         self.pod_confirm = None;
         self.report = None;
@@ -465,6 +468,7 @@ impl Page {
     fn switch(&mut self, i: usize) {
         if self.section != i {
             self.oled.leave();
+            self.input_test = Default::default();
             self.shortcuts = None;
             self.pod_confirm = None;
             self.report = None;
@@ -912,6 +916,21 @@ impl App {
         }
         let edge = o + vec2(ui.max_rect().width(), 101.);
         let online = self.hardware.connected.contains(&p.pid);
+        if p.controller_test_only() {
+            text(
+                ui,
+                edge - vec2(24., 0.),
+                Align2::RIGHT_CENTER,
+                if online && !self.stopped {
+                    tr("Connected")
+                } else {
+                    tr("Offline")
+                },
+                13.,
+                SOFT,
+            );
+            return;
+        }
         let info = hit(
             ui,
             Rect::from_center_size(edge - vec2(19., 0.), Vec2::splat(28.)),
@@ -1051,8 +1070,12 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width((width - 80.) / 2.);
                     card(ui, |ui| {
-                        let (b, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 246.), Sense::hover());
+                        let compact = p.controller_test_only();
+                        let height = if compact { 122. } else { 246. };
+                        let (b, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::hover(),
+                        );
                         if !self.photos.draw(ui, p.model, b.shrink(8.)) {
                             self.artwork.device_symbol(ui, p.family, b.center(), 85.);
                         }
@@ -1062,6 +1085,13 @@ impl App {
                             ui,
                             format!("{}  ·  {}", tr(p.family), notice(p.connection_id())),
                         );
+                        if compact {
+                            ui.add_space(6.);
+                            if command(ui, tr("Rescan USB")).clicked() {
+                                self.discover();
+                            }
+                            return;
+                        }
                         ui.horizontal_wrapped(|ui| {
                             for q in PRODUCTS
                                 .values()
@@ -1121,6 +1151,11 @@ impl App {
     }
 
     fn product_support(&mut self, ui: &mut Ui, p: &Product) {
+        if p.controller_test_only() {
+            heading(ui, tr("Test inputs"));
+            self.controller_input_test(ui, p);
+            return;
+        }
         heading(ui, tr("Device support"));
         if crate::catalog::room_lights::supported(p.pid) {
             self.wifi_support(ui, p.pid);
@@ -1152,7 +1187,9 @@ impl App {
                 ),
             );
         } else if tabs.len() == 1 {
-            caption(ui, tr("This connection supports identification only."));
+            if !crate::catalog::gamepad::input::supported(p.pid) {
+                caption(ui, tr("This connection supports identification only."));
+            }
         } else {
             caption(
                 ui,
@@ -1160,6 +1197,13 @@ impl App {
                     "Local settings stay on this computer. Live controls update the device on selection or slider release after a successful read.",
                 ),
             );
+        }
+        if crate::catalog::gamepad::input::supported(p.pid) {
+            ui.add_space(6.);
+            overline(ui, tr("Test inputs"));
+            self.controller_input_test(ui, p);
+            ui.add_space(10.);
+            ui.separator();
         }
         for (i, &section) in tabs.iter().enumerate() {
             if section == "Overview" {
