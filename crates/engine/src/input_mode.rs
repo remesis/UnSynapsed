@@ -191,9 +191,35 @@ impl Temporary {
     }
 }
 
+enum ModeReply {
+    Standard,
+    Buttons { short: bool },
+    Changed,
+}
+
+impl ModeReply {
+    fn read(&mut self, link: &mut Link, tx: u8) -> Result<bool> {
+        match self {
+            Self::Standard => return onboard::driver_mode(link, tx),
+            Self::Buttons { short } => {
+                let (driver, current) = onboard::button_mode(link, tx)?;
+                if *short == current {
+                    return Ok(driver);
+                }
+                // Confirmation may retry a read. A changed reply shape
+                // invalidates this lease even if the next reply matches.
+                *self = Self::Changed;
+            }
+            Self::Changed => {}
+        }
+        bail!("Device mode changed")
+    }
+}
+
 struct Driver {
     link: Link,
     tx: u8,
+    reply: ModeReply,
     restore_driver: bool,
     travel: Option<travel::Source>,
     // (original state, tested state). An existing digital mapping can
@@ -247,7 +273,12 @@ impl Driver {
                 "Unsupported thumbstick interface"
             ),
         }
-        let driver = onboard::driver_mode(&mut link, tx)?;
+        let (driver, reply) = if matches!(mode, Mode::Buttons { .. }) {
+            let (driver, short) = onboard::button_mode(&mut link, tx)?;
+            (driver, ModeReply::Buttons { short })
+        } else {
+            (onboard::driver_mode(&mut link, tx)?, ModeReply::Standard)
+        };
         ensure!(
             !(driver
                 && matches!(
@@ -269,6 +300,7 @@ impl Driver {
             travel,
             link,
             tx,
+            reply,
             restore_driver: false,
             stick: None,
         };
@@ -315,18 +347,16 @@ impl Driver {
         {
             // A timed-out restoration can still have succeeded. Read the
             // original link once without sending a second mode change.
-            if !driver && matches!(onboard::driver_mode(&mut self.link, tx), Ok(false)) {
+            if !driver && matches!(self.reply.read(&mut self.link, tx), Ok(false)) {
                 return Ok(());
             }
             return Err(e);
         }
-        self.link.confirm(
-            |l| Ok(onboard::driver_mode(l, tx)? == driver),
-            "Device mode",
-        )
+        self.link
+            .confirm(|l| Ok(self.reply.read(l, tx)? == driver), "Device mode")
     }
     fn verify(&mut self) -> Result<()> {
-        if !onboard::driver_mode(&mut self.link, self.tx)? {
+        if !self.reply.read(&mut self.link, self.tx)? {
             // A later return to software mode belongs to another controller.
             // A missing reply still requires a fresh read at cleanup.
             self.restore_driver = false;
@@ -365,9 +395,7 @@ impl Driver {
         let stick = self.restore_stick();
         // Drop is a fallback for abandoned leases, never a second attempt
         // after an explicit restoration failed or another owner took over.
-        if std::mem::take(&mut self.restore_driver)
-            && onboard::driver_mode(&mut self.link, self.tx)?
-        {
+        if std::mem::take(&mut self.restore_driver) && self.reply.read(&mut self.link, self.tx)? {
             self.set(false)?;
         }
         stick

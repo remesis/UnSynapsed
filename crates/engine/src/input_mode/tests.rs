@@ -14,6 +14,9 @@ const KEY: Mode = Mode::Buttons {
 #[derive(Default)]
 struct State {
     mode: u8,
+    short: bool,
+    paired: bool,
+    mode_param: u8,
     report: u8,
     mapping: u8,
     keyboard_slot: u8,
@@ -34,6 +37,9 @@ struct Keyboard {
 }
 
 impl Transport for Keyboard {
+    fn paired_receiver(&self) -> Option<(u16, bool)> {
+        self.state.borrow().paired.then_some((0x00ba, true))
+    }
     fn send(&mut self, command: &[u8; 90]) -> Result<()> {
         let mut state = self.state.borrow_mut();
         if self.pid == 0x0244 {
@@ -89,12 +95,16 @@ impl Transport for Keyboard {
             assert_eq!(&command[5..7], &[2, 0]);
             if self.pid == 0x022b {
                 assert_eq!(command[1], 0x1f);
+            } else if matches!(self.pid, 0x0228 | 0x0295) {
+                assert_eq!(command[1], 0);
             }
             assert_eq!(command[9], 0);
             match command[7] {
                 0x84 => {
                     ensure!(state.fail != 0x84, "Missing mode reply");
+                    self.reply[5] = if state.short { 1 } else { 2 };
                     self.reply[8] = state.mode;
+                    self.reply[9] = state.mode_param;
                 }
                 4 => {
                     if matches!(self.pid, 0x011a | 0x011b) {
@@ -287,6 +297,69 @@ fn only_a_verified_standalone_keyboard_can_be_switched() {
     let (device, state) = link(0x2c4, 0);
     assert!(Temporary::enter(device, WHEEL, Instant::now()).is_err());
     assert!(state.borrow().writes.is_empty());
+}
+
+#[test]
+fn short_mode_usb_media_buttons_borrow_or_restore_the_same_route() -> Result<()> {
+    for pid in [0x0228, 0x0295] {
+        for (mode, initial) in [(KEY, 0), (KEY, 3), (WHEEL, 0)] {
+            let (dev, state) = link(pid, initial);
+            state.borrow_mut().short = true;
+            let mut session = Temporary::enter(dev, mode, deadline())?;
+            session.verify()?;
+            state.borrow_mut().lose_restore_ack = true;
+            session.finish()?;
+            drop(session);
+            assert_eq!(state.borrow().mode, initial);
+            assert_eq!(
+                state.borrow().writes,
+                if initial == 0 { vec![3, 0] } else { vec![] }
+            );
+        }
+        let (dev, state) = link(pid, 0);
+        state.borrow_mut().short = true;
+        state.borrow_mut().lose_enter_ack = true;
+        assert!(Temporary::enter(dev, KEY, deadline()).is_err());
+        assert_eq!(state.borrow().writes, [3, 0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn short_mode_usb_media_requires_a_supported_direct_neutral_reply() {
+    for (pid, mode, initial, param, paired) in [
+        (0x0228, KEY, 2, 0, false),
+        (0x0295, KEY, 0, 1, false),
+        (0x0228, KEY, 0, 0, true),
+        (0x0295, WHEEL, 3, 0, false),
+        (0x0292, KEY, 0, 0, false),
+        (0x02c4, WHEEL, 0, 0, false),
+    ] {
+        let (dev, state) = link(pid, initial);
+        state.borrow_mut().short = param == 0;
+        state.borrow_mut().mode_param = param;
+        state.borrow_mut().paired = paired;
+        assert!(Temporary::enter(dev, mode, deadline()).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
+}
+
+#[test]
+fn a_changed_button_mode_reply_shape_revokes_the_lease() -> Result<()> {
+    for pid in [0x0228, 0x0295, 0x028d, 0x02b3, 0x02b4] {
+        for initial in [false, true] {
+            let (dev, state) = link(pid, 0);
+            state.borrow_mut().short = initial;
+            let mut session = Temporary::enter(dev, WHEEL, deadline())?;
+            state.borrow_mut().short = !initial;
+            assert!(session.verify().is_err());
+            state.borrow_mut().short = initial;
+            assert!(session.verify().is_err());
+            drop(session);
+            assert_eq!(state.borrow().writes, [3]);
+        }
+    }
+    Ok(())
 }
 
 #[test]

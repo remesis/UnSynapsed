@@ -299,6 +299,7 @@ fn profile_mode(l: &mut Link, s: Spec) -> Result<(bool, bool)> {
 
 enum ModeRead {
     Profiles,
+    Buttons,
     Inputs,
     Lighting,
 }
@@ -313,11 +314,11 @@ fn mode_bytes(l: &mut Link, tx: u8, purpose: ModeRead) -> Result<(u8, Option<u8>
     // still send two bytes for SET. The wired and receiver variants of
     // 691 share the same decoder. Keep the reply shape for live checks.
     // Products 552 (BlackWidow Elite, #30) and 661 (DeathStalker V2,
-    // #16) also compare only mode before sending [0, 0] on their USB
-    // profile route. A short reply doesn't enable local input capture.
+    // #16) compare only mode before sending [3, 0] or [0, 0] on their
+    // USB route. Profiles and temporary media controls pin the shape.
     let lighting = matches!(purpose, ModeRead::Lighting);
     let short = matches!((l.pid, tx), (0x028d | 0x02b3 | 0x02b4, 0))
-        || (matches!(purpose, ModeRead::Profiles)
+        || (matches!(purpose, ModeRead::Profiles | ModeRead::Buttons)
             && matches!((l.pid, tx), (0x0228 | 0x0295, 0))
             && spec(l.pid).is_some_and(|s| s.protocol == "rz25" && s.tx == tx))
         || (lighting
@@ -349,6 +350,19 @@ fn mode_bytes(l: &mut Link, tx: u8, purpose: ModeRead) -> Result<(u8, Option<u8>
 pub(crate) fn driver_mode(l: &mut Link, tx: u8) -> Result<bool> {
     let (mode, _) = mode_bytes(l, tx, ModeRead::Inputs)?;
     Ok(mode == 3)
+}
+
+/// Only for temporary button sessions with a validated input route.
+/// The second flag binds subsequent checks to the original reply shape.
+pub(crate) fn button_mode(l: &mut Link, tx: u8) -> Result<(bool, bool)> {
+    if matches!(l.pid, 0x0228 | 0x0295) {
+        ensure!(
+            tx == 0 && l.io.paired_receiver().is_none(),
+            "Unknown input protocol"
+        );
+    }
+    let (mode, param) = mode_bytes(l, tx, ModeRead::Buttons)?;
+    Ok((mode == 3, param.is_none()))
 }
 
 /// Lighting never writes device mode. Bind the whole reply to the live

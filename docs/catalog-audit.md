@@ -66,7 +66,7 @@ The [memory registry](../devices/onboard.tsv) covers every dashboard model. The 
 
 For controllers with `onboard.reported_slots_only`, the slot count is an upper bound. Saving and activation require an ID from the connected controller.
 
-On BlackWidow Elite (0228) and DeathStalker V2 (0295), the USB mode query can return one byte. Synapse products 552 and 661 check the first byte and send two bytes when switching modes. Onboard review accepts only normal (0) or driver (3) with a missing or zero parameter. A change in reply length invalidates the review. Studio keeps the exact reply for the session and leaves the mode unchanged.
+On BlackWidow Elite (0228) and DeathStalker V2 (0295), the USB mode query can return one byte. Synapse products 552 and 661 (modules 2592 and 6737) check the mode and send two bytes when switching modes. Onboard review and temporary media controls on direct USB accept only normal (0) or driver (3) with a missing or zero parameter. A change in reply length invalidates the review or temporary session and prevents a restore on the changed route. Studio keeps the exact reply for the session and leaves the mode unchanged.
 
 BlackWidow V4 Pro (028D) reports capacity (`05/8A`), occupied count (`05/80`) and an ID list with its own length (`05/81`). Product 653's Synapse middleware reads the advertised list and uses only its occupied prefix. Tests simulate a padded list shorter than capacity, verify the entire reply twice and reject empty, ambiguous or changing directories. These are simulated replies, with no physical capture of the reported count error.
 
