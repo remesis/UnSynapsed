@@ -1,6 +1,6 @@
 //! Quick edits target the live decorative zones on this connection.
 //! Saving a verified static color to a slot needs its own review and
-//! confirmation. A separate confirmed keyboard frame never edits a zone.
+//! confirmation. A separately confirmed write-only command never edits a zone.
 use super::{
     Change, Control, Link, PRODUCTS, Session, Value, effect_control, onboard, presets, regions,
     scenes, system::static_frame, units,
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 pub mod matrix;
 
-enum Keyboard {
+enum WriteOnly {
     Static(static_frame::Frame),
     Standard(matrix::Command),
 }
@@ -144,7 +144,7 @@ struct Stored {
 
 pub struct Plan {
     edits: Vec<Change>,
-    keyboard: Option<Keyboard>,
+    write_only: Option<WriteOnly>,
     stored: Option<Box<Stored>>,
     pub pid: u16,
     zones: Vec<Control>,
@@ -153,7 +153,7 @@ impl Plan {
     /// Only direct live-zone changes can be repeated after reconnect. A
     /// reviewed slot write and a streamed frame have different lifetimes.
     pub fn live_edits(&self) -> &[Change] {
-        if self.stored.is_none() && self.keyboard.is_none() {
+        if self.stored.is_none() && self.write_only.is_none() {
             &self.edits
         } else {
             &[]
@@ -191,7 +191,7 @@ impl Plan {
             edits,
             zones: vec![],
             stored: None,
-            keyboard: None,
+            write_only: None,
         })
     }
 
@@ -201,26 +201,23 @@ impl Plan {
         level: Option<u8>,
         effect: Option<Value>,
     ) -> Result<Self> {
-        let keyboard = match effect {
-            Some(Value::Effect(1, color)) if pid == static_frame::PID => Some(Keyboard::Static(
+        let write_only = match effect {
+            Some(Value::Effect(1, color)) if pid == static_frame::PID => Some(WriteOnly::Static(
                 static_frame::Frame::prepare(pid, actual, color)?,
             )),
-            Some(v) if matrix::mask(pid, actual).is_some() => Some(Keyboard::Standard(
+            Some(v) if matrix::mask(pid, actual).is_some() => Some(WriteOnly::Standard(
                 matrix::Command::prepare(pid, actual, v)?,
             )),
             _ => None,
         };
-        if keyboard.is_some() {
-            ensure!(
-                level.is_none(),
-                "Apply keyboard color and brightness separately."
-            );
+        if write_only.is_some() {
+            ensure!(level.is_none(), "Set brightness separately.");
             return Ok(Self {
                 pid,
                 edits: Vec::new(),
                 zones: Vec::new(),
                 stored: None,
-                keyboard,
+                write_only,
             });
         }
         let zones = Zone::read(pid, actual)?;
@@ -267,7 +264,7 @@ impl Plan {
         Ok(Self {
             pid,
             edits,
-            keyboard: None,
+            write_only: None,
             stored: None,
             zones: zones.into_iter().map(Zone::control).collect(),
         })
@@ -319,11 +316,11 @@ impl Plan {
             control.change(l, old, new)
         }
     }
-    pub fn keyboard_command(&self) -> bool {
-        self.keyboard.is_some()
+    pub fn write_only(&self) -> bool {
+        self.write_only.is_some()
     }
     pub fn external(&self) -> bool {
-        self.keyboard_command()
+        self.write_only()
             || self
                 .edits
                 .iter()
@@ -339,10 +336,10 @@ impl Plan {
         } else {
             format!("Apply lighting to {device}?\n")
         };
-        if let Some(action) = &self.keyboard {
+        if let Some(action) = &self.write_only {
             msg.push_str(&match action {
-                Keyboard::Static(frame) => frame.confirmation(),
-                Keyboard::Standard(command) => command.confirmation(),
+                WriteOnly::Static(frame) => frame.confirmation(),
+                WriteOnly::Standard(command) => command.confirmation(),
             });
             return msg;
         }
@@ -407,7 +404,7 @@ impl Session {
             pid,
             zones: zones.iter().copied().map(Zone::control).collect(),
             edits: Vec::new(),
-            keyboard: None,
+            write_only: None,
             stored: Some(Box::new(Stored {
                 request,
                 unit: units::selected(),
@@ -465,14 +462,14 @@ impl Session {
                 && (scenes::candidate(l.pid)
                     || monochrome(l.pid)
                     || (matrix::supported(l.pid)
-                        && matches!(plan.keyboard, Some(Keyboard::Standard(_))))),
+                        && matches!(plan.write_only, Some(WriteOnly::Standard(_))))),
             "Wrong lighting connection"
         );
         plan.guard(&mut l, slot)?;
-        if let Some(action) = &plan.keyboard {
+        if let Some(action) = &plan.write_only {
             return match action {
-                Keyboard::Static(frame) => frame.apply(&mut l, &allowed),
-                Keyboard::Standard(command) => command.apply(&mut l, &allowed),
+                WriteOnly::Static(frame) => frame.apply(&mut l, &allowed),
+                WriteOnly::Standard(command) => command.apply(&mut l, &allowed),
             };
         }
         plan.verify_zones(&mut l)?;

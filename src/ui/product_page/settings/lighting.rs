@@ -328,7 +328,7 @@ impl App {
             self.hardware.readings.iter().any(|(c, v, _)| {
                 matches!(c, Control::Zone { .. } | Control::Chroma(_)) && v.is_err()
             });
-        let keyboard = pid == static_frame::PID
+        let standalone = pid == static_frame::PID
             || (matrix::supported(pid)
                 && !self
                     .hardware
@@ -339,8 +339,8 @@ impl App {
             .readings
             .iter()
             // A partial discovery must never enable a subset of a linked
-            // zone edit. The separate keyboard endpoint needs no Chroma data.
-            .filter(|(c, _, _)| !incomplete || (keyboard && *c == Control::BladeBrightness))
+            // zone edit. The separate matrix endpoint needs no Chroma data.
+            .filter(|(c, _, _)| !incomplete || (standalone && *c == Control::BladeBrightness))
             .filter_map(|(c, v, _)| v.as_ref().ok().map(|v| (*c, *v)))
             .collect()
     }
@@ -902,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_keyboards_offer_one_reviewed_preset_without_changing_anything_on_open() {
+    fn standard_matrices_offer_one_reviewed_preset_without_changing_anything_on_open() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         for p in crate::catalog::PRODUCTS
@@ -913,23 +913,22 @@ mod tests {
             app.hardware.connected = vec![];
             app.open_product(pid);
             app.hardware.connected = vec![pid];
-            let control = p
+            let readings = p
                 .controls
                 .iter()
                 .copied()
-                .find(|c| {
+                .filter(|c| {
                     matches!(
                         c,
                         Control::Brightness {
-                            zone: 5,
                             extended: false,
                             ..
                         } | Control::BladeBrightness
                     )
                 })
-                .unwrap();
-            app.hardware
-                .received(pid, Ok(vec![(control, Ok(Value::Brightness(90)))]));
+                .map(|c| (c, Ok(Value::Brightness(90))))
+                .collect();
+            app.hardware.received(pid, Ok(readings));
             let cards = groups(&app, p, "Lighting");
             let mut matches = cards.iter().filter(|g| g.name == "Effects");
             let group = matches.next().unwrap();

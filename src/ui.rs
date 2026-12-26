@@ -1442,7 +1442,7 @@ impl App {
                         }
                     }
                 }
-                Reply::KeyboardLighting(pid, result) => {
+                Reply::UnverifiedLighting(pid, result) => {
                     let ok = result.is_ok();
                     if ok {
                         self.studio.preview_succeeded(pid);
@@ -1450,7 +1450,7 @@ impl App {
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
                         self.hardware.message =
-                            "Lighting command acknowledged. Check the keyboard for the result."
+                            "Lighting command acknowledged. Check the device for the result."
                                 .into();
                     }
                 }
