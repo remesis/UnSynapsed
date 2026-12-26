@@ -7,6 +7,7 @@ use std::{collections::VecDeque, time::Instant};
 #[derive(Clone, Debug)]
 pub(super) struct Request {
     pub key: Chord,
+    pub devices: controls::Devices,
     pub name: String,
     pub revision: [u8; 32],
     pub method: Playback,
@@ -149,6 +150,7 @@ impl State {
     pub(super) fn cancel_playback(&mut self) {
         self.toggle_at = None;
         self.device_step = None;
+        self.devices = Default::default();
         let result = self
             .playing
             .take()
@@ -283,7 +285,10 @@ impl App {
             next,
             &self.wake,
         ) {
-            Ok(session) => self.shortcuts.playing = Some(session),
+            Ok(session) => {
+                self.shortcuts.devices = r.devices;
+                self.shortcuts.playing = Some(session);
+            }
             Err(e) => {
                 self.shortcuts.cancel_playback();
                 report.kind = ResultKind::Failed;
@@ -365,6 +370,7 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
             playback::Progress::Done => {
+                self.shortcuts.devices = Default::default();
                 // Starting a worker doesn't mean it delivered the step. An
                 // interruption must leave the sequence on the unfinished part.
                 if let Some((key, revision, _)) = assignment {
@@ -395,6 +401,7 @@ mod tests {
         };
         let request = Request {
             key,
+            devices: Default::default(),
             name: "tap".into(),
             revision: [1; 32],
             method: Playback::Queue,
@@ -438,6 +445,7 @@ mod tests {
                     Instant::now(),
                     Request {
                         key,
+                        devices: Default::default(),
                         name: "tap".into(),
                         revision: [1; 32],
                         method
@@ -500,6 +508,7 @@ mod tests {
         };
         let trigger = Request {
             key,
+            devices: Default::default(),
             name: "test".into(),
             revision: [1; 32],
             method: Playback::Queue,
@@ -539,6 +548,7 @@ mod tests {
         });
         let entry = |usage: u8| Request {
             key: Chord { usage, mods: 0 },
+            devices: Default::default(),
             name: usage.to_string(),
             revision: [usage; 32],
             method: Playback::Queue,
@@ -559,6 +569,73 @@ mod tests {
         assert!(q.pop(now + Duration::from_secs(120), &links).is_none() && q.0.is_empty());
     }
     #[test]
+    fn each_queued_switch_keeps_the_connection_from_its_own_press() {
+        use crate::{bindings::switch::Action, catalog::units::Unit, studio::Output};
+        let mut app = App::workspace(&Context::default());
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let name = String::from("Next");
+        let revision = [1; 32];
+        let method = Playback::Queue;
+        let model = 0x00a7;
+        let output = Output::Product(model);
+        let next = Action::Navigate {
+            model,
+            backward: false,
+            wrap: true,
+        };
+        app.library.macros.push(Sequence {
+            name: name.clone(),
+            steps: vec![Step::Switch(Box::new(next))],
+        });
+        let links = [Link {
+            enabled: true,
+            chord: key,
+            action: Destination::Macro {
+                name: name.clone(),
+                revision,
+                method,
+            },
+        }];
+        app.hardware.connected.push(model);
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        for arrival in [1, 2] {
+            app.hardware
+                .arrivals
+                .insert(model, Unit::new(model, b"mouse", arrival));
+            assert!(queue.push(
+                now,
+                Request {
+                    key,
+                    name: name.clone(),
+                    revision,
+                    method,
+                    devices: app.macro_devices(&name)
+                }
+            ));
+        }
+        let first = queue.pop(now, &links).unwrap();
+        let second = queue.pop(now, &links).unwrap();
+        assert!(!first.devices.accepts(&app, output));
+        assert!(second.devices.accepts(&app, output));
+        // A simultaneous second connection of this model is ambiguous, even
+        // if the active editor happens to be showing the original PID.
+        app.hardware.connected.push(0x00a8);
+        app.hardware
+            .arrivals
+            .insert(0x00a8, Unit::new(0x00a8, b"receiver", 1));
+        assert!(!second.devices.accepts(&app, output));
+        let ambiguous = app.macro_devices(&name);
+        app.hardware.connected.pop();
+        assert!(!ambiguous.accepts(&app, output));
+        app.hardware.arrivals.clear();
+        assert!(!app.macro_devices(&name).accepts(&app, output));
+    }
+
+    #[test]
     fn an_interrupted_press_discards_appended_requests_without_advancing() {
         let key = Chord {
             usage: 104,
@@ -577,6 +654,7 @@ mod tests {
                 Instant::now(),
                 Request {
                     key: Chord { usage, mods: 0 },
+                    devices: Default::default(),
                     name: "next".into(),
                     revision: [usage; 32],
                     method: Playback::Queue,
@@ -614,6 +692,7 @@ mod tests {
             Instant::now(),
             Request {
                 key: other,
+                devices: Default::default(),
                 name: "queued".into(),
                 revision: [2; 32],
                 method: Playback::Queue,
@@ -682,6 +761,7 @@ mod tests {
             Instant::now(),
             Request {
                 key,
+                devices: Default::default(),
                 name: "next".into(),
                 revision: [1; 32],
                 method: Playback::Queue,

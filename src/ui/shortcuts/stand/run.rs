@@ -100,6 +100,8 @@ impl App {
             &self.shortcuts.writer,
             &self.wake,
         )?);
+        self.shortcuts.devices =
+            source.map_or_else(Default::default, |(n, _)| self.macro_devices(n));
         Ok(())
     }
     fn launch_from_stand(&mut self, ctx: &Context, time: Instant, target: Launch) -> Result<()> {

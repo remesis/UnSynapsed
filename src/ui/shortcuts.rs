@@ -224,6 +224,7 @@ pub(super) struct State {
     // sequencing and queue advancement must never release this button.
     button6: Option<playback::Session>,
     device_step: Option<(RequestId, playback::controls::Request)>,
+    devices: controls::Devices,
     queue: play::Queue,
     waiting: VecDeque<Waiting>,
     levels: brightness::Pending,
@@ -852,6 +853,7 @@ impl App {
                 self.play_link(
                     play::Request {
                         key,
+                        devices: self.macro_devices(&name),
                         name,
                         revision,
                         method,
