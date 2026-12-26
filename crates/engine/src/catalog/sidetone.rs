@@ -42,7 +42,9 @@ pub fn percentage(pid: u16) -> bool {
             | 0x52c
             | 0x52d
             | 0x539
+            | 0x53a
             | 0x53b
+            | 0x53c
             | 0x555
             | 0x583
             | 0x584

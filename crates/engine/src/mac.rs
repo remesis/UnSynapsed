@@ -299,8 +299,8 @@ fn open_matching(
                 return false;
             }
             let index = usb_interface(d);
-            if pid == crate::catalog::case_lighting::KIT {
-                return crate::catalog::case_lighting::collection(
+            if let Some(legacy) = crate::catalog::legacy_matrix::find(pid) {
+                return legacy.collection(
                     interface,
                     index,
                     (prop(d, c"PrimaryUsagePage"), prop(d, c"PrimaryUsage")),

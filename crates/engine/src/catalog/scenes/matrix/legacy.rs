@@ -1,4 +1,4 @@
-//! Simulated USB 1532:0F0E. No kit or chassis is opened by these tests.
+//! USB 1532:0F0E and 1532:0F19 with simulated feature reports only.
 use super::*;
 use crate::{
     catalog::{quick_lighting, read_controls},
@@ -8,6 +8,7 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 
 const KIT: u16 = 0x0f0e;
+const KITTY: u16 = 0x0f19;
 const STATIC: &[u8] = &[0, 5, 1, 0, 0, 1, 123, 45, 67];
 
 struct State {
@@ -36,14 +37,16 @@ impl Default for State {
     }
 }
 
-struct Kit {
+struct Device {
+    tx: u8,
+    zone: u8,
     request: [u8; 90],
     state: Rc<RefCell<State>>,
 }
 
-impl Transport for Kit {
+impl Transport for Device {
     fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
-        assert_eq!((packet[1], packet[6]), (0x3f, 15));
+        assert_eq!((packet[1], packet[6]), (self.tx, 15));
         self.request = *packet;
         if packet[7] >= 128 {
             return Ok(());
@@ -52,18 +55,23 @@ impl Transport for Kit {
         let command = &packet[7..8 + packet[5] as usize];
         s.writes.push(command.into());
         match command {
-            [4, 0, 5, level] => s.level = *level,
-            [2, 0, 5, 1, 0, 0, 1, _, _, _] => s.mode = command[1..].into(),
+            [4, 0, id, level] if *id == self.zone => s.level = *level,
+            [2, 0, id, 1, 0, 0, 1, _, _, _] if *id == self.zone => s.mode = command[1..].into(),
             [2, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0] => {
                 if !s.withhold {
-                    s.mode = vec![0, 5, 8, 0, 0, 0];
+                    s.mode = vec![0, self.zone, 8, 0, 0, 0];
                 }
             }
-            [3, 0, 0, row @ 0..=1, 0, 15, rgb @ ..] => {
+            [3, 0, 0, 0, 0, 3, rgb @ ..] if self.tx == 0x1f => {
+                assert_eq!(rgb.len(), 12);
+                assert_eq!(s.mode[2], 8);
+                ensure!(s.drop_row.is_none(), "Simulated unplug");
+            }
+            [3, 0, 0, row @ 0..=1, 0, 15, rgb @ ..] if self.tx == 0x3f => {
                 assert_eq!(rgb.len(), 48);
                 ensure!(s.drop_row != Some(*row), "Simulated unplug");
             }
-            _ => panic!("Unexpected case kit write {command:?}"),
+            _ => panic!("Unexpected matrix write {command:?}"),
         }
         Ok(())
     }
@@ -74,11 +82,11 @@ impl Transport for Kit {
         let reply = match &packet[5..] {
             [12, 15, 2, 0, 0, 8, ..] if s.lost_ack => bail!("Simulated lost acknowledgment"),
             [80, 15, 0x80, ..] => s.regions.clone(),
-            [80, 15, 0x81, 5, ..] => s.effects.clone(),
-            [_, 15, 0x82, 0, 5, ..] => s.mode.clone(),
-            [3, 15, 0x84, 0, 5, ..] => vec![0, 5, s.level],
+            [80, 15, 0x81, id, ..] if *id == self.zone => s.effects.clone(),
+            [_, 15, 0x82, 0, id, ..] if *id == self.zone => s.mode.clone(),
+            [3, 15, 0x84, 0, id, ..] if *id == self.zone => vec![0, self.zone, s.level],
             [_, 15, 2 | 4, ..] => vec![],
-            _ => panic!("Unexpected case kit query {:?}", &packet[5..12]),
+            _ => panic!("Unexpected matrix query {:?}", &packet[5..12]),
         };
         packet[0] = 2;
         packet[5] = reply.len() as u8;
@@ -89,22 +97,42 @@ impl Transport for Kit {
 }
 
 fn setup() -> (Link, Rc<RefCell<State>>) {
-    let state = Rc::new(RefCell::new(State::default()));
-    let kit = Kit {
+    device(KIT, 0x3f, 5, State::default())
+}
+
+fn kitty(zone: u8) -> (Link, Rc<RefCell<State>>) {
+    device(
+        KITTY,
+        0x1f,
+        zone,
+        State {
+            regions: vec![zone, 10, 3, 4, 1],
+            effects: vec![zone, 0, 1, 2, 3, 4, 7, 8, 12],
+            mode: vec![0, zone, 1, 0, 0, 1, 123, 45, 67],
+            ..State::default()
+        },
+    )
+}
+
+fn device(pid: u16, tx: u8, zone: u8, values: State) -> (Link, Rc<RefCell<State>>) {
+    let state = Rc::new(RefCell::new(values));
+    let io = Device {
+        tx,
+        zone,
         request: [0; 90],
         state: state.clone(),
     };
     (
         Link {
-            pid: KIT,
-            io: Box::new(kit),
+            pid,
+            io: Box::new(io),
         },
         state,
     )
 }
 
 #[test]
-fn only_the_kit_has_a_lighting_route() {
+fn only_the_lighting_kit_has_a_route_between_the_two_cases() {
     let kit = &PRODUCTS[&KIT];
     assert_eq!(kit.interface, Some(2));
     assert_eq!(kit.controls, [Control::Chroma(0x3f)]);
@@ -147,10 +175,14 @@ fn start(mut link: Link) -> Result<Player> {
     let routes = radio::Routes::new();
     let panel = Panel::capture(&mut link, &routes)?.0;
     let mut port = Layer::new(Kind::Static, 4000);
-    port.target = Some(Output::Product(KIT));
+    port.target = Some(Output::Product(link.pid));
     port.pixels = Some(Selection {
         layout: 0,
-        cells: [0x110, 0x1f].into(),
+        cells: if link.pid == KIT {
+            [0x110, 0x1f].into()
+        } else {
+            [1, 3].into()
+        },
     });
     port.stops.insert(0, [0, 255, 0]);
     let mut base = Layer::new(Kind::Static, 4000);
@@ -291,26 +323,91 @@ fn a_changed_claim_cannot_authorize_even_the_first_strip() -> Result<()> {
 }
 
 #[test]
-fn live_quick_edits_recheck_the_kit_before_writing() -> Result<()> {
+fn live_quick_edits_recheck_each_controller_before_writing() -> Result<()> {
     for stale in [true, false] {
-        let (mut link, s) = setup();
-        let rows = read_controls(&PRODUCTS[&KIT], &mut link)
-            .into_iter()
-            .map(|(c, value)| (c, value.unwrap()))
-            .collect::<Vec<_>>();
-        let plan =
-            quick_lighting::Plan::build(KIT, &rows, Some(42), Some(Value::Effect(1, [9, 8, 7])))?;
-        let mut session = Session(Some((link, rows)), None, None);
-        if stale {
-            s.borrow_mut().regions[4] = 4;
+        for (mut link, s) in [setup(), kitty(4), kitty(5)] {
+            let pid = link.pid;
+            let zone = s.borrow().regions[0];
+            let rows = read_controls(&PRODUCTS[&pid], &mut link)
+                .into_iter()
+                .map(|(c, value)| (c, value.unwrap()))
+                .collect::<Vec<_>>();
+            let plan = quick_lighting::Plan::build(
+                pid,
+                &rows,
+                Some(42),
+                Some(Value::Effect(1, [9, 8, 7])),
+            )?;
+            let mut session = Session(Some((link, rows)), None, None);
+            if stale {
+                s.borrow_mut().regions[4] = 4;
+            }
+            assert_eq!(session.apply_quick_lighting(plan).is_err(), stale);
+            if stale {
+                assert!(s.borrow().writes.is_empty());
+            } else {
+                assert_eq!(s.borrow().writes.len(), 2);
+                assert_eq!(s.borrow().mode, [0, zone, 1, 0, 0, 1, 9, 8, 7]);
+            }
         }
-        assert_eq!(session.apply_quick_lighting(plan).is_err(), stale);
-        if stale {
-            assert!(s.borrow().writes.is_empty());
-        } else {
-            assert_eq!(s.borrow().writes.len(), 2);
-            assert_eq!(s.borrow().mode, [0, 5, 1, 0, 0, 1, 9, 8, 7]);
+    }
+    Ok(())
+}
+
+#[test]
+fn kitty_uses_the_separate_controller_for_one_live_row_only() -> Result<()> {
+    let kitty_control = &PRODUCTS[&KITTY];
+    assert_eq!(kitty_control.interface, Some(1));
+    assert_eq!(kitty_control.controls, [Control::Chroma(0x1f)]);
+    assert!(super::super::candidate(KITTY));
+    assert!(onboard::spec(KITTY).is_none());
+    assert_eq!(PRODUCTS[&0x0521].interface, Some(3));
+    assert!(!super::super::candidate(0x0521));
+    #[cfg(target_os = "linux")]
+    assert_eq!(crate::catalog::units::access::interface(KITTY), Some(1));
+
+    for id in [4, 5] {
+        let (link, s) = kitty(id);
+        let original = s.borrow().mode.clone();
+        let mut player = start(link)?;
+        assert!(s.borrow().writes.is_empty());
+        player.frame()?;
+        {
+            let state = s.borrow();
+            assert_eq!(state.writes.len(), 3);
+            assert_eq!(state.writes[0], [2, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(state.writes[1], [4, 0, id, 255]);
+            assert_eq!(
+                state.writes[2],
+                [3, 0, 0, 0, 0, 3, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 255, 0]
+            );
         }
+        player.restore()?;
+        assert_eq!(s.borrow().mode, original);
+        assert_eq!(s.borrow().level, 117);
+    }
+    Ok(())
+}
+
+#[test]
+fn two_cell_logo_and_inconsistent_claims_cannot_take_over_four_lights() -> Result<()> {
+    let (mut link, state) = kitty(4);
+    state.borrow_mut().regions[3] = 2;
+    let panel = Panel::capture(&mut link, &radio::Routes::new())?.0;
+    assert_eq!(panel.frame_check(), Err(FrameIssue::Dimensions([2, 1])));
+    assert_eq!(panel.zones[&4].mask, 0x019f);
+    assert!(state.borrow().writes.is_empty());
+    for regions in [
+        vec![4, 10, 3, 2, 1],
+        vec![4, 10, 1, 4, 1],
+        vec![4, 10, 3, 4, 1, 5, 10, 3, 4, 1],
+        vec![10, 10, 3, 4, 1],
+    ] {
+        let (link, state) = kitty(4);
+        let mut player = start(link)?;
+        state.borrow_mut().regions = regions;
+        assert!(player.frame().is_err());
+        assert!(state.borrow().writes.is_empty());
     }
     Ok(())
 }

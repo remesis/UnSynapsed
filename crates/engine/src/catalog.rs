@@ -17,7 +17,6 @@ pub mod ble;
 pub mod buttons;
 pub mod calibration;
 pub mod camera;
-pub(crate) mod case_lighting;
 pub mod components;
 #[cfg(test)]
 mod device_files;
@@ -37,6 +36,7 @@ pub mod hanbo;
 pub mod headset;
 mod keyswitch;
 pub mod kraken;
+pub(crate) mod legacy_matrix;
 pub mod levels;
 pub mod listening;
 pub mod microphone;
@@ -937,7 +937,10 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                 "mic-mute" if pid == 0x56a && family == "Microphone" => {
                     controls.push(Control::MicMute)
                 }
-                "sound" if variant == "Main" && matches!(family, "Audio" | "Game capture card") => {
+                "sound"
+                    if family == "Audio" && sound::audio_route(pid, model, variant)
+                        || family == "Game capture card" && variant == "Main" =>
+                {
                     controls.extend(sound::controls(pid, interface)?)
                 }
                 "gamepad" => {
@@ -1919,6 +1922,9 @@ impl Control {
                 polling::decode(l.pid, self, divisor)?
             }
             Self::ProfilePolling(profile) => profile.read(l)?,
+            Self::Battery(_) if sound::has_battery(l.pid) => {
+                bail!("Use the headset output and input reports")
+            }
             Self::Battery(_) if gamepad::layout(l.pid).is_some() => gamepad::battery(l)?,
             Self::Battery(tx) if battery::address(l.pid).is_some() || matches!(tx, 0 | 0x80) => {
                 battery::read(l, tx)?
@@ -2355,8 +2361,8 @@ pub(crate) fn region_records(data: &[u8]) -> Result<&[u8]> {
     Ok(&data[..end])
 }
 fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
-    if l.pid == case_lighting::KIT {
-        return Ok(vec![case_lighting::region(l, tx)?]);
+    if let Some(legacy) = legacy_matrix::find(l.pid) {
+        return Ok(vec![legacy.region(l, tx)?.0]);
     }
     let data = l.request(tx, 15, 0x80, 80, &[])?;
     let data = region_records(&data)?;
@@ -2401,11 +2407,9 @@ fn effect_control(l: &mut Link, tx: u8, zone: u8) -> Result<Control> {
         );
         return quick_lighting::fixed_effect(l.pid, c).context("Unknown lighting zone");
     }
-    if l.pid == case_lighting::KIT {
-        ensure!(
-            tx == case_lighting::TX && zone == case_lighting::BACKLIGHT,
-            "Unknown lighting zone"
-        );
+    let legacy = legacy_matrix::find(l.pid);
+    if let Some(spec) = legacy {
+        ensure!(spec.accepts(tx, zone), "Unknown lighting zone");
     }
     let ids = l.request(tx, 15, 0x81, 80, &[zone])?;
     ensure!(ids.len() >= 2 && ids[0] == zone, "Invalid effect list");
@@ -2413,8 +2417,8 @@ fn effect_control(l: &mut Link, tx: u8, zone: u8) -> Result<Control> {
         .iter()
         .filter(|&&id| matches!(id, 0..=9 | 12))
         .fold(0, |m, id| m | (1 << id));
-    if l.pid == case_lighting::KIT {
-        mask &= case_lighting::EFFECTS;
+    if let Some(spec) = legacy {
+        mask &= spec.effects;
     }
     ensure!(mask & !(1 << 8) != 0, "No supported quick effects");
     Ok(Control::Effect { tx, zone, mask })
@@ -2621,6 +2625,15 @@ impl Session {
     ) -> Result<(u8, bool)> {
         if nxp::known(pid) {
             return nxp::battery(pid);
+        }
+        if sound::has_battery(pid) {
+            return sound::battery(
+                pid,
+                match &mut self.1 {
+                    Some(SpecialSession::Sound(session)) => Some(session),
+                    _ => None,
+                },
+            );
         }
         let model = PRODUCTS.get(&pid).context("Unregistered battery")?;
         let control = model.battery_control().context("No battery control")?;
@@ -3991,9 +4004,9 @@ mod tests {
             sim.values
                 .insert((15, 2, 0, 4), vec![0, 4, 1, 0, 0, 1, 0, 255, 0]);
         }
-        if pid == case_lighting::KIT {
-            // One backlight spanning both strips, with no other ports.
-            sim.values.insert((15, 0, 0, 0), vec![5, 10, 3, 16, 2]);
+        if let Some(spec) = legacy_matrix::find(pid) {
+            let (rows, cols) = spec.size;
+            sim.values.insert((15, 0, 0, 0), vec![5, 10, 3, cols, rows]);
         }
         Link {
             pid,

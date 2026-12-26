@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 pub(super) struct Script {
     inputs: VecDeque<Vec<u8>>,
     writes: VecDeque<Vec<u8>>,
+    pending: VecDeque<Vec<u8>>,
 }
 impl Script {
     pub(super) fn expect(&mut self, frame: &[u8], len: usize) {
@@ -40,6 +41,7 @@ impl Reports for Script {
             return self.output(data);
         }
         let reply = self.inputs.pop_front().expect("unexpected feature read");
+        ensure!(reply.len() == data.len(), "Incomplete feature reply");
         assert_eq!(reply[0], data[0]);
         data.copy_from_slice(&reply);
         Ok(())
@@ -53,7 +55,7 @@ impl Reports for Script {
     }
     fn input(&mut self, timeout: i32) -> Result<Vec<u8>> {
         if timeout == 0 {
-            return Ok(vec![]);
+            return Ok(self.pending.pop_front().unwrap_or_default());
         }
         Ok(self.inputs.pop_front().expect("unexpected interrupt read"))
     }
@@ -62,7 +64,7 @@ impl Drop for Script {
     fn drop(&mut self) {
         if !thread::panicking() {
             assert!(
-                self.writes.is_empty() && self.inputs.is_empty(),
+                self.writes.is_empty() && self.inputs.is_empty() && self.pending.is_empty(),
                 "incomplete exchange"
             );
         }
@@ -193,6 +195,81 @@ fn headset_status_is_independent_of_the_usb_receiver() {
 }
 
 #[test]
+fn avnera_battery_is_available_only_on_declared_models_and_keeps_the_edit() -> Result<()> {
+    use crate::catalog::PRODUCTS;
+    for pid in [0x51c, 0x51e] {
+        assert!(PRODUCTS[&pid].battery_control().is_none());
+        assert!(battery(pid, None).is_err());
+    }
+    for (pid, interface, marker, level) in [(0x51a, 5, 5, 43), (0x528, 3, 0, 100)] {
+        let p = &PRODUCTS[&pid];
+        assert_eq!(p.interface, Some(interface));
+        assert_eq!(p.battery_control(), Some(&Control::Battery(0)));
+        let mut io = Script::default();
+        for _ in 0..2 {
+            io.avnera_link(1);
+            io.avnera_status(marker, level);
+            io.avnera_link(1);
+        }
+        let mut session = Session {
+            pid,
+            device: Device::Avnera,
+            io: Box::new(io),
+            baseline: vec![(Setting::Power, Value::Toggle(true))],
+            bank: None,
+        };
+        assert_eq!(battery(pid, Some(&mut session))?, (level, marker == 5));
+        assert_eq!(
+            session.battery_reading()?,
+            Value::Battery(level, marker == 5)
+        );
+        assert_eq!(session.baseline, [(Setting::Power, Value::Toggle(true))]);
+    }
+    Ok(())
+}
+
+impl Script {
+    fn avnera_link(&mut self, active: u8) {
+        self.expect(&[255, 10, 0, 253, 4, 0, 0, 5, 129, 170, 198, 1], 64);
+        self.respond(&[255, 10, 0, 254, 0, 4, 15, 5, 129, 170, 198, active], 64);
+    }
+    fn avnera_status(&mut self, marker: u8, level: u8) {
+        self.expect(&[255, 10, 0, 253, 4, 18, 241, 2, 5], 64);
+        self.respond(
+            &[255, 10, 0, 254, 18, 4, 31, 8, 5, marker, 1, 2, 3, 4, level],
+            64,
+        );
+    }
+}
+
+#[test]
+fn avnera_battery_rejects_unlinked_short_stale_and_invalid_replies() {
+    let mut asleep = Script::default();
+    asleep.avnera_link(0);
+    assert!(avnera_power(&mut asleep).is_err());
+    for case in ["short", "stale", "bad level", "lost link"] {
+        let mut io = Script::default();
+        io.avnera_link(1);
+        io.avnera_status(5, 42);
+        let reply = io.inputs.back_mut().unwrap();
+        match case {
+            "short" => reply.truncate(14),
+            "bad level" => reply[14] = 101,
+            "lost link" => io.avnera_link(0),
+            "stale" => {
+                reply[8] = 65;
+                let old = reply.clone();
+                for _ in 0..2 {
+                    io.respond(&old, 64);
+                }
+            }
+            _ => unreachable!(),
+        }
+        assert!(avnera_power(&mut io).is_err(), "{case}");
+    }
+}
+
+#[test]
 fn avnera_timeout_keeps_the_enable_bit_and_checks_the_pair() {
     let mut io = Script::default();
     for seconds in [900u16, 900, 3600] {
@@ -278,10 +355,254 @@ fn mxic_checks_the_acknowledgment_before_the_interrupt_read() {
     assert!(mxic(&mut io, 2, None).is_err());
 }
 
+mod mxic_battery {
+    use super::*;
+    use crate::catalog::{self, PRODUCTS, SpecialSession};
+
+    impl Script {
+        fn request(&mut self, id: u8, cmd: u8, value: Option<u8>) {
+            self.expect(&mxic_packet(id, cmd, value), 64);
+            if id == 2 {
+                self.respond(&[2, b'O'], 64);
+            }
+        }
+        fn reading(&mut self, id: u8, cmd: u8, value: u8) {
+            self.request(id, cmd, None);
+            let mut reply = vec![id];
+            if id == 1 {
+                reply.push(0);
+            }
+            if cmd == 224 {
+                reply.extend([12, 80, 73, 14, 0, 0, 0, 0, 0, 2, 0, 224, value]);
+            } else {
+                reply.extend([14, 80, 73, 8, 0, 0, 0, 0, 0, 4, 0, cmd, 1, 1, value]);
+            }
+            self.respond(&reply, 64);
+        }
+        fn editing(self, pid: u16) -> Session {
+            Session {
+                pid,
+                device: Device::route(pid).unwrap().0,
+                io: Box::new(self),
+                baseline: vec![(Setting::Sidetone, Value::Toggle(false))],
+                bank: (pid == 0x555).then_some(bands::Bank {
+                    index: 250,
+                    gains: Some([2; 10]),
+                    enabled: None,
+                }),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_three_declared_models_and_the_pro_receiver_expose_power() {
+        for pid in [0x539, 0x53a, 0x53b, 0x53c, 0x555, 0x583, 0x584] {
+            let supported = matches!(pid, 0x539 | 0x53a | 0x555 | 0x583);
+            let product = &PRODUCTS[&pid];
+            assert!(matches!(product.controls.first(), Some(Control::Sound(_))));
+            assert_eq!(
+                product.battery_control(),
+                supported.then_some(&Control::Battery(0))
+            );
+            assert!(
+                Control::Battery(0)
+                    .read(&mut catalog::tests::fake(pid))
+                    .is_err()
+            );
+            if !supported {
+                assert!(Script::default().editing(pid).battery_reading().is_err());
+                assert!(battery(pid, None).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn inventory_on_either_generation_is_get_only_and_keeps_the_current_edit() {
+        for (pid, id, charge, level) in [
+            (0x539, 1, 0, 0),
+            (0x53a, 1, 1, 63),
+            (0x555, 2, 2, 100),
+            (0x583, 2, 1, 77),
+        ] {
+            let mut io = Script::default();
+            // A scan with local mode selected must stop after E0.
+            io.reading(id, 224, 0);
+            for (cmd, value) in [(224, 1), (32, 1), (42, charge), (33, level), (32, 1)] {
+                io.reading(id, cmd, value);
+            }
+            let mut session =
+                catalog::Session(None, Some(SpecialSession::Sound(io.editing(pid))), None);
+            assert!(session.battery(pid, &Default::default()).is_err());
+            assert_eq!(
+                session.battery(pid, &Default::default()).unwrap(),
+                (level, charge == 1)
+            );
+            let Some(SpecialSession::Sound(s)) = session.1 else {
+                panic!("lost edit")
+            };
+            assert_eq!(s.pid, pid);
+            assert_eq!(s.baseline, [(Setting::Sidetone, Value::Toggle(false))]);
+            assert_eq!(
+                s.bank.and_then(|b| b.gains),
+                (pid == 0x555).then_some([2; 10])
+            );
+        }
+    }
+
+    #[test]
+    fn stale_incomplete_or_disconnected_status_is_never_used_or_cached() {
+        for failure in [
+            "pending", "offline", "charging", "overflow", "short", "wrong", "event", "lost",
+        ] {
+            let mut io = Script::default();
+            io.reading(1, 224, 1);
+            if failure == "pending" {
+                io.pending.push_back(io.inputs.pop_back().unwrap());
+                io.writes.clear();
+            } else {
+                io.reading(1, 32, u8::from(failure != "offline"));
+                if failure != "offline" {
+                    io.reading(1, 42, if failure == "charging" { 3 } else { 1 });
+                    if failure != "charging" {
+                        io.reading(1, 33, 56);
+                        let last = io.inputs.back_mut().unwrap();
+                        match failure {
+                            "overflow" => last[16] = 101,
+                            "wrong" => last[13] = 42,
+                            "event" => last[14] = 2,
+                            "short" => last.truncate(16),
+                            "lost" => io.reading(1, 32, 0),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+            let mut session = io.editing(0x53a);
+            assert!(battery(0x53a, Some(&mut session)).is_err(), "{failure}");
+            assert_eq!(
+                session.baseline,
+                [(Setting::Sidetone, Value::Toggle(false))]
+            );
+        }
+    }
+
+    #[test]
+    fn panel_restores_remote_mode_even_after_partial_errors_and_reports_failed_restoration() {
+        for (partial, restored) in [(false, true), (true, true), (false, false), (true, false)] {
+            let mut io = Script::default();
+            io.reading(1, 224, 0);
+            io.request(1, 225, Some(1));
+            for (cmd, value) in [(224, 1), (32, 1), (42, 2), (33, 100)] {
+                io.reading(1, cmd, value);
+            }
+            if partial {
+                io.inputs.back_mut().unwrap().truncate(12);
+            } else {
+                io.reading(1, 32, 1);
+            }
+            io.request(1, 225, Some(0));
+            io.reading(1, 224, u8::from(!restored));
+            let mut session = io.editing(0x53a);
+            let result = session.battery_reading();
+            if !restored {
+                assert!(result.unwrap_err().to_string().contains("restoration"));
+            } else if partial {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), Value::Battery(100, false));
+            }
+            assert_eq!(
+                session.baseline,
+                [(Setting::Sidetone, Value::Toggle(false))]
+            );
+        }
+    }
+}
+
+#[test]
+fn barracuda_receiver_routes_stay_on_the_physical_model_and_interface() -> Result<()> {
+    use crate::catalog::{PRODUCTS, audio_presence, noise, power, sidetone};
+    for (pid, model, pro) in [(0x53a, 0x539, true), (0x53c, 0x53b, false)] {
+        let p = &PRODUCTS[&pid];
+        assert_eq!(
+            (p.pid, p.model, p.variant, p.interface),
+            (pid, model, "Receiver", Some(3))
+        );
+        assert_eq!(p.controls, PRODUCTS[&model].controls);
+        assert!(audio_route(pid, model, "Receiver"));
+        assert!(!audio_route(pid, pid, "Main"));
+        assert!(!audio_route(pid, model, "BLE"));
+        assert!(!audio_route(
+            pid,
+            if pro { 0x53b } else { 0x539 },
+            "Receiver"
+        ));
+        for interface in [None, Some(0), Some(1), Some(2), Some(4)] {
+            assert!(controls(pid, interface).is_err());
+        }
+        assert_eq!(Device::route(pid)?.0, Device::Mxic(1));
+        assert!(audio_presence::supported(pid));
+        assert_eq!(noise::adjustable(pid), pro);
+        assert_eq!(noise::draft(pid), noise::draft(model));
+        assert_eq!(
+            p.controls.contains(&Control::Sound(Setting::Cancellation)),
+            pro
+        );
+        assert!(sidetone::percentage(pid));
+        assert_eq!(sidetone::raw(pid, 50), Some(7));
+        assert_eq!(sidetone::display(pid, 7), 47);
+        assert!(power::zero_disables(pid));
+        assert_eq!(power::silence_presets(pid), None);
+        for seconds in [0, 900, 960, 3540, 3600] {
+            assert!(power::valid_silence_timeout(pid, seconds));
+        }
+        for seconds in [1, 840, 901, 3660] {
+            assert!(!power::valid_silence_timeout(pid, seconds));
+        }
+    }
+    assert!(!audio_route(0x584, 0x53b, "Receiver"));
+    Ok(())
+}
+
+#[test]
+fn barracuda_receiver_sidetone_requires_the_live_value_and_final_readback() {
+    for pid in [0x53a, 0x53c] {
+        for (before, after) in [(0, 1), (1, 1), (0, 0)] {
+            let mut io = Script::default();
+            for (op, value) in [(24, before), (152, 1), (24, after)] {
+                io.expect(&[1, 128, 6, 80, 65, 14, 8, 1, 224], 64);
+                io.respond(&[1, 0, 12, 80, 73, 14, 0, 0, 0, 0, 0, 2, 0, 224, 1], 64);
+                if op == 24 {
+                    io.expect(&[1, 128, 8, 80, 65, 8, 8, 3, 24], 64);
+                } else {
+                    io.expect(&[1, 128, 9, 80, 65, 8, 8, 4, 152, 0, 1, 1], 64);
+                }
+                io.respond(
+                    &[1, 128, 14, 80, 73, 8, 0, 0, 0, 0, 0, 4, 0, op, 1, 1, value],
+                    64,
+                );
+                if before == 1 {
+                    break;
+                }
+            }
+            assert_eq!(
+                io.run(
+                    pid,
+                    Setting::Sidetone,
+                    Value::Toggle(false),
+                    Value::Toggle(true)
+                )
+                .is_ok(),
+                before == 0 && after == 1
+            );
+        }
+    }
+}
+
 #[test]
 fn cancellation_is_a_single_strict_byte_on_mxic() -> Result<()> {
     use crate::catalog::noise;
-    for (pid, id) in [(0x539, 1), (0x583, 2)] {
+    for (pid, id) in [(0x539, 1), (0x53a, 1), (0x583, 2)] {
         assert!(Device::route(pid)?.2.contains(&Setting::Cancellation));
         let mut report = [0; 64];
         let start = if id == 1 { 3 } else { 2 };
@@ -300,6 +621,7 @@ fn cancellation_is_a_single_strict_byte_on_mxic() -> Result<()> {
         assert!(mxic_reply(id, 24, &report).is_err());
     }
     assert!(!Device::route(0x53b)?.2.contains(&Setting::Cancellation));
+    assert!(!Device::route(0x53c)?.2.contains(&Setting::Cancellation));
     Ok(())
 }
 

@@ -151,7 +151,9 @@ mod tests {
         for p in PRODUCTS.values() {
             if let Some(i) = audio_interface(p) {
                 assert_eq!(
-                    granted.remove(&p.pid).unwrap(),
+                    granted
+                        .remove(&p.pid)
+                        .unwrap_or_else(|| panic!("No audio access rule for {:04X}", p.pid)),
                     format!("{i:02x}"),
                     "{:04X}",
                     p.pid

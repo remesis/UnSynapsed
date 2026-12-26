@@ -39,6 +39,14 @@ A USB device can have several IDs. Search for any of the following in the app or
 
 The original [Ripsaw](https://github.com/openrazer/openrazer/issues/156) (`0D00`) and the [Unify Dongle](https://github.com/openrazer/openrazer/issues/2135) (`00FD`) have identification only. The generic dongle ID alone cannot identify or pair a mouse or keyboard. The original Ripsaw needs its own capture software.
 
+### Kraken Kitty Edition lighting
+
+The original Kraken Kitty Edition has [two USB functions](<https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/Gigabyte%20Technology/B450/B450%20AORUS%20PRO/EB66C985D70B/MANJARO-21.3.7/5.15.60-1-MANJARO/X86_64/37695EB7E5>). The audio controls and Cosplay mode use `0521`. For live effects or Studio, choose **Kraken Kitty Edition (Chroma Control)**, `0F19`. The app addresses each controller independently. With more than one headset attached, select the intended unit. A shared product name cannot identify the matching audio interface.
+
+- Razer’s [HID class package](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=707093fe-5377-4fc2-9d9f-381293199543) lists `0F19` on interface 1. Synapse product 1313 selects a separate Chroma interface, product 3865, and opens the 2.5 protocol there. The Thunderbolt 4 Dock Chroma (`0F21`) uses a different route.
+- The [USB collection](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerControllerDetect.cpp) and [lighting map](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerDevices.cpp) identify usage `01:03`, transaction `1F` and one row of four lights. The [extended frame format](https://github.com/openrazer/openrazer/blob/master/driver/razeraccessory_driver.c) uses the live all-regions selector, a 12-byte custom effect request and a 17-byte row. Studio displays the four lights in device order.
+- Require one live RGB logo or backlight and intersect its reported effects with the [known firmware effects](https://github.com/openrazer/openrazer/issues/1520#issuecomment-859336911). A two-cell logo matching the Synapse 3 `PID0f19` logo template can use quick effects only. A second region, another matrix size or an unreadable current mode prevents takeover. [Simulated checks](../crates/engine/src/catalog/scenes/matrix/legacy.rs) cover layout changes and restoration. Physical verification is still open.
+
 ## Onboard profiles
 
 The [memory registry](../devices/onboard.tsv) covers every model. The [guide](guide.md#storing-profiles-on-the-device) explains how to review, save and switch profiles. The following counts describe implemented routes. Physical testing of standalone switching was limited to the Naga V3 Pro through the Mouse Dock V2 Pro.

@@ -2,7 +2,7 @@
 //! effect on a saved profile. It requires the live all-regions selector,
 //! ownership of every region, and a validated device-specific layout.
 use super::*;
-use crate::catalog::case_lighting as kit;
+use crate::catalog::legacy_matrix;
 use crate::studio::{
     Timeline,
     layout::{self, Cell, Layout},
@@ -77,13 +77,16 @@ fn verify(
     zones: &BTreeMap<u8, Region>,
     layout: &Layout,
 ) -> Result<(), FrameIssue> {
-    if l.pid == kit::KIT {
-        let zone = zones.get(&kit::BACKLIGHT).ok_or(FrameIssue::OtherRegions)?;
-        if zones.len() != 1 || (layout.rows, layout.cols) != kit::SIZE {
+    if let Some(spec) = legacy_matrix::find(l.pid) {
+        let (&id, zone) = zones.first_key_value().ok_or(FrameIssue::OtherRegions)?;
+        if zones.len() != 1 || (layout.rows, layout.cols) != spec.size {
             return Err(FrameIssue::OtherRegions);
         }
-        let live = kit::region(l, tx).map_err(|_| FrameIssue::Unverified)?;
-        let effects = effect_control(l, tx, kit::BACKLIGHT).map_err(|_| FrameIssue::Unverified)?;
+        let (live, size) = spec.region(l, tx).map_err(|_| FrameIssue::Unverified)?;
+        if size != spec.size {
+            return Err(FrameIssue::Dimensions([size.1, size.0]));
+        }
+        let effects = effect_control(l, tx, id).map_err(|_| FrameIssue::Unverified)?;
         if live != zone.level() || effects != zone.color() {
             return Err(FrameIssue::Unverified);
         }
@@ -261,12 +264,15 @@ impl Stream {
         }
         // Effect 8 selects streaming on all regions. Account for a lost
         // acknowledgement or a partial transition one region at a time.
-        let ack = if let Some(image) = staged {
-            kit::stage(l, self.tx, image)?;
-            l.request(self.tx, 15, 2, 12, &[0, 0, 8])
+        if let Some(image) = staged {
+            legacy_matrix::stage_kit(l, self.tx, image)?;
+        }
+        let length = if legacy_matrix::find(l.pid).is_some() {
+            12
         } else {
-            l.request(self.tx, 15, 2, 6, &[0, 0, 8, 0, 0, 0])
+            6
         };
+        let ack = l.request(self.tx, 15, 2, length, &[0, 0, 8]);
         let mut all = true;
         for z in zones.values_mut() {
             if z.region.read(l).is_ok_and(|actual| {
@@ -300,7 +306,7 @@ impl Stream {
         level: Option<Levels>,
         full: bool,
     ) -> Result<()> {
-        let staged = (l.pid == kit::KIT).then_some(image.as_slice());
+        let staged = (l.pid == legacy_matrix::KIT).then_some(image.as_slice());
         let refresh = full
             || (staged.is_some() && self.last != image)
             || self
@@ -373,7 +379,7 @@ impl Stream {
 }
 
 #[cfg(test)]
-mod case_kit;
+mod legacy;
 #[cfg(test)]
 mod tests {
     use super::*;

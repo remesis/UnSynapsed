@@ -13,7 +13,7 @@ mod modern;
 mod noa;
 #[cfg(test)]
 pub(super) mod nommo;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 use anyhow::Context;
 use anyhow::{Result, ensure};
 pub(super) use modern::{
@@ -448,6 +448,31 @@ fn unambiguous_path<'a>(
     !first.is_empty() && others.all(|path| repeated && first == path)
 }
 
+// The 053A / 053C USB dumps in openrazer/openrazer#2009 and #2314
+// show one HID interface with 64-byte IN and OUT endpoints. A separate
+// media collection may share it. Inspect report sizes before sending
+// anything, without choosing between distinct compatible receivers.
+#[cfg(any(not(target_os = "macos"), test))]
+fn mabel_endpoint<'a, T, D>(
+    paths: impl Iterator<Item = (&'a [u8], D)>,
+    mut inspect: impl FnMut(D) -> Result<(T, Vec<u8>)>,
+) -> Result<T> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut found = None;
+    for (path, entry) in paths {
+        ensure!(!path.is_empty(), "Missing USB control interface");
+        if !seen.insert(path) {
+            continue;
+        }
+        let (device, descriptor) = inspect(entry)?;
+        if super::sound::wired::mabel_reports(&descriptor)? {
+            ensure!(found.is_none(), "Ambiguous USB control interface");
+            found = Some(device);
+        }
+    }
+    found.context("Missing USB control interface")
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
@@ -462,6 +487,22 @@ pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
         same_device(d) && control_collection(pid, (d.usage_page(), d.usage()))
     };
     let mut choices = api.device_list().filter(|d| matches(d));
+    if matches!(pid, 0x53a | 0x53c) {
+        ensure!(interface == 3, "Wrong USB headset interface");
+        return mabel_endpoint(choices.map(|d| (d.path().to_bytes(), d)), |d| {
+            let device = crate::catalog::units::open_hid(d, &api)
+                .context("Cannot open USB control interface")?;
+            let opened = device.get_device_info()?;
+            ensure!(
+                opened.path() == d.path() && same_device(&opened),
+                "The USB audio device changed. Refresh the device list."
+            );
+            let mut data = vec![0; hidapi::MAX_REPORT_DESCRIPTOR_SIZE];
+            let n = device.get_report_descriptor(&mut data)?;
+            data.truncate(n);
+            Ok((device, data))
+        });
+    }
     let d = choices.next().context("Missing USB control interface")?;
     ensure!(
         unambiguous_path(
@@ -569,6 +610,44 @@ impl Transport for Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn barracuda_selects_one_bidirectional_report_without_choosing_by_order() -> Result<()> {
+        // Report 01 includes the ID and 63 data bytes. The consumer
+        // collection has an input only, and may be listed first.
+        let control = [0x85, 1, 0x75, 8, 0x95, 63, 0x81, 2, 0x91, 2];
+        let media = [0x85, 2, 0x75, 8, 0x95, 2, 0x81, 2];
+        let inspect = |id| {
+            Ok((
+                id,
+                if id == 0 {
+                    media.to_vec()
+                } else {
+                    control.to_vec()
+                },
+            ))
+        };
+        let a = (b"a".as_slice(), 1);
+        let b = (b"b".as_slice(), 2);
+        let c = (b"c".as_slice(), 0);
+        for paths in [[c, a, a], [a, c, a]] {
+            assert_eq!(mabel_endpoint(paths.into_iter(), inspect)?, 1);
+        }
+        for paths in [[a, b], [b, a], [c, c], [(b"".as_slice(), 1), a]] {
+            assert!(mabel_endpoint(paths.into_iter(), inspect).is_err());
+        }
+        for n in 0..control.len() {
+            assert!(mabel_endpoint([a].into_iter(), |_| Ok((1, control[..n].to_vec()))).is_err());
+        }
+        for (index, value) in [(1, 2), (5, 62), (5, 64), (6, 0x91), (8, 0x81)] {
+            let mut bad = control;
+            bad[index] = value;
+            assert!(mabel_endpoint([a].into_iter(), |_| Ok((1, bad.to_vec()))).is_err());
+        }
+        let partial = [0x85, 1, 0x75, 1, 0x96, 0xf7, 1, 0x81, 2, 0x91, 2];
+        assert!(mabel_endpoint([a].into_iter(), |_| Ok((1, partial.to_vec()))).is_err());
+        Ok(())
+    }
 
     #[cfg(not(target_os = "macos"))]
     #[test]

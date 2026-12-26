@@ -436,9 +436,9 @@
 0536	0536	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X
 0537	0537	Main	Audio	3	0	-	-	-	-	sound	Kraken V3 X
 0539	0539	Main	Audio	3	0	-	-	-	-	sound	Barracuda Pro
-053A	0539	Receiver	Audio	-	0	-	-	-	-	-	Barracuda Pro
+053A	0539	Receiver	Audio	3	0	-	-	-	-	sound	Barracuda Pro
 053B	053B	Main	Audio	3	0	-	-	-	-	sound	Barracuda
-053C	053B	Receiver	Audio	-	0	-	-	-	-	-	Barracuda
+053C	053B	Receiver	Audio	3	0	-	-	-	-	sound	Barracuda
 053D	053D	Other	Audio	-	0	-	-	-	-	microphone	USB Audio
 053E	053E	Main	Mixer	6	0	-	-	-	-	mixer	Audio Mixer
 0542	0542	Main	Microphone	-	0	-	-	-	-	microphone	Seiren V2 Pro
@@ -588,7 +588,7 @@
 0F12	0F12	Main	Monitor	0	0	-	-	-	1F	-	Raptor 27
 0F13	0F13	Main	Case	2	0	-	-	-	1F	-	Lian Li O11 Dynamic
 0F17	0F17	Main	Case	2	0	-	-	-	1F	-	Tomahawk Chassis
-0F19	0F19	Other	Accessory	-	0	-	-	-	-	-	Kraken Kitty Edition
+0F19	0F19	Other	Accessory	1	0	-	-	-	1F	-	Kraken Kitty Edition (Chroma Control)
 0F1A	0F1A	Main	eGPU	2	0	-	-	-	1F	-	Core X Chroma
 0F1B	0F1B	Main	Microphone	-	0	-	-	-	-	-	Seiren Emote (Display)
 0F1D	0F1D	Main	Accessory	0	0	-	-	-	1F	-	Bungee V3 Chroma

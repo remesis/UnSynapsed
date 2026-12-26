@@ -18,4 +18,4 @@ The live effect and brightness must be readable before Studio can take over. Sto
 - Quick effects are limited to the subset of Off, Static, Breathing, Spectrum Cycling and Wave advertised by `0F/81`. Studio checks the current effect (`0F/82`) and brightness (`0F/84`). Custom mode requires effect 8 and stages both rows before a 12-byte activation. Firmware can confirm the mode, but the individual RGB values cannot be read back.
 - Synapse's `PID0f0c_EID00_00.dat` gives visual positions for the NZXT case. It leaves the transaction, output addresses and activation sequence unverified. The [original S340 announcement](https://www.razer.com/newsroom/product-news/razer-announces-custom-designed-nzxt-s340-case) describes a different chassis.
 
-[Simulated kit tests](../crates/engine/src/catalog/scenes/matrix/case_kit.rs) check placement, packet boundaries, changed claims, lost replies and restoration. Physical testing remains open.
+[Simulated kit tests](../crates/engine/src/catalog/scenes/matrix/legacy.rs) check placement, packet boundaries, changed claims, lost replies and restoration. Physical testing remains open.

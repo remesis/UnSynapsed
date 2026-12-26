@@ -54,7 +54,9 @@ pub fn zero_disables(pid: u16) -> bool {
     matches!(
         pid,
         0x539
+            | 0x53a
             | 0x53b
+            | 0x53c
             | 0x555
             | 0x583
             | 0x584
@@ -83,7 +85,7 @@ pub fn zero_disables(pid: u16) -> bool {
 /// None means a continuous 15–60 minute slider.
 pub fn silence_presets(pid: u16) -> Option<&'static [u16]> {
     Some(match pid {
-        0x539 | 0x53b | 0x555 | 0x583 | 0x584 | 0x565 | 0x56b | 0x56c | 0x56e | 0x570 => {
+        0x539..=0x53c | 0x555 | 0x583 | 0x584 | 0x565 | 0x56b | 0x56c | 0x56e | 0x570 => {
             return None;
         }
         0x548 | 0x54a | 0x55a | 0x55c | 0x55e | 0x5ab => &[900, 1800, 2700],

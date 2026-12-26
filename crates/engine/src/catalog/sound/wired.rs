@@ -76,7 +76,10 @@ struct Lengths {
 }
 
 impl Lengths {
-    fn parse(mut bytes: &[u8]) -> Result<Self> {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_for(bytes, &[4, 5, 64, 65, 96, 97])
+    }
+    fn parse_for(mut bytes: &[u8], byte_aligned: &[usize]) -> Result<Self> {
         let mut sizes = Self {
             input: [0; 256],
             output: [0; 256],
@@ -123,7 +126,7 @@ impl Lengths {
             .chain(sizes.output.iter_mut().enumerate())
         {
             if *n != 0 {
-                if matches!(id, 4 | 5 | 64 | 65 | 96 | 97) {
+                if byte_aligned.contains(&id) {
                     ensure!(n.is_multiple_of(8), "Incomplete USB headset report");
                 }
                 *n = 1 + n.div_ceil(8);
@@ -131,6 +134,13 @@ impl Lengths {
         }
         Ok(sizes)
     }
+}
+
+// The original Barracuda receivers use the same descriptor size parser as
+// wired audio, but report 01 carries both Mabel requests and replies.
+pub(in crate::catalog) fn mabel_reports(bytes: &[u8]) -> Result<bool> {
+    let lengths = Lengths::parse_for(bytes, &[1])?;
+    Ok(lengths.input[1] == 64 && lengths.output[1] == 64)
 }
 
 pub(super) struct Endpoint {

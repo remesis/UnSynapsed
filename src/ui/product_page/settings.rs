@@ -2279,7 +2279,7 @@ mod tests {
     #[test]
     fn both_mxic_controls_supersede_the_matching_profile_fields() {
         let group = "Mic Monitoring (Sidetone)";
-        for pid in [0x539, 0x53b, 0x555, 0x583, 0x584] {
+        for pid in [0x539, 0x53a, 0x53b, 0x53c, 0x555, 0x583, 0x584] {
             let p = &PRODUCTS[&pid];
             assert!(superseded(p, group, "Enabled", false));
             assert!(superseded(p, group, group, false));
