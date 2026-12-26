@@ -150,6 +150,16 @@ impl State {
     pub(super) fn refresh_panel(&mut self, pid: u16) {
         self.panels.remove(&pid);
     }
+    pub(super) fn show_panel_error(&mut self, ui: &mut Ui, pid: u16) -> bool {
+        let Some(Err(reason)) = self.panels.get(&pid) else {
+            return false;
+        };
+        caption(ui, notice(reason));
+        if command(ui, tr("Check lighting again")).clicked() {
+            self.refresh_panel(pid);
+        }
+        true
+    }
     pub(super) fn retry(&mut self) {
         self.panels.retain(|_, p| p.is_ok());
     }
@@ -712,6 +722,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kraken_lighting_retry_is_scoped_to_the_hub() {
+        let ctx = Context::default();
+        let mut state = State::default();
+        let hub = crate::catalog::oled::RECEIVER;
+        state
+            .panels
+            .insert(hub, Err("Headset not connected".into()));
+        state
+            .panels
+            .insert(0x55a, Err("The lighting target changed".into()));
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(300.);
+            assert!(!state.show_panel_error(ui, 0x567));
+            assert!(state.show_panel_error(ui, hub));
+        });
+        for label in ["Headset not connected", "Check lighting again"] {
+            assert!(
+                frame
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t)
+                if t.galley.text() == tr(label)))
+            );
+        }
+        state.refresh_panel(hub);
+        assert!(!state.panels.contains_key(&hub));
+        assert!(state.panels.contains_key(&0x55a));
+    }
+
     #[test]
     fn focus_changes_use_saved_dock_light_independently_of_unsupported_mouse_effects() {
         use crate::games::{Game, Games, effective};

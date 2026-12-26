@@ -8617,6 +8617,7 @@
   "Timeout": "Zaman aşımı",
   "To edit settings again, switch to XInput with Function + Menu + A or HID with Function + Menu + Y.": "Ayarları yeniden düzenlemek için Function + Menu + A ile XInput moduna veya Function + Menu + Y ile HID moduna geçin.",
   "To process other audio, select a separate playback output as the source. Monitoring keeps that output audible and never saves audio.": "Başka bir sesi işlemek için kaynak olarak ayrı bir oynatma çıkışı seçin. Dinleme sırasında bu çıkış duyulmaya devam eder ve ses hiçbir zaman kaydedilmez.",
+  "To show live CPU and memory usage, preview the readings and apply System Info. Keep UnSynapsed running.": "CPU ve bellek kullanımını canlı görmek için değerleri önizleyin ve Sistem Bilgilerini uygulayın. UnSynapsed açık kalsın.",
   "To use a shortcut outside UnSynapsed, assign a key combination to a button on a supported device.": "UnSynapsed dışında bir kısayol kullanmak için desteklenen bir cihazdaki düğmeye tuş birleşimi atayın.",
   "To write a new profile to the mouse, choose … > Device options > Save local profile first.": "Fareye yeni profil yazmak için önce … > Cihaz seçenekleri > Yerel profili kaydet yolunu izleyin.",
   "Toggle": "Aç/kapat",

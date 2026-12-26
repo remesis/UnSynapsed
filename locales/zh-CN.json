@@ -8617,6 +8617,7 @@
   "Timeout": "超时",
   "To edit settings again, switch to XInput with Function + Menu + A or HID with Function + Menu + Y.": "如需再次编辑设置，请按 Function + Menu + A 切换到 XInput，或按 Function + Menu + Y 切换到 HID。",
   "To process other audio, select a separate playback output as the source. Monitoring keeps that output audible and never saves audio.": "要处理其他音频，请选择单独的播放输出作为音频源。监听时仍能听到该输出的声音，且不会保存任何音频。",
+  "To show live CPU and memory usage, preview the readings and apply System Info. Keep UnSynapsed running.": "要实时显示 CPU 和内存使用率，请先预览读数，再应用系统信息。请保持 UnSynapsed 运行。",
   "To use a shortcut outside UnSynapsed, assign a key combination to a button on a supported device.": "要在 UnSynapsed 之外使用快捷键，请将组合键分配给受支持设备上的按键。",
   "To write a new profile to the mouse, choose … > Device options > Save local profile first.": "要将新的配置文件写入鼠标，请先选择 … > 设备选项 > 保存本地配置文件。",
   "Toggle": "切换",

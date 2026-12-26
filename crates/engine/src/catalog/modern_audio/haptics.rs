@@ -175,6 +175,31 @@ mod tests {
     }
 
     #[test]
+    fn hub_gain_reads_ignore_the_profile_knob_even_after_a_successful_read() -> anyhow::Result<()> {
+        // F-knob.in.txt shows profile events under the same 8C / role 1
+        // header as a perception-volume reply (subcommand 89).
+        let hub = model(0x568).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        p[5..8].copy_from_slice(&[0, 22, 137]);
+        let sent = hub.haptic_frame(&p, 1)?;
+        let mut profile = [0; 64];
+        profile[..14].copy_from_slice(&[2, 2, 96, 0, 0, 0, 37, 22, 95, 128, 140, 1, 164, 2]);
+        let mut reply = profile;
+        reply[12..18].copy_from_slice(&[137, 1, 0, 216, 0, 100]);
+        for gain in [100, 67] {
+            reply[17] = gain;
+            let mut queue = [profile, reply].into_iter();
+            let wire = hub.interrupt_reply(&sent, |wire, _| {
+                *wire = queue.next().unwrap();
+                Ok(64)
+            })?;
+            assert_eq!(hub.haptic_reply(&p, &sent, &wire)?[8], gain);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn knob_events_cannot_confirm_a_haptic_write() -> anyhow::Result<()> {
         let hub = model(0x568).unwrap();
         let mut p = [0; 90];

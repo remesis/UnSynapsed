@@ -8617,6 +8617,7 @@
   "Timeout": "Tempo limite",
   "To edit settings again, switch to XInput with Function + Menu + A or HID with Function + Menu + Y.": "Para editar as configurações de novo, mude para XInput com Function + Menu + A ou para HID com Function + Menu + Y.",
   "To process other audio, select a separate playback output as the source. Monitoring keeps that output audible and never saves audio.": "Para processar outro áudio, selecione uma saída de reprodução separada como fonte. No monitoramento, o som dessa saída continua audível e nunca é salvo.",
+  "To show live CPU and memory usage, preview the readings and apply System Info. Keep UnSynapsed running.": "Para ver o uso de CPU e memória em tempo real, confira a prévia das leituras e aplique as informações do sistema. Mantenha o UnSynapsed em execução.",
   "To use a shortcut outside UnSynapsed, assign a key combination to a button on a supported device.": "Para usar um atalho fora do UnSynapsed, atribua uma combinação de teclas a um botão de um dispositivo compatível.",
   "To write a new profile to the mouse, choose … > Device options > Save local profile first.": "Para gravar um novo perfil no mouse, primeiro escolha … > Opções do dispositivo > Salvar perfil local.",
   "Toggle": "Alternar",

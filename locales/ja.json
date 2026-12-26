@@ -8617,6 +8617,7 @@
   "Timeout": "タイムアウト",
   "To edit settings again, switch to XInput with Function + Menu + A or HID with Function + Menu + Y.": "再び設定を編集するには、Function + Menu + A で XInput に、または Function + Menu + Y で HID に切り替えてください。",
   "To process other audio, select a separate playback output as the source. Monitoring keeps that output audible and never saves audio.": "別の音声を処理するには、別の再生出力をソースとして選択してください。モニタリング中もその出力は聞こえたままで、音声は一切保存されません。",
+  "To show live CPU and memory usage, preview the readings and apply System Info. Keep UnSynapsed running.": "CPU とメモリの使用率をリアルタイムで表示するには、測定値をプレビューしてからシステム情報を適用します。UnSynapsed は起動したままにしてください。",
   "To use a shortcut outside UnSynapsed, assign a key combination to a button on a supported device.": "UnSynapsed の外でショートカットを使うには、対応デバイスのボタンにキーの組み合わせを割り当ててください。",
   "To write a new profile to the mouse, choose … > Device options > Save local profile first.": "新しいプロファイルをマウスに書き込むには、まず … > デバイスオプション > ローカルプロファイルを保存 を選択してください。",
   "Toggle": "切り替え",

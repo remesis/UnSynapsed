@@ -6,6 +6,7 @@ mod ambient;
 mod cooler;
 pub mod dock;
 mod game;
+mod kraken;
 mod matrix;
 pub use matrix::FrameIssue;
 pub(super) mod nommo;
@@ -84,12 +85,15 @@ fn addresses(pid: u16) -> impl Iterator<Item = u8> {
         })
 }
 pub fn candidate(pid: u16) -> bool {
-    pid == hanbo::PID || nommo::supported(pid) || addresses(pid).next().is_some()
+    pid == hanbo::PID
+        || pid == kraken::HUB
+        || nommo::supported(pid)
+        || addresses(pid).next().is_some()
 }
 /// Catalog game players still need live zone validation. Dedicated devices
 /// use the worker's current link instead of opening a catalog endpoint.
 pub fn game_candidate(pid: u16) -> bool {
-    candidate(pid) || super::nxp::known(pid)
+    (pid != kraken::HUB && candidate(pid)) || super::nxp::known(pid)
 }
 fn open(pid: u16, routes: &radio::Routes) -> Result<Link> {
     ensure!(candidate(pid), "No Chroma discovery endpoint");
@@ -103,6 +107,9 @@ impl Panel {
             return Ok(cooler::panel());
         }
         let mut l = open(pid, routes)?;
+        if pid == kraken::HUB {
+            return kraken::probe(&mut l, routes);
+        }
         if nommo::supported(pid) {
             return nommo::probe(&mut l, routes);
         }
@@ -187,6 +194,8 @@ impl Panel {
                 r.id,
                 if self.pid == hanbo::PID {
                     cooler::label(r.id)
+                } else if self.pid == kraken::HUB {
+                    "Headset"
                 } else if nommo::supported(self.pid) {
                     nommo::label(r.id)
                 } else {
@@ -337,6 +346,19 @@ impl Zone {
         Ok(())
     }
 }
+fn preset_rgb(l: Light, now: Duration) -> Result<[u8; 3]> {
+    let time = now.as_secs_f32();
+    Ok(match l.effect {
+        0 => [0; 3],
+        1 => l.rgb,
+        2 if !l.random => l
+            .rgb
+            .map(|v| (v as f32 * (0.5 + 0.5 * (time * std::f32::consts::PI).cos())).round() as u8),
+        3 => crate::studio::rainbow(time / 9.),
+        _ => bail!("Choose a supported Studio effect"),
+    })
+}
+
 // Frame-only accessories render the preset in software and dim the RGB
 // values directly. Keep their persistent brightness entirely independent.
 fn pixel(
@@ -348,19 +370,7 @@ fn pixel(
 ) -> Result<[u8; 3]> {
     let (color, level) = match program {
         Program::Catalog(_) | Program::Zones(_) => bail!("Use a supported pixel effect"),
-        Program::Preset(l) => {
-            let time = now.as_secs_f32();
-            let rgb = match l.effect {
-                0 => [0; 3],
-                1 => l.rgb,
-                2 if !l.random => l.rgb.map(|v| {
-                    (v as f32 * (0.5 + 0.5 * (time * std::f32::consts::PI).cos())).round() as u8
-                }),
-                3 => crate::studio::rainbow(time / 9.),
-                _ => bail!("Choose a supported Studio effect"),
-            };
-            (rgb, l.brightness())
-        }
+        Program::Preset(l) => (preset_rgb(*l, now)?, l.brightness()),
         Program::Layers(t) => (
             t.pixel(
                 (now.as_millis() % u128::from(t.length)) as u32,
@@ -387,6 +397,7 @@ struct Player {
     ambient: ambient::Ambient,
     stream: Option<matrix::Stream>,
     nommo: Option<nommo::Stream>,
+    kraken: Option<kraken::Stream>,
     game: Option<game::Layer>,
 }
 impl Player {
@@ -415,13 +426,17 @@ impl Player {
         program: Program,
         prior: Option<&Self>,
     ) -> Result<Self> {
-        let (mut fresh, key, original, nommo) = if nommo::supported(link.pid) {
+        let (mut fresh, key, original, nommo, kraken) = if link.pid == kraken::HUB {
+            ensure!(group.token != 0, "Unexpected headset lighting target");
+            let (panel, stream) = kraken::prepare(&mut link, routes, prior)?;
+            (panel, Profile(None), BTreeMap::new(), None, Some(stream))
+        } else if nommo::supported(link.pid) {
             let (panel, stream) = nommo::prepare(&mut link, routes, prior)?;
-            (panel, Profile(None), BTreeMap::new(), Some(stream))
+            (panel, Profile(None), BTreeMap::new(), Some(stream), None)
         } else {
             let (panel, key, original) =
                 Panel::capture_playing(&mut link, routes, prior.map(|p| &p.zones))?;
-            (panel, key, original, None)
+            (panel, key, original, None, None)
         };
         if let Some(w) = &panel.wiring {
             w.validate(fresh.pid)?;
@@ -437,9 +452,9 @@ impl Player {
         if let Some(old) = prior {
             old.check_previous(&fresh, &key, &original)?;
         }
-        // Nommo exposes two render targets but no readable hardware
-        // effects. Never ask the generic zone player to own those regions.
-        let stream = if nommo.is_some() {
+        // The speaker and headset targets have dedicated frame protocols.
+        // Never let the generic zone player own those regions.
+        let stream = if nommo.is_some() || kraken.is_some() {
             fresh.zones.clear();
             None
         } else {
@@ -478,6 +493,7 @@ impl Player {
             ambient: Default::default(),
             stream,
             nommo,
+            kraken,
             game: None,
             verified: Instant::now(),
             scale: 100,
@@ -506,6 +522,16 @@ impl Player {
         }
         if !self.ambient.refresh(&mut self.program)? {
             return Ok(());
+        }
+        if let Some(s) = &mut self.kraken {
+            return s.show(
+                &mut self.link,
+                &self.program,
+                self.start.elapsed(),
+                peak,
+                self.scale,
+                full,
+            );
         }
         if let Some(s) = &mut self.nommo {
             let rgb = nommo::render(
@@ -567,6 +593,9 @@ impl Player {
         #[cfg(target_os = "linux")]
         self.ambient.interrupt();
         self.key.check(&mut self.link, true)?;
+        if let Some(s) = self.kraken.take() {
+            return s.stop(&mut self.link);
+        }
         if let Some(s) = self.nommo.take() {
             return s.stop(&mut self.link);
         }
@@ -616,6 +645,9 @@ impl Bank {
         if player.nommo.is_some() {
             return nommo::probe(&mut player.link, routes);
         }
+        if player.kraken.is_some() {
+            return kraken::probe(&mut player.link, routes);
+        }
         let (panel, key, frames) =
             Panel::capture_playing(&mut player.link, routes, Some(&player.zones))?;
         player.check_previous(&panel, &key, &frames)?;
@@ -640,6 +672,7 @@ impl Bank {
             || self.0.values().any(|p| {
                 p.game.is_some()
                     || p.nommo.is_some()
+                    || p.kraken.is_some()
                     || p.stream.is_some()
                     || matches!(&p.program, Program::Layers(t) if !t.reactive())
             })
@@ -728,6 +761,9 @@ impl Bank {
                     if player.nommo.is_some() {
                         // prepare transferred the checked mode and release duty.
                         old.nommo = None;
+                    }
+                    if player.kraken.is_some() {
+                        old.kraken = None;
                     }
                     old.restore()?;
                 }

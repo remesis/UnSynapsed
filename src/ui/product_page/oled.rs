@@ -131,6 +131,7 @@ impl Editor {
         if self.pid != pid {
             *self = Self {
                 pid,
+                system: system::Panel::for_device(pid),
                 ..Default::default()
             };
         }

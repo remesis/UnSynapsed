@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     catalog::{
-        hanbo,
+        hanbo, oled,
         presets::{self, LINK_PORTS, port_key},
         speakers::v2,
         strips,
@@ -140,13 +140,13 @@ fn value(ed: &Editor, k: &str, default: i32) -> i32 {
 }
 fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
     let k = port_key(None, LINK_PORTS);
-    let mut global = form.get(&k) != Some(&Preference::Toggle(false));
+    let mut global = p.pid == oled::RECEIVER || form.get(&k) != Some(&Preference::Toggle(false));
     let link_label = if v2::lighting(p.pid) {
         "Use the same effect on both speakers"
     } else {
         LINK_PORTS
     };
-    if ui.checkbox(&mut global, tr(link_label)).changed() {
+    if p.pid != oled::RECEIVER && ui.checkbox(&mut global, tr(link_label)).changed() {
         form.set(k, Preference::Toggle(global));
     }
     let mut zone = None;
@@ -191,6 +191,9 @@ fn zones(
     form: &Form,
     active: Option<&crate::studio::layout::Layout>,
 ) -> Vec<(u8, String)> {
+    if p.pid == oled::RECEIVER {
+        return vec![(0, tr("Headset").into())];
+    }
     if v2::lighting(p.pid) {
         return vec![
             (17, tr("Left speaker").into()),
@@ -288,6 +291,12 @@ impl App {
             );
         }
         if !can_play {
+            if !self.catalog_preview(p.pid)
+                && self.hardware.allows_lighting(p.pid)
+                && self.studio.show_panel_error(ui, p.pid)
+            {
+                return;
+            }
             caption(
                 ui,
                 tr("Connect the device and refresh its lighting controls to start playback."),
@@ -318,7 +327,13 @@ impl App {
             .draft
             .keys()
             .any(|k| k.starts_with("Lighting\u{1f}Effects\u{1f}"));
-        let auto = ready && !ambient && !unsaved && before != form.saved;
+        // The Kraken needs a verified mode change on the hub. Editing a
+        // saved color alone must never take control of the headset.
+        let auto = (p.pid != oled::RECEIVER || started)
+            && ready
+            && !ambient
+            && !unsaved
+            && before != form.saved;
         if primary(
             ui,
             if ambient {
@@ -333,6 +348,53 @@ impl App {
         {
             self.run_port_lighting(target, program);
         }
+    }
+}
+
+#[test]
+fn kraken_live_color_card_is_single_zone_and_waits_for_a_verified_hub() {
+    let p = &PRODUCTS[&oled::RECEIVER];
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    app.open_product(p.pid);
+    app.load_error = Some("No library I/O in an offscreen test".into());
+    let group = groups(&app, p, "Lighting")
+        .into_iter()
+        .find(|g| g.name == "Effects")
+        .unwrap();
+    let mut form = Form {
+        saved: Preferences::from([
+            (
+                port_key(None, "Quick Effect"),
+                Preference::Choice("Static".into()),
+            ),
+            (port_key(None, "Color"), Preference::Color([255, 0, 0])),
+        ]),
+        ..Default::default()
+    };
+    assert_eq!(zones(p, &form, None), [(0, tr("Headset").to_owned())]);
+    for connected in [false, true] {
+        if connected {
+            app.hardware.connected.push(p.pid);
+            app.hardware.selected = Some(p.pid);
+        }
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(360.);
+            app.render_group(ui, p, "Lighting", &group, &mut form, true);
+        });
+        let has_label = |label: &str| {
+            frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == tr(label)))
+        };
+        assert!(has_label("Static"));
+        assert!(has_label(
+            "Connect the device and refresh its lighting controls to start playback."
+        ));
+        assert!(!has_label(LINK_PORTS));
+        assert!(!has_label("Play effect"));
+        assert!(form.draft.is_empty() && app.pending.is_none());
     }
 }
 

@@ -96,6 +96,16 @@ fn cell_width(ui: &Ui, ideal: f32, max: usize) -> f32 {
     ((w + 9.) / columns - 9.).min(240.).floor()
 }
 impl Editor {
+    fn edit_tile(&mut self, n: u8) {
+        self.editing = Some(n);
+        self.index = 0;
+        if let Some(k) = artwork(n) {
+            self.kind = k;
+        }
+        self.reset_art();
+        self.jump = true;
+    }
+
     pub(in crate::ui) fn select(&mut self, ui: &mut Ui, pid: u16, current: &mut u8) {
         self.device(pid);
         let mut enabled = *current != 7;
@@ -213,13 +223,7 @@ impl Editor {
                     }
                     if r.clicked() {
                         if is_edit {
-                            self.editing = Some(n);
-                            self.index = 0;
-                            if let Some(k) = kind {
-                                self.kind = k;
-                            }
-                            self.reset_art();
-                            self.jump = true;
+                            self.edit_tile(n);
                         } else {
                             *current = n;
                         }
@@ -227,6 +231,19 @@ impl Editor {
                 }
             }
         });
+        // Selecting the stored System Info page does not opt in to host
+        // monitoring or replace the three slide backgrounds on the hub.
+        if pid == oled::RECEIVER && *current == 6 && self.editing.is_none() {
+            caption(
+                ui,
+                tr(
+                    "To show live CPU and memory usage, preview the readings and apply System Info. Keep UnSynapsed running.",
+                ),
+            );
+            if command(ui, tr("Edit System Info")).clicked() {
+                self.edit_tile(6);
+            }
+        }
     }
 
     pub(super) fn reset_art(&mut self) {
@@ -329,6 +346,44 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_system_info_shows_the_setup_step_without_opening_it() {
+        let ctx = Context::default();
+        let previous = Language::current();
+        let mut editor = Editor::default();
+        let mut current = 6;
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            let hint = "To show live CPU and memory usage, preview the readings and apply System Info. Keep UnSynapsed running.";
+            if language != Language::English {
+                assert_ne!(tr(hint), hint);
+            }
+            let shown = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240., 2000.))),
+                    ..Default::default()
+                },
+                |ui| editor.select(ui, oled::RECEIVER, &mut current),
+            );
+            for text in [tr(hint), tr("Edit System Info")] {
+                let bounds = shown
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{language:?} {text}"));
+                assert!(bounds.right() <= 241., "{language:?} {bounds:?}");
+            }
+            assert!(editor.editing.is_none());
+            assert_eq!(current, 6);
+        }
+        previous.activate();
+    }
 
     #[test]
     fn display_tiles_keep_edit_and_apply_separate_in_every_language() {

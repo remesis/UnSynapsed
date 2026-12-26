@@ -13,6 +13,7 @@ use std::{
 };
 
 mod haptics;
+mod lighting;
 #[cfg(test)]
 mod tests;
 
@@ -222,6 +223,8 @@ enum Request {
     Indicator,
     Brightness,
     ChromaEnabled,
+    ChromaMode,
+    ChromaEffect,
     Silence,
     Timeout,
 }
@@ -348,6 +351,14 @@ impl Model {
             {
                 (Brightness, (op == 4).then_some(b.into()))
             }
+            [1, 0, 0x84, 0, 0, 0] if self.pid == oled::RECEIVER => (ChromaMode, None),
+            [1, 0, 4, mode @ (0 | 3), 0, 0] if self.pid == oled::RECEIVER => {
+                (ChromaMode, Some(mode.into()))
+            }
+            [1, 15, 0x82, 0, 0, 0] if self.pid == oled::RECEIVER => (ChromaEffect, None),
+            [1, 15, 2, id @ (0..=3 | 8 | 12), 0, 0] if self.pid == oled::RECEIVER => {
+                (ChromaEffect, Some(id.into()))
+            }
             [1, 7, 0x90, 0, 0, 0] if k == Valkyrie => (Indicator, None),
             [1, 7, 16, b @ 1..=3, 0, 0] if k == Valkyrie => (Indicator, Some((b - 1).into())),
             [2, 7, 0x88, 0, 0, 0] if matches!(k, Airoha | Earbuds | Kuromi | Jolie) => {
@@ -463,10 +474,20 @@ impl Model {
                 Dnd if set => [2, 24, 5, 1, lo, 0],
                 Dnd => [1, 24, 133, 1, 0, 0],
                 Brightness => [3, 15, if set { 4 } else { 132 }, 1, 0, lo],
-                Indicator | Display(_) | Balance | ChromaEnabled => unreachable!(),
+                Indicator | Display(_) | Balance | ChromaEnabled | ChromaMode | ChromaEffect => {
+                    unreachable!()
+                }
             };
             wire[6..12].copy_from_slice(&args);
             wire[62] = xor(&wire[3..62]);
+        } else if cmd == ChromaMode {
+            // Mode targets the hub itself. Only the effect and pixel
+            // commands target its wireless headset.
+            wire[2] = 96;
+            wire[6] = 1 + u8::from(set);
+            wire[8] = if set { 4 } else { 0x84 };
+            wire[10] = raw as u8;
+            wire[62] = xor(&wire[..62]);
         } else if let Display(field) = cmd {
             wire[2] = 96;
             wire[7] = 23;
@@ -549,8 +570,9 @@ impl Model {
                 Indicator => 102,
                 Brightness => 65,
                 ChromaEnabled => 67,
+                ChromaEffect => 64,
                 Timeout => 44,
-                Silence | MicrophoneJack | Display(_) => unreachable!(),
+                Silence | MicrophoneJack | Display(_) | ChromaMode => unreachable!(),
             };
             if cmd == Cancellation && set {
                 wire[6] = 6;
@@ -626,6 +648,9 @@ impl Model {
             wire[..3] == [self.report_id(), 2, sent[2]],
             "Unexpected headset report, status or transaction"
         );
+        if cmd == ChromaMode {
+            return lighting::mode_reply(sent, wire);
+        }
         if let Assign(s @ (Setting::Dial | Setting::Cycle)) = cmd {
             return decode_oled(s, sent, wire);
         }
@@ -750,6 +775,7 @@ impl Model {
             Balance if b <= 20 => Ok(b.into()),
             SideLevel if b <= 15 => Ok(b.into()),
             Brightness => Ok(b.into()),
+            ChromaEffect if matches!(b, 0..=3 | 8 | 12) => Ok(b.into()),
             Indicator if b <= 2 => Ok(u16::from(b) + 1),
             Timeout if power::valid_silence_timeout(self.pid, u16::from(b) * 60) => {
                 Ok(u16::from(b) * 60)
@@ -811,7 +837,10 @@ impl Model {
             if wire[2] != sent[2] {
                 continue;
             }
-            if self.v4() || sent[7] == 23 {
+            if self.v4()
+                || sent[7] == 23
+                || self.pid == oled::RECEIVER && matches!(sent[7..9], [0, 4 | 0x84])
+            {
                 if wire[7..9] != sent[7..9] {
                     continue;
                 }
@@ -1238,6 +1267,9 @@ impl Model {
 impl Transport for Headset {
     fn send(&mut self, p: &[u8; 90]) -> Result<()> {
         ensure!(self.reply.is_none(), "Pending audio response");
+        if p[6..8] == [15, 3] {
+            return self.send_row(p);
+        }
         if matches!(p[6..8], [0, 0x87 | 0x93]) {
             self.reply = Some(if self.model.receiver_listing() {
                 let mut seq = self.seq;

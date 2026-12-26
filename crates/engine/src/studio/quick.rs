@@ -2,7 +2,7 @@
 //! temporary effect from verified output geometry. A controller streams
 //! all rows in one frame so mixing presets must preserve every active row.
 use super::*;
-use crate::catalog::{hanbo, presets, speakers::v2, strips};
+use crate::catalog::{PRODUCTS, hanbo, oled, presets, speakers::v2, strips};
 use crate::product::Preference;
 use anyhow::{Context, bail};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -14,7 +14,10 @@ pub struct Live {
 pub struct Area(pub [u8; 4]);
 pub const SIZE_KEYS: [&str; 4] = ["Left", "Top", "Right", "Bottom"];
 pub fn handles(pid: u16) -> bool {
-    strips::spec(pid).is_some() || pid == hanbo::PID || v2::lighting(pid)
+    strips::spec(pid).is_some() || separate_brightness(pid)
+}
+pub fn separate_brightness(pid: u16) -> bool {
+    matches!(pid, hanbo::PID | oled::RECEIVER) || v2::lighting(pid)
 }
 impl Area {
     pub fn rect(self, width: u32, height: u32) -> Result<[u32; 4]> {
@@ -62,11 +65,16 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
     };
     let effect = text("Quick Effect");
     let ambient = effect == "Ambient";
-    let direction = number("Wave Direction", 2);
+    let direction = if effect == "Wheel" {
+        number("Wheel Direction", 1)
+    } else {
+        number("Wave Direction", 2)
+    };
     let kind = match effect {
         "Static" | "Ambient" => Kind::Static,
         "Breathing" => Kind::Breathing,
         "Spectrum Cycling" => Kind::Spectrum,
+        "Wheel" => Kind::Wheel,
         "Wave" if matches!(direction, 7 | 8 | 11 | 12) => Kind::Wheel,
         "Wave" => Kind::Wave,
         "Starlight" => Kind::Starlight,
@@ -118,6 +126,7 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
         ]);
     }
     layer.motion.period = Some(match kind {
+        Kind::Wheel if effect == "Wheel" => 4000,
         Kind::Wave | Kind::Wheel => match number("Wave Rate", 33) {
             75 => 10000,
             55 => 6000,
@@ -147,7 +156,9 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
         },
         _ => 4000,
     });
-    if matches!(kind, Kind::Wave | Kind::Wheel) {
+    if effect == "Wheel" {
+        layer.reverse = direction == 2;
+    } else if matches!(kind, Kind::Wave | Kind::Wheel) {
         layer.reverse = matches!(direction, 1 | 6 | 7 | 12);
         layer.angle = match direction {
             3 => 270,
@@ -165,9 +176,9 @@ pub fn make<'a>(
     get: impl Fn(&str) -> Option<&'a Preference>,
 ) -> Result<Program> {
     ensure!(handles(pid), "Choose a compatible lighting device.");
-    let linked =
-        get(&presets::port_key(None, presets::LINK_PORTS)) != Some(&Preference::Toggle(false));
-    let output = Output::Product(pid);
+    let linked = pid == oled::RECEIVER
+        || get(&presets::port_key(None, presets::LINK_PORTS)) != Some(&Preference::Toggle(false));
+    let output = Output::Product(PRODUCTS.get(&pid).context("Unknown lighting target")?.model);
     let mut timeline = Timeline {
         level: 100,
         length: DURATION,

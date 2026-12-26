@@ -230,9 +230,11 @@ fn fixed(pid: u16) -> impl Iterator<Item = Control> {
         })
 }
 pub fn candidate(pid: u16) -> bool {
-    // The Nommo has stored brightness only. Never change it for an
-    // idle/display rule that requires the live selector.
-    !super::nommo::supported(pid) && (super::candidate(pid) || fixed(pid).next().is_some())
+    // The Nommo and Kraken hub expose stored brightness. Never change it
+    // for an idle/display rule that requires the live selector.
+    !super::nommo::supported(pid)
+        && pid != super::kraken::HUB
+        && (super::candidate(pid) || fixed(pid).next().is_some())
 }
 fn open_levels(pid: u16, routes: &radio::Routes) -> Result<Link> {
     ensure!(candidate(pid), "No live brightness route");

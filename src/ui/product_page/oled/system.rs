@@ -15,6 +15,19 @@ struct Token {
     field: Field,
 }
 impl Panel {
+    pub(super) fn for_device(pid: u16) -> Self {
+        // Match the hub's CPU / Memory tile. Both readings are available
+        // without optional temperature or GPU sensor providers.
+        if pid == oled::RECEIVER {
+            Self {
+                layout: Slides::basic(),
+                ..Self::default()
+            }
+        } else {
+            Self::default()
+        }
+    }
+
     pub(super) fn end_preview(&mut self) {
         self.sample = None;
         self.asked = false;
@@ -56,7 +69,7 @@ impl Panel {
                     origin: None,
                     field,
                 };
-                let r = ui.add(Button::new(field.name()).sense(Sense::click_and_drag()));
+                let r = ui.add(Button::new(tr(field.name())).sense(Sense::click_and_drag()));
                 r.dnd_set_drag_payload(token);
                 if r.clicked() {
                     change = Some((self.target, token));
@@ -74,7 +87,7 @@ impl Panel {
                             let id = i * 2 + j;
                             let r = ui.add_sized(
                                 [(w - ui.spacing().item_spacing.x) / 2., 54.],
-                                Button::selectable(self.target == id, field.name())
+                                Button::selectable(self.target == id, tr(field.name()))
                                     .sense(Sense::click_and_drag())
                                     .wrap(),
                             );
@@ -189,12 +202,12 @@ impl Panel {
                     continue;
                 }
                 let data = self.layout.text(f, v, t).unwrap_or_else(|| {
-                    if !missing.contains(&f.name()) {
-                        missing.push(f.name());
+                    if !missing.contains(&tr(f.name())) {
+                        missing.push(tr(f.name()));
                     }
                     tr("Unavailable").into()
                 });
-                cells.push(format!("{}   {data}", f.name()));
+                cells.push(format!("{}   {data}", tr(f.name())));
             }
             rows.push(trf!(
                 "Slide {0}     {1}",
@@ -277,6 +290,20 @@ impl Editor {
         self.audio.stop();
     }
 }
+#[test]
+fn kraken_hub_starts_with_the_advertised_readings_without_starting_a_monitor() {
+    let mut editor = Editor::default();
+    editor.device(oled::RECEIVER);
+    assert_eq!(editor.system.layout, Slides::basic());
+    assert!(editor.system.sample.is_none());
+    editor.system.layout.seconds = 10;
+    editor.device(oled::RECEIVER);
+    assert_eq!(editor.system.layout.seconds, 10);
+    editor.device(0x2b3);
+    assert_eq!(editor.system.layout, Slides::default());
+    assert!(editor.system.sample.is_none());
+}
+
 #[test]
 fn dropping_moves_readings_and_inserting_advances_to_the_next_slot() {
     let mut editor = Panel::default();

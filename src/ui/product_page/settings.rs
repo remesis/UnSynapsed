@@ -1076,9 +1076,7 @@ impl App {
             return;
         }
         let has_zones = self.live_lighting_zones(p.pid);
-        let special_brightness = crate::studio::quick::handles(p.pid)
-            && (p.pid == crate::catalog::hanbo::PID
-                || crate::catalog::speakers::v2::lighting(p.pid));
+        let special_brightness = crate::studio::quick::separate_brightness(p.pid);
         let inline_lighting_heading = section == "Lighting"
             && ((g.name == "Smart Dimming"
                 && adaptive::panel(p.pid, g.name)
@@ -1207,10 +1205,7 @@ impl App {
                 }
                 return;
             }
-            if g.name == "Brightness"
-                && (p.pid == crate::catalog::hanbo::PID
-                    || crate::catalog::speakers::v2::lighting(p.pid))
-            {
+            if g.name == "Brightness" && crate::studio::quick::separate_brightness(p.pid) {
                 self.product_controls(ui, p.pid, Some((section, g.name)));
                 return;
             }
@@ -1449,8 +1444,7 @@ impl App {
         let quick_lighting = (crate::catalog::scenes::candidate(p.pid)
             || crate::catalog::quick_lighting::matrix::supported(p.pid))
             && section == "Lighting"
-            && p.pid != crate::catalog::hanbo::PID
-            && !crate::catalog::speakers::v2::lighting(p.pid);
+            && !crate::studio::quick::separate_brightness(p.pid);
         let live = groups
             .iter()
             .any(|g| g.hardware.is_some() || screens::handles(p.pid, g.name))
