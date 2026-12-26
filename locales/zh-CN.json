@@ -5560,7 +5560,7 @@
   "On Press": "按下时",
   "On Release": "松开时",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "在 Wayland 下，请批准建议的配置文件、灯光或宏快捷键。只有宏需要控制键盘和指针。即使切换窗口，播放也会跟随当前焦点。",
-  "On Wayland, choose While running. Focus detection requires X11.": "在 Wayland 下请选择“运行时”。检测焦点需要 X11。",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "在 Wayland 上使用 Sway、Hyprland 或 niri 时，请选择“位于前台时”。如果无法识别程序，请选择“运行时”。本地输入配置文件需要 X11。",
   "On Wayland, choose one monitor for all Ambient effects, including in the tray. UnSynapsed uses only average colors and saves no images or permissions.": "在 Wayland 上，为所有环境光效果选择同一台显示器。即使应用已收至系统托盘，UnSynapsed 也仅使用平均颜色，不保存图像或授权信息。",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "在 Wayland 下，分层的“响应”效果需要读取所选键盘输入的权限",
   "On device": "设备当前设置",

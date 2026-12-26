@@ -706,6 +706,39 @@ mod tests {
             button_lease: None,
         })
     }
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_linked_release_revokes_all_leases_before_the_next_game() -> Result<()> {
+        let mut links = [
+            simulated_link("one")?,
+            simulated_link("two")?,
+            simulated_link("three")?,
+        ];
+        let path = links[1].path.clone();
+        for (i, session) in links.iter_mut().enumerate() {
+            let guard = (i == 0).then(super::super::windows::Guard::failed_release);
+            session.active = Some((
+                Target {
+                    window: i as u64 + 1,
+                    app: "game".into(),
+                },
+                guard,
+            ));
+            session.dpi_lease = Some(std::sync::Arc::new(()));
+            session.button_lease = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                true,
+            )));
+        }
+        let error = Session::select_link(&mut links, Some(&path)).unwrap_err();
+        assert_eq!(error.to_string(), "Failed release");
+        assert!(
+            links
+                .iter()
+                .all(|s| s.active.is_none() && s.dpi_lease.is_none() && s.button_lease.is_none())
+        );
+        assert_eq!(Session::select_link(&mut links, Some(&path))?, Some(1));
+        Ok(())
+    }
     #[test]
     fn alt_tab_releases_old_leases_before_switching_and_idle_never_rearms() -> Result<()> {
         let mut links = [simulated_link("a/game")?, simulated_link("b/game")?];
@@ -715,7 +748,7 @@ mod tests {
             // Simulate an X11 window ID and an AX process/window pair.
             // The full path disambiguates two identical executable names.
             let selected = Some(paths[from].as_path());
-            assert_eq!(Session::select_link(&mut links, selected), Some(from));
+            assert_eq!(Session::select_link(&mut links, selected)?, Some(from));
             links[from].active = Some((
                 Target {
                     app: "game".into(),
@@ -730,7 +763,7 @@ mod tests {
                 panic!()
             };
             for _ in 0..3 {
-                assert_eq!(Session::select_link(&mut links, selected), Some(from));
+                assert_eq!(Session::select_link(&mut links, selected)?, Some(from));
                 assert!(buttons.upgrade().is_some() && dpi.upgrade().is_some());
                 assert!(links[from].local_buttons().is_none());
                 assert!(links[from].local_sensitivity(None).is_none());
@@ -739,7 +772,7 @@ mod tests {
             links[from].typing = from == 1;
             let next = 1 - from;
             assert_eq!(
-                Session::select_link(&mut links, Some(&paths[next])),
+                Session::select_link(&mut links, Some(&paths[next]))?,
                 Some(next)
             );
             assert!(links.iter().all(|s| s.active.is_none()));
@@ -757,7 +790,7 @@ mod tests {
             ));
             let (_, previous) = links[0].local_buttons().unwrap().focus.unwrap();
             for _ in 0..3 {
-                assert_eq!(Session::select_link(&mut links, path), None);
+                assert_eq!(Session::select_link(&mut links, path)?, None);
                 assert!(previous.upgrade().is_none());
                 assert!(links.iter_mut().all(|s| !s.active()
                     && s.local_buttons().is_none()
@@ -790,7 +823,7 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::Release);
         let (_, refocused) = s.local_buttons().unwrap().focus.unwrap();
         assert!(refocused.upgrade().is_some() && buttons.upgrade().is_none());
-        s.release_focus();
+        s.release_focus()?;
         assert!(refocused.upgrade().is_none() && dpi.upgrade().is_none());
         s.active = Some((target, None));
         let (_, next) = s.local_buttons().unwrap().focus.unwrap();

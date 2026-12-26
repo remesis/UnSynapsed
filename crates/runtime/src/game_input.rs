@@ -303,17 +303,18 @@ impl Session {
     pub fn typing_requested(&self) -> bool {
         self.stream.as_ref().is_some_and(|s| s.toggle_pending())
     }
-    pub fn set_typing(&mut self, on: bool) {
+    pub fn set_typing(&mut self, on: bool) -> Result<()> {
         if !typing::supported(self.pid) {
-            return;
+            return Ok(());
         }
         if self.typing != on || self.typing_requested() {
             if let Some(stream) = &self.stream {
                 stream.type_instead(on);
             }
-            self.release_focus();
+            self.release_focus()?;
             self.typing = on;
         }
+        Ok(())
     }
     pub fn testing(&self) -> Option<Vec<(String, bool, u16)>> {
         self.stream.as_ref().and_then(stream::Stream::testing)
@@ -326,31 +327,46 @@ impl Session {
     /// Drop old guards and live leases before installing any new mapping,
     /// including when tabbing backwards. The UI's active indicator also
     /// depends on typing mode and cannot tell us which leases are held.
-    pub fn select_link(sessions: &mut [Self], focus: Option<&std::path::Path>) -> Option<usize> {
+    pub fn select_link(
+        sessions: &mut [Self],
+        focus: Option<&std::path::Path>,
+    ) -> Result<Option<usize>> {
         let selected = focus.and_then(|path| {
             sessions
                 .iter()
                 .position(|s| crate::programs::same_path(path, &s.path))
         });
+        // End all old assignments before accepting an input for another
+        // program. One declined release must not strand other sessions.
+        let mut result = Ok(());
         for (i, session) in sessions.iter_mut().enumerate() {
             if selected != Some(i) {
-                session.release_focus();
+                result = result.and(session.release_focus());
             }
         }
-        selected
+        if result.is_err()
+            && let Some(active) = selected
+        {
+            result = result.and(sessions[active].release_focus());
+        }
+        result.map(|_| selected)
     }
-    pub fn release_focus(&mut self) {
+    pub fn release_focus(&mut self) -> Result<()> {
         self.dpi_lease = None;
         self.button_lease = None;
-        self.active = None;
+        let result = match self.active.take() {
+            Some((_, Some(mut guard))) => guard.finish(),
+            _ => Ok(()),
+        };
         self.legacy = None;
+        result
     }
     pub fn stop(&mut self) -> Result<()> {
-        self.release_focus();
+        let released = self.release_focus();
         if let Some(mut stream) = self.stream.take() {
-            stream.stop()?;
+            return released.and(stream.stop());
         }
-        Ok(())
+        released
     }
     pub fn local_sensitivity(
         &mut self,
@@ -411,7 +427,7 @@ impl Session {
             if let Some(s) = &mut self.stream {
                 s.poll(None, true)?;
             }
-            self.release_focus();
+            self.release_focus()?;
         }
         let Some(target) = crate::foreground::target().filter(|t| t.matches_program(&self.path))
         else {

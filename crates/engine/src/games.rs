@@ -13,6 +13,8 @@ use std::{
 pub mod installed;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 /// A named, local input profile is separate from an onboard slot.
 /// Only an explicit review of an exact program and input plan grants playback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,13 +125,14 @@ impl Game {
     pub fn local_inputs(&self) -> impl Iterator<Item = &LocalKeys> {
         self.keyboard.iter().chain(&self.mouse)
     }
+    fn has_outputs(&self) -> bool {
+        !self.devices.is_empty()
+            || !self.scenes.is_empty()
+            || !self.profile_lighting.is_empty()
+            || !self.audio.is_empty()
+    }
     pub fn linked(&self) -> bool {
-        !self.removed
-            && (!self.devices.is_empty()
-                || !self.scenes.is_empty()
-                || !self.profile_lighting.is_empty()
-                || !self.audio.is_empty()
-                || self.local_inputs().next().is_some())
+        !self.removed && (self.has_outputs() || self.local_inputs().next().is_some())
     }
     pub fn executable(&self, name: &str) -> String {
         self.program

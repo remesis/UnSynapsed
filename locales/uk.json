@@ -5560,7 +5560,7 @@
   "On Press": "Під час натискання",
   "On Release": "Після відпускання",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "У Wayland дозвольте запропоновані сполучення клавіш для профілів, підсвічування або макросів. Керування клавіатурою та вказівником потрібне лише макросам. Коли ви перемикаєте вікна, відтворення переходить до активного вікна.",
-  "On Wayland, choose While running. Focus detection requires X11.": "У Wayland виберіть «Поки запущено». Для визначення активного вікна потрібен X11.",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "У Wayland із Sway, Hyprland або niri виберіть «На передньому плані». Якщо програму неможливо визначити, виберіть «Поки запущено». Для локальних профілів введення потрібен X11.",
   "On Wayland, choose one monitor for all Ambient effects, including in the tray. UnSynapsed uses only average colors and saves no images or permissions.": "У Wayland виберіть один монітор для всіх ефектів «Фонове підсвічування». Навіть коли застосунок згорнуто в трей, UnSynapsed використовує лише середні значення кольорів і не зберігає зображень чи дозволів.",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "У Wayland для ефекту «Реактивний» на шарі потрібен доступ до читання даних із вибраної клавіатури",
   "On device": "На пристрої",

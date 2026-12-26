@@ -213,6 +213,11 @@ impl WindowKeys {
         Ok(true)
     }
     fn run(mut self, rx: mpsc::Receiver<()>) -> Result<()> {
+        let result = self.listen(rx);
+        self.pairs.routing.finish()?;
+        result
+    }
+    fn listen(&mut self, rx: mpsc::Receiver<()>) -> Result<()> {
         let mut heartbeat = Instant::now();
         let mut check = Instant::now();
         loop {
@@ -241,7 +246,7 @@ impl WindowKeys {
                 _ => {}
             }
         }
-        self.pairs.routing.finish()
+        Ok(())
     }
 }
 // A secondary button can be forwarded while another button owns the grab.
@@ -356,7 +361,7 @@ impl Guard {
             thread: Some(handle),
         })
     }
-    fn stop(&mut self) -> Result<()> {
+    pub(super) fn finish(&mut self) -> Result<()> {
         self.ping.take();
         if let Some(t) = self.thread.take() {
             t.join()
@@ -373,13 +378,13 @@ impl Guard {
             }
             return Ok(true);
         }
-        self.stop()?;
+        self.finish()?;
         Ok(false)
     }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.stop();
+        let _ = self.finish();
     }
 }
 

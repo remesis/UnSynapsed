@@ -14,6 +14,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use switching::{Origin, Selection};
 
+#[cfg(any(test, target_os = "linux"))]
+fn wayland_hint(ui: &mut Ui) {
+    caption(
+        ui,
+        tr(
+            "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.",
+        ),
+    );
+}
+
 #[derive(Default)]
 struct Draft {
     name: String,
@@ -36,6 +46,8 @@ pub(super) struct State {
     monitor: Monitor,
     active: Vec<String>,
     focus_poll: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    wayland: crate::games::wayland::Focus,
     pub(super) focus: Option<std::path::PathBuf>,
     audio_game: bool,
     presets: crate::catalog::game_audio::Request,
@@ -50,10 +62,25 @@ pub(super) struct State {
     overridden: BTreeMap<u16, BTreeSet<String>>,
 }
 impl State {
-    fn sample_focus(&mut self, ctx: &Context, games: &crate::games::Games) {
+    fn sample_focus(
+        &mut self,
+        ctx: &Context,
+        games: &crate::games::Games,
+        _wake: &crate::wake::Wake,
+    ) {
         let needed = games
             .values()
             .any(|g| !g.removed && (g.while_focused || g.local_inputs().next().is_some()));
+        #[cfg(target_os = "linux")]
+        if crate::foreground::LINUX_SESSION.wayland {
+            // Compositor events select saved output links only. They cannot
+            // validate the window on each local input event like native X11.
+            self.focus = None;
+            // Keep one last cleanup pass when the final link is removed.
+            self.focus_poll = needed.then(Instant::now);
+            self.active = self.wayland.active(_wake, games, &self.monitor.running);
+            return;
+        }
         if needed {
             let interval = Duration::from_millis(120);
             ctx.request_repaint_after(interval);
@@ -289,7 +316,7 @@ impl App {
         if let Some(delay) = self.games.monitor.interval() {
             ctx.request_repaint_after(delay);
         }
-        self.games.sample_focus(ctx, games);
+        self.games.sample_focus(ctx, games, &self.wake);
         if self.assignment_pending()
             || self.games.monitor.failed
             || self.macro_update_open()
@@ -576,8 +603,9 @@ impl App {
                         ui.selectable_value(&mut d.rule.while_focused, true, tr("While focused"));
                         ui.selectable_value(&mut d.rule.while_focused, false, tr("While running"));
                     });
-                    if cfg!(target_os = "linux") {
-                        caption(ui, tr("On Wayland, choose While running. Focus detection requires X11."));
+                    #[cfg(target_os = "linux")]
+                    if crate::foreground::LINUX_SESSION.wayland {
+                        wayland_hint(ui);
                     }
                     if !choices.is_empty() || !d.rule.devices.is_empty() {
                         caption(ui, tr("Optional. Select an existing slot and restore the previous one afterward unless you switch manually."));
@@ -760,6 +788,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wayland_hint_wraps_with_the_actual_timing_labels_in_every_language() {
+        for &language in Language::ALL {
+            language.activate();
+            let ctx = Context::default();
+            configure(&ctx);
+            for scale in [1., 1.5] {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(280., 300.))),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let frame = crate::ui::offscreen_frame(&ctx, input, wayland_hint);
+                let label = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(t) if t.galley.text().contains("Hyprland") => Some(t),
+                        _ => None,
+                    })
+                    .unwrap();
+                for name in [
+                    tr("While focused"),
+                    tr("While running"),
+                    "X11",
+                    "Sway",
+                    "niri",
+                ] {
+                    assert!(label.galley.text().contains(name), "{language:?} {name}");
+                }
+                assert!(!label.galley.elided);
+                assert!(label.visual_bounding_rect().right() <= 282., "{language:?}");
+            }
+        }
+    }
     fn pick(id: u8) -> Selection {
         Selection {
             model: WIRED,

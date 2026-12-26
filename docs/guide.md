@@ -338,7 +338,11 @@ If you remove the profile open in the dedicated mouse or dock editor, that edito
 
 Use a different set of buttons in each program, even if your device has no free onboard slots.
 
-On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable. On Wayland choose **While running** for supported links. Focus changes require X11.
+On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable.
+
+**Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. For a Naga V3 Pro, save each profile to a different mouse slot first. In **Linked Games**, choose the game’s full executable path and the saved slot under **Onboard profiles, audio and lighting**. Choose **While focused** and save. Switching to an unrelated window restores the previous slot unless you switched manually.
+
+UnSynapsed uses the compositor’s local connection to identify the focused process. If that connection is unavailable, the desktop reports no usable process ID, or you use another Wayland compositor, choose **While running** to switch on launch and restore on exit. Local key and mouse remapping on Linux still requires X11.
 
 1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
 2. In **Linked Games**, add or edit a program. Use **Browse** to open the system file picker, including other drives, or choose the executable under **Running programs**. Select the program that owns the game window.
@@ -354,7 +358,7 @@ Existing links need one initial review. UnSynapsed remembers a fingerprint of th
 
 Supported numbered side buttons use the mouse’s live assignments while the program has focus. For example, mapping side button 2 to 4 leaves the keyboard’s 2 key alone. On focus loss, UnSynapsed restores the previous assignments if the plate, slot and live values still match.
 
-Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. Linux requires a local X11 session for focus detection.
+Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. On Linux, these software mappings require a local X11 session.
 
 **Older BlackWidow keyboards** · Save key assignments in **Customize**, link the keyboard profile to a program and keep UnSynapsed running. The full-size `011A` and `011B` models also have M1–M5. On systems that need it, UnSynapsed temporarily switches the keyboard to a mode that sends F13–F17 while the linked window has focus. Fn shortcuts may change during that time. The `011C` Tournament Edition has no macro column.
 

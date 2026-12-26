@@ -121,8 +121,12 @@ impl App {
                 }
                 self.notify_typing(pid, label);
             }
-            if let Some(s) = &mut self.game_keys.armed {
-                s.set_typing(typing);
+            if let Some(s) = &mut self.game_keys.armed
+                && let Err(e) = s.set_typing(typing)
+            {
+                self.stop_local_keys();
+                self.info(format!("Local key playback stopped. {e:#}"));
+                return;
             }
         }
         let delay = Duration::from_millis(120);
@@ -134,8 +138,8 @@ impl App {
         if let Some(session) = self.game_keys.armed.as_mut()
             && let Err(e) = session.poll()
         {
-            self.game_keys.armed = None;
             self.info(format!("Local key playback stopped. {e:#}"));
+            self.stop_local_keys();
         }
     }
     pub(in crate::ui) fn game_key_status(&mut self, ui: &mut Ui) {

@@ -5560,7 +5560,7 @@
   "On Press": "押したとき",
   "On Release": "離したとき",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "Wayland では、プロファイル、ライティング、マクロ用に提案されたショートカットを許可してください。キーボードとポインターの操作権限が必要なのはマクロだけです。ウィンドウを切り替えると、再生先もアクティブなウィンドウに切り替わります。",
-  "On Wayland, choose While running. Focus detection requires X11.": "Wayland では「実行中」を選択してください。フォーカス検出には X11 が必要です。",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "Wayland で Sway、Hyprland、niri を使用する場合は「最前面のとき」を選びます。プログラムを識別できない場合は「実行中」を選んでください。ローカル入力プロファイルには X11 が必要です。",
   "On Wayland, choose one monitor for all Ambient effects, including in the tray. UnSynapsed uses only average colors and saves no images or permissions.": "Wayland では、すべてのアンビエント効果に使うモニターを 1 台選択します。アプリがタスクトレイにあるときも、UnSynapsed は平均色のみを使用し、画像や許可情報は保存しません。",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "Wayland で「リアクティブ」をレイヤーとして使用するには、選択したキーボードの入力を読み取る権限が必要です",
   "On device": "デバイス本体",

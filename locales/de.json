@@ -5560,7 +5560,7 @@
   "On Press": "Beim Drücken",
   "On Release": "Beim Loslassen",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "Unter Wayland die vorgeschlagenen Tastenkürzel für Profile, Beleuchtung oder Makros genehmigen. Nur Makros benötigen die Steuerung von Tastatur und Zeiger. Die Wiedergabe folgt auch beim Fensterwechsel dem aktiven Fenster.",
-  "On Wayland, choose While running. Focus detection requires X11.": "Wählen Sie unter Wayland „Während der Ausführung“. Die Fokuserkennung erfordert X11.",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "Wählen Sie unter Wayland für Sway, Hyprland oder niri „Im Vordergrund“. Wenn sich das Programm nicht erkennen lässt, wählen Sie „Während der Ausführung“. Lokale Eingabeprofile benötigen X11.",
   "On Wayland, choose one monitor for all Ambient effects, including in the tray. UnSynapsed uses only average colors and saves no images or permissions.": "Wählen Sie unter Wayland einen Bildschirm für alle Umgebungseffekte aus, auch wenn die App im Infobereich läuft. UnSynapsed verwendet nur durchschnittliche Farbwerte und speichert weder Bilder noch Berechtigungen.",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "Unter Wayland benötigt der Ebeneneffekt „Reaktiv“ Lesezugriff auf die Eingaben der ausgewählten Tastatur",
   "On device": "Auf dem Gerät",

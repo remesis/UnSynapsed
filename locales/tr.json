@@ -5560,7 +5560,7 @@
   "On Press": "Basıldığında",
   "On Release": "Bırakıldığında",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "Wayland’da profil, aydınlatma veya makrolar için önerilen kısayolları onaylayın. Yalnızca makrolar klavye ve işaretçi denetimi gerektirir. Pencere değiştirseniz bile oynatma odaktaki pencereyi izler.",
-  "On Wayland, choose While running. Focus detection requires X11.": "Wayland’da “Çalışırken” seçeneğini kullanın. Odak algılama için X11 gerekir.",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "Wayland’da Sway, Hyprland veya niri kullanıyorsanız “Ön plandayken” seçeneğini belirleyin. Program tanımlanamıyorsa “Çalışırken” seçeneğini belirleyin. Yerel giriş profilleri için X11 gerekir.",
   "On Wayland, choose one monitor for all Ambient effects, including in the tray. UnSynapsed uses only average colors and saves no images or permissions.": "Wayland’da tüm Ortam efektleri için tek bir ekran seçin. Uygulama sistem tepsisindeyken de UnSynapsed yalnızca ortalama renkleri kullanır, görüntüleri veya izinleri kaydetmez.",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "Wayland’da katmanlı Tepkisel efekti, seçili klavyenin girişlerini okuma izni gerektirir",
   "On device": "Cihazda",

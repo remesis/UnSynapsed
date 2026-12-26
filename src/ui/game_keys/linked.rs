@@ -345,9 +345,25 @@ impl App {
         if self.game_keys.linked.is_empty() {
             return;
         }
+        self.retain_input_links(|app, s| app.armed_key_link(s, true));
+    }
+    fn retain_input_links(&mut self, keep: impl Fn(&Self, &Session) -> bool) {
         let mut sessions = std::mem::take(&mut self.game_keys.linked);
-        sessions.retain(|s| self.armed_key_link(s, true));
+        sessions.retain_mut(|session| {
+            if keep(self, session) {
+                return true;
+            }
+            if let Err(e) = session.stop() {
+                self.info(format!("Local key playback stopped. {e:#}"));
+            }
+            false
+        });
         self.game_keys.linked = sessions;
+    }
+    fn pause_input_links(&mut self) {
+        if let Err(e) = Session::select_link(&mut self.game_keys.linked, None) {
+            self.info(format!("Local key playback stopped. {e:#}"));
+        }
     }
     fn linked_permitted(&self) -> bool {
         self.game_keys.armed.is_none()
@@ -435,9 +451,7 @@ impl App {
     pub(in crate::ui) fn disconnect_linked_inputs(&mut self, pid: u16) {
         // Cancel queued focus leases even if the same PID is already back
         // in the new inventory. Remembered links will recheck their plan.
-        self.game_keys
-            .linked
-            .retain(|s| s.pid != pid && !s.config.includes(pid));
+        self.retain_input_links(|_, s| s.pid != pid && !s.config.includes(pid));
     }
     pub(super) fn poll_linked_keys(&mut self, ctx: &Context) {
         if self.games.focus.is_none() {
@@ -453,9 +467,7 @@ impl App {
             self.game_keys.failed_link = None;
         }
         if self.linked_inputs_paused() {
-            for s in &mut self.game_keys.linked {
-                s.release_focus();
-            }
+            self.pause_input_links();
             return;
         }
         let enabled = self.linked_permitted();
@@ -472,7 +484,16 @@ impl App {
             self.restore_focused_link();
         }
         let mut sessions = std::mem::take(&mut self.game_keys.linked);
-        let active = Session::select_link(&mut sessions, self.games.focus.as_deref());
+        let active = match Session::select_link(&mut sessions, self.games.focus.as_deref()) {
+            Ok(active) => active,
+            Err(e) => {
+                // No foreground program can inherit another profile's held
+                // keys. Do not arm a replacement in the same poll.
+                self.game_keys.linked = sessions;
+                self.info(format!("Local key playback stopped. {e:#}"));
+                return;
+            }
+        };
         for (i, mut s) in sessions.into_iter().enumerate() {
             let focused = active == Some(i);
             if !enabled || !self.armed_key_link(&s, focused) {
@@ -499,7 +520,8 @@ impl App {
             }
             if focused && let Err(e) = s.poll() {
                 self.game_keys.failed_link = Some(s.game.clone());
-                self.info(format!("Local key playback stopped. {e:#}"))
+                let error = s.stop().err().unwrap_or(e);
+                self.info(format!("Local key playback stopped. {error:#}"))
             } else {
                 if focused
                     && let Some(request) = s.local_buttons()
@@ -534,7 +556,7 @@ impl App {
         {
             return;
         }
-        self.game_keys.linked.retain(|s| s.game != id);
+        self.retain_input_links(|_, s| s.game != id);
         self.game_keys.retry_link = None;
         self.game_keys.failed_link = None;
     }
@@ -551,9 +573,7 @@ impl App {
                 .changed()
             && self.pause_linked_inputs(paused)
         {
-            for s in &mut self.game_keys.linked {
-                s.release_focus();
-            }
+            self.pause_input_links();
             self.game_keys.failed_link = None;
         }
         let mut drop = None;

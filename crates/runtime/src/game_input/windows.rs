@@ -354,7 +354,7 @@ impl Guard {
         }
         Ok(guard)
     }
-    fn finish(&mut self) -> Result<()> {
+    pub(super) fn finish(&mut self) -> Result<()> {
         self.ping.take();
         if let Some(thread) = self.join.take() {
             thread
@@ -362,6 +362,13 @@ impl Guard {
                 .map_err(|_| anyhow::anyhow!("Game input thread stopped"))??;
         }
         Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn failed_release() -> Self {
+        Self {
+            ping: None,
+            join: Some(thread::spawn(|| bail!("Failed release"))),
+        }
     }
     pub(super) fn running(&mut self) -> Result<bool> {
         if self.join.as_ref().is_some_and(|j| !j.is_finished()) {
