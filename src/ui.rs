@@ -147,6 +147,7 @@ pub struct App {
     devices: units::Navigation,
     tray: Option<crate::tray::Tray>,
     notices: notifications::State,
+    temperatures: crate::catalog::system::cooling::TemperatureHistory,
     exit_after_io: bool,
     close_after_edits: bool,
     closing: bool,
@@ -257,6 +258,10 @@ impl App {
         }
         a
     }
+    fn poll_temperatures(&mut self, ctx: &Context) {
+        ctx.request_repaint_after(self.temperatures.poll(&self.wake));
+    }
+
     fn workspace(ctx: &Context) -> Self {
         Self::with_art(ctx, art::Artwork::load(ctx))
     }
@@ -274,6 +279,7 @@ impl App {
             playback_errors: Default::default(),
             tray: None,
             notices: Default::default(),
+            temperatures: Default::default(),
             exit_after_io: false,
             close_after_edits: false,
             closing: false,

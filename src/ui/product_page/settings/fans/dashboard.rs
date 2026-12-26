@@ -1,5 +1,6 @@
 //! Cooling pad dashboard. Only the parent dispatches reviewed device actions.
 use super::*;
+use crate::catalog::system::cooling::TemperatureHistory;
 use std::time::Instant;
 
 const LIME: Color32 = Color32::from_rgb(116, 235, 98);
@@ -7,7 +8,6 @@ const ICE: Color32 = Color32::from_rgb(92, 202, 255);
 const MUTE: Color32 = Color32::from_rgb(164, 173, 177);
 const LINE: Color32 = Color32::from_gray(53);
 const WHITE: Color32 = Color32::from_gray(242);
-type Samples = Vec<(Instant, [Option<u16>; 2])>;
 
 fn panel(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     Frame::new()
@@ -86,14 +86,12 @@ fn gauge(ui: &mut Ui, current: Option<Reading>) {
         MUTE,
     );
 }
-fn temperatures(ui: &mut Ui, history: &Samples) {
+fn temperatures(ui: &mut Ui, history: &TemperatureHistory) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 198.), Sense::hover());
     let p = ui.painter();
     let now = Instant::now();
-    let values = history
-        .last()
-        .filter(|(t, _)| t.elapsed().as_secs() < 8)
-        .map_or([None, None], |s| s.1);
+    let latest = history.latest();
+    let values = [latest.cpu, latest.gpu];
     let plot = Rect::from_min_max(rect.min + vec2(0., 74.), rect.max - vec2(36., 22.));
     for c in [20, 40, 60, 80, 100] {
         let y = plot.bottom() - (c - 20) as f32 / 100. * plot.height();
@@ -114,7 +112,8 @@ fn temperatures(ui: &mut Ui, history: &Samples) {
         let v = values[i].map_or_else(|| "—".into(), |n| format!("{:.1} °C", f32::from(n) / 10.));
         text(p, at + vec2(0., 23.), Align2::LEFT_TOP, v, 27., WHITE);
         let mut prev: Option<(Pos2, f32)> = None;
-        for (t, pair) in history {
+        for (t, pair) in history.samples() {
+            let pair = [pair.cpu, pair.gpu];
             let age = now.saturating_duration_since(*t).as_secs_f32();
             let Some(n) = pair[i].filter(|_| age <= 120.) else {
                 prev = None;
@@ -152,12 +151,12 @@ fn temperatures(ui: &mut Ui, history: &Samples) {
         MUTE,
     );
 }
-pub(super) fn overview(ui: &mut Ui, current: Option<Reading>, connected: bool) {
-    // Only macOS samples temperatures outside a running curve.
-    #[cfg(all(target_os = "macos", not(test)))]
-    let samples = Some(if connected { history(ui) } else { vec![] });
-    #[cfg(any(not(target_os = "macos"), test))]
-    let samples: Option<Samples> = cfg!(test).then(Vec::new);
+pub(super) fn overview(
+    ui: &mut Ui,
+    current: Option<Reading>,
+    connected: bool,
+    samples: Option<&TemperatureHistory>,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(tr("Fan control"))
@@ -180,14 +179,14 @@ pub(super) fn overview(ui: &mut Ui, current: Option<Reading>, connected: bool) {
         Some(samples) if ui.available_width() > 690. => {
             ui.columns(2, |cols| {
                 panel(&mut cols[0], |ui| gauge(ui, current));
-                panel(&mut cols[1], |ui| temperatures(ui, &samples));
+                panel(&mut cols[1], |ui| temperatures(ui, samples));
             });
         }
         samples => {
             panel(ui, |ui| gauge(ui, current));
             if let Some(samples) = samples {
                 ui.add_space(6.);
-                panel(ui, |ui| temperatures(ui, &samples));
+                panel(ui, |ui| temperatures(ui, samples));
             }
         }
     }
@@ -341,13 +340,6 @@ pub(super) fn controls(ui: &mut Ui, program: &mut Program, current: Option<Readi
         }
     }
     ui.add_space(8.);
-}
-
-#[cfg(all(target_os = "macos", not(test)))]
-fn history(ui: &mut Ui) -> Samples {
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs(2));
-    crate::tray::temperature_history()
 }
 
 #[cfg(test)]

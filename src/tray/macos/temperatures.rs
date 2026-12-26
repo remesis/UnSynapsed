@@ -1,8 +1,6 @@
-//! CPU and GPU temperatures beside the menu bar icon. One background thread
-//! samples the sensors for the menu bar and the Performance chart.
-//! AppKit objects stay on the main thread even when the window is hidden.
+//! Optional macOS status item rendering. The UI supplies fresh readings.
+//! All AppKit objects stay on the main thread, including during notices.
 use super::*;
-use crate::catalog::system::cooling::{mac_sample, profile::Sensor};
 use block2::RcBlock;
 use objc2::runtime::{AnyObject, Bool};
 use objc2_app_kit::{
@@ -11,33 +9,8 @@ use objc2_app_kit::{
     NSImageCacheMode, NSStringDrawing, NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect};
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
-};
-
 /// CPU and GPU in tenths of a degree.
 pub(super) type Pair = [Option<u16>; 2];
-const EVERY: Duration = Duration::from_secs(2);
-const KEEP: Duration = Duration::from_secs(120);
-
-struct Display {
-    status: Retained<NSStatusItem>,
-    icon: Retained<NSImage>,
-    samples: Vec<(Instant, Pair)>,
-    notice: bool,
-    /// A Mac without readable sensors keeps the plain icon.
-    supported: bool,
-    alive: Arc<AtomicBool>,
-}
-thread_local! {
-    static DISPLAY: RefCell<Option<Display>> = const { RefCell::new(None) };
-}
-/// The last two minutes, for the Performance page.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn history() -> Vec<(Instant, Pair)> {
-    DISPLAY.with_borrow(|v| v.as_ref().map(|d| d.samples.clone()).unwrap_or_default())
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Heat {
@@ -133,80 +106,31 @@ fn image(icon: &Retained<NSImage>, pair: Pair) -> Retained<NSImage> {
     image
 }
 
-impl Display {
-    fn paint(&self) {
-        if self.notice || !self.supported {
-            return;
+impl Platform {
+    pub fn set_temperatures(&self, pair: Pair) {
+        if self.temperatures.replace(pair) != pair && !self.showing_notice.get() {
+            self.paint_icon();
         }
-        let Some(button) = MainThreadMarker::new().and_then(|mtm| self.status.button(mtm)) else {
+    }
+
+    pub(super) fn paint_icon(&self) {
+        let Some(button) = self.status.button(self.mtm) else {
             return;
         };
-        let pair = self
-            .samples
-            .last()
-            .filter(|(t, _)| t.elapsed() < EVERY * 3)
-            .map_or([None, None], |(_, v)| *v);
-        self.status.setLength(NSVariableStatusItemLength);
+        let pair = self.temperatures.get();
         button.setTitle(&NSString::from_str(""));
         button.setImagePosition(NSCellImagePosition::ImageOnly);
-        button.setImage(Some(&image(&self.icon, pair)));
-        let details = NSString::from_str(&details(pair));
-        button.setToolTip(Some(&details));
-        button.setAccessibilityLabel(Some(&details));
-    }
-}
-/// A notice borrows the item. Readings return once it clears.
-pub(super) fn notice(active: bool) {
-    DISPLAY.with_borrow_mut(|slot| {
-        if let Some(d) = slot {
-            d.notice = active;
-            d.paint();
-        }
-    });
-}
-pub(super) fn start(status: &Retained<NSStatusItem>, icon: &Retained<NSImage>) {
-    let alive = Arc::new(AtomicBool::new(true));
-    DISPLAY.set(Some(Display {
-        status: status.clone(),
-        icon: icon.clone(),
-        samples: vec![],
-        notice: false,
-        supported: false,
-        alive: alive.clone(),
-    }));
-    let _ = std::thread::Builder::new()
-        .name("mac-temperatures".into())
-        .spawn(move || {
-            let mut supported = false;
-            while alive.load(Ordering::Relaxed) {
-                let v = mac_sample(Sensor::Both);
-                let pair = [v.cpu, v.gpu];
-                supported |= pair != [None, None];
-                if !supported {
-                    // Look again later without searching for sensors constantly.
-                    std::thread::park_timeout(Duration::from_secs(60));
-                    continue;
-                }
-                let (stamp, token) = (Instant::now(), alive.clone());
-                dispatch2::DispatchQueue::main().exec_async(move || {
-                    DISPLAY.with_borrow_mut(|slot| {
-                        if let Some(d) = slot
-                            && Arc::ptr_eq(&d.alive, &token)
-                        {
-                            d.supported = true;
-                            d.samples.retain(|(t, _)| t.elapsed() < KEEP);
-                            d.samples.push((stamp, pair));
-                            d.paint();
-                        }
-                    });
-                });
-                std::thread::sleep(EVERY);
-            }
-        });
-}
-pub(super) fn stop() {
-    if let Some(d) = DISPLAY.take() {
-        d.alive.store(false, Ordering::Relaxed);
+        let label = if pair == [None, None] {
+            self.status.setLength(26.);
+            button.setImage(Some(&self.icon));
+            NSString::from_str("UnSynapsed")
+        } else {
+            self.status.setLength(NSVariableStatusItemLength);
+            button.setImage(Some(&image(&self.icon, pair)));
+            NSString::from_str(&details(pair))
+        };
+        button.setToolTip(Some(&label));
+        button.setAccessibilityLabel(Some(&label));
     }
 }
 

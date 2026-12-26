@@ -209,7 +209,25 @@ impl App {
         }
         let idle = self.pending.is_none() && self.confirmation.is_none();
         if pid == PAD {
-            dashboard::overview(ui, current, connected);
+            let visible = connected
+                && !self.stopped
+                && !self.closing
+                && ui.is_visible()
+                && ui.input(|i| i.viewport().visible() != Some(false));
+            if visible {
+                self.poll_temperatures(ui.ctx());
+            }
+            let reported = session
+                .as_ref()
+                .and_then(|s| s.reported.get(&port))
+                .copied()
+                .or(current);
+            dashboard::overview(
+                ui,
+                reported,
+                connected,
+                visible.then_some(&self.temperatures),
+            );
         }
         ui.push_id(channel_key, |ui| {
             ui.add_enabled_ui(pid != PAD || !connected || idle, |ui| {

@@ -595,7 +595,9 @@ If the device is busy, close other device controllers and reconnect it. Check th
 
 ### macOS temperatures
 
-On Apple Silicon, the menu bar item shows average CPU and GPU core temperatures and refreshes every two seconds. Readings turn orange from 80 °C and red from 95 °C. Hover for tenths of a degree. **Performance** charts the last two minutes for the Laptop Cooling Pad, and its fan curves can use the same sensors. The app reads the sensors without elevated access and never writes to them. If a Mac doesn’t report recognized core sensors, the menu bar keeps the plain icon.
+On Apple Silicon, turn on **Settings → UnSynapsed → Notifications → Show CPU and GPU temperatures in the menu bar** to keep reading temperatures while the window is hidden. This setting is off by default. The menu bar refreshes every two seconds, with orange numbers from 80 °C and red from 95 °C. Hover for tenths of a degree. When neither sensor is available the regular icon returns.
+
+UnSynapsed reads the system management controller without elevated access. It displays the CPU die average where available, otherwise the reported die maximum or an estimate from active core sensors. The GPU value averages active GPU sensors. A reviewed Smart Fan Curve uses the CPU die maximum or the hottest active GPU sensor for the selected source. An estimate cannot drive a curve. If a required reading fails, the session stops and attempts to restore the previous fan setting.
 
 ### Linux device permissions
 
