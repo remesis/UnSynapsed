@@ -1,5 +1,7 @@
 //! USB feature reports. All transfers for a session run on one worker thread.
 pub mod commands;
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) mod macos;
 use crate::model::*;
 #[cfg(not(target_os = "macos"))]
 use anyhow::Context;

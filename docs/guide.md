@@ -648,9 +648,16 @@ Use a normal `cargo build` or `cargo run` to launch the app. Building every targ
 
 ### macOS device access
 
-Start UnSynapsed as your normal user, without `sudo`. If macOS denies access, check **System Settings → Privacy & Security → Input Monitoring**. [Apple explains what this permission allows](https://support.apple.com/guide/mac-help/control-access-to-input-monitoring-on-mac-mchl4cedafb6/mac). Only grant it to a trusted app. If macOS lists Terminal, the permission extends to other commands run there. Quit UnSynapsed completely and reopen it after changing access.
+Start UnSynapsed as your normal user, without `sudo`. Open **Settings → General → macOS permissions** in UnSynapsed. Request only the access needed for the feature you use.
 
-If the device is busy, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. If the problem persists, include the connection ID, macOS version and the `IOHID` error code in your report.
+- **Request Input Monitoring…** asks macOS to allow reading input. [Input Monitoring](https://support.apple.com/guide/mac-help/control-access-to-input-monitoring-on-mac-mchl4cedafb6/mac) can expose keystrokes in other apps.
+- **Request Accessibility…** asks macOS to allow sending local shortcuts. [Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac) can let an app control other apps. Lighting does not require this permission.
+
+Check which app macOS names before granting either permission. When you launch the standalone executable in Terminal, macOS may list Terminal. Granting it access can also allow other commands run there to use that permission. For an app bundle opened directly, look for the app itself. Only approve an app you trust. If no prompt appears, check the corresponding list in **System Settings → Privacy & Security**. **Check again** reads the current permissions without asking for access. Quit UnSynapsed completely and reopen it after changes.
+
+For a saved Tartarus assignment, choose **Customize → Local playback → Retry playback**. Replacing a keypad key requires exclusive access to the keypad inputs. macOS can refuse this even with Input Monitoring enabled. If the error says exclusive access was refused, the assignment stays saved and the original controls remain active. UnSynapsed stops replacement to avoid sending both actions.
+
+For a busy device, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. The BlackWidow V3 Pro has lighting controls over USB (`1532:025A`) and its receiver (`1532:025C`). The Bluetooth entry (`1532:025B`) has no lighting controls. If the problem persists, include the connection ID, macOS version and exact `IOHID` error code in your report.
 
 ### macOS temperatures
 

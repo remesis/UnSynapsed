@@ -5,6 +5,8 @@ use crate::catalog::PRODUCTS;
 use eframe::emath::GuiRounding;
 
 mod language;
+#[cfg(any(test, target_os = "macos"))]
+mod mac_permissions;
 mod preferences;
 pub(crate) use preferences::DesktopStartup;
 mod tabs;
@@ -1194,6 +1196,8 @@ impl App {
                 });
                 #[cfg(target_os = "linux")]
                 self.linux_permissions(ui);
+                #[cfg(target_os = "macos")]
+                mac_permissions::show(ui);
                 card(ui, |ui| {
                     heading(ui, tr("About"));
                     ui.label(tr(

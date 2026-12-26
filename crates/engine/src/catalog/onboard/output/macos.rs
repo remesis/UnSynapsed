@@ -99,7 +99,7 @@ impl Output {
         // SAFETY: This checks posting access without opening a permission dialog.
         ensure!(
             unsafe { CGPreflightPostEventAccess() },
-            "Allow UnSynapsed in Privacy & Security → Accessibility for local shortcuts."
+            "To send local shortcuts, request Accessibility in Settings → General."
         );
         Ok(Self {
             modifiers: 0,

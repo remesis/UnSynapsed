@@ -1090,6 +1090,47 @@ mod tests {
     }
 
     #[test]
+    fn mac_permissions_keep_iohid_codes_and_the_name_of_the_affected_device() {
+        let exclusive =
+            "macOS refused exclusive input access. The original controls remain active.";
+        let shared = "macOS denied device access. Run without sudo and check Input Monitoring in Settings → General.";
+        let approved = "macOS denied device access. Run without sudo and reconnect the device.";
+        let post = "To send local shortcuts, request Accessibility in Settings → General.";
+        for lang in [Language::Japanese, Language::German] {
+            lang.activate();
+            for (action, code, hint) in [
+                ("Cannot open HID device", "0xE00002C1", exclusive),
+                ("IOHID feature request failed", "0xE00002E2", shared),
+                ("IOHID feature read failed", "0xE00002C1", approved),
+            ] {
+                assert_ne!(tr(hint), hint);
+                assert_eq!(
+                    notice(format!(
+                        "Tartarus Pro · Assignments saved. Local playback stopped. {action}: IOHID {code}: {hint}"
+                    )),
+                    trf!(
+                        "{0} · Assignments saved. Local playback stopped. {1}",
+                        "Tartarus Pro",
+                        format!("{}: IOHID {code}: {}", tr(action), tr(hint))
+                    )
+                );
+            }
+            assert_ne!(tr(post), post);
+            assert_eq!(
+                notice(format!(
+                    "Tartarus Pro · Assignments saved. Local playback stopped. {post}"
+                )),
+                trf!(
+                    "{0} · Assignments saved. Local playback stopped. {1}",
+                    "Tartarus Pro",
+                    tr(post)
+                )
+            );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
     fn keypad_errors_explain_missing_windows_support_in_the_selected_language() {
         let missing = "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.";
         let context = "Could not isolate the selected keypad inputs";
