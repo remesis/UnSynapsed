@@ -177,6 +177,24 @@ The controller editor also handles per-side deadzone, clutch, circularity and tr
 - [Check your migration](guide.md#first-launch) against your own profiles. Defaults alone cannot establish that a user’s custom actions, layers, timing and firmware settings will transfer.
 - Kitsune PC mode (`1013`) uses SagePC on interface 2 with report 4. All seven editions describe a single strip of 32 LEDs. Synapse reads the first reported region on selector 1 and changes brightness with region 0. UnSynapsed requires one matching RGB strip and verifies its level after the change. Other controllers and any unexpected region list are excluded.
 
+### Compare local manifests
+
+Use `UnSynapsed --check-catalog path/to/AvailableDevices.json` to check the dashboard IDs alone. To review device metadata offline, keep each capture in its original directory structure under a separate root.
+
+- `dashboard/AvailableDevices.json` lists the products and connections.
+- `products/{model}/mw/manifest.json` lists editions, firmware guidance and resource checksums.
+- `products/{model}/mw/lighting-manifests/DeviceManifest_{pid}_{edition}.json` takes precedence over the copy under `lighting-engine/manifest/`. All three numbers in these paths are decimal.
+
+From the repo root, run the following with Python 3.10 or newer. Omit `--baseline previous` for a single capture.
+
+```sh
+python -IB tools/check_manifests.py current --baseline previous
+```
+
+The report prints model and connection IDs in hex, followed by the decimal edition for lighting records. Review `?` findings such as shared firmware guides, conflicting product IDs and frame dimensions. A file can describe unused rows or share a layout with another edition. `+`, `-` and `~` mark added, missing and changed records in the supplied files. Compare captures of equal scope before treating a missing file as a removal.
+
+The tool reads local JSON and the repo's catalog and lighting tables. It never follows links, runs packages or enables controls. Use `python -IB -m unittest discover -s tools` to test it.
+
 ## Discrepancies and limits
 
 - Synapse middleware for products 3858 and 3880 identifies the Raptor 27 inputs in HDMI, DisplayPort and USB-C order. The dashboard omits RZR1400 and RZR1401 on the original model. All six EDID codes are identification only. The [display driver](../crates/engine/src/catalog/display.rs) routes a matching panel to 0F12 or 0F28. Only those main entries can address a USB lighting stand.
