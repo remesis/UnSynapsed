@@ -1,7 +1,7 @@
 //! Manual firmware checks. The worker only reads registered version reports.
 //! The separate network lookup gets a model ID, never a serial or USB path.
 use super::{
-    Control, Link, PRODUCTS, Product, audio, camera, gamepad, hanbo, mixer, onboard, sound,
+    Control, Link, PRODUCTS, Product, audio, camera, gamepad, hanbo, mixer, onboard, sound, stream,
 };
 use crate::model::{BASE, MOUSE, ROUTES};
 use crate::pairing::radio;
@@ -38,21 +38,26 @@ pub struct Target {
 pub struct Installed {
     pub device: Option<Version>,
     pub receiver: Option<Version>,
+    // Loupedeck reports only three fields. Never add an imaginary fourth
+    // number or compare it with Synapse's four-field versions.
+    pub stream: Option<[u8; 3]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Component {
     Device([u8; 4]),
     Receiver([u8; 4]),
+    Stream([u8; 3]),
 }
 
-// Direct USB devices with their own interrupt or camera transport.
+// Direct USB devices with their own interrupt, serial or camera transport.
 // Each reads only the component already available.
 enum Direct {
     Cooler,
     Headset,
     Kraken(u16),
     Camera(u16),
+    Stream(u16),
 }
 
 impl Direct {
@@ -62,6 +67,7 @@ impl Direct {
             sound::MXIC_FIRMWARE_PID => Some(Self::Headset),
             _ if sound::wired::registered(pid) => Some(Self::Kraken(pid)),
             _ if camera::firmware_supported(pid) => Some(Self::Camera(pid)),
+            _ if stream::known(pid) => Some(Self::Stream(pid)),
             _ => None,
         }
     }
@@ -72,6 +78,7 @@ impl Direct {
             Self::Headset => sound::firmware(),
             Self::Kraken(pid) => sound::wired::firmware(pid).map(Component::Device),
             Self::Camera(pid) => camera::firmware(pid).map(Component::Device),
+            Self::Stream(pid) => stream::firmware(pid).map(Component::Stream),
         }
     }
 }
@@ -79,7 +86,7 @@ impl Direct {
 #[derive(Clone, Copy, Debug)]
 enum Protocol {
     Standard { tx: u8, receiver: bool },
-    Usb25,
+    Usb25(u8),
     Audio,
     Controller,
     Mixer,
@@ -103,16 +110,55 @@ fn protocol(p: &Product) -> Option<Protocol> {
     if p.interface.is_none() && !p.dedicated() {
         return None;
     }
-    // Products 126, 3076, 3878, 3929, 3932, 3946 and the wired Turret
-    // keyboards (574, 2595) each call rzDevice25.getExtendedFirmwareVersion
-    // on their own USB interface. No paired or dock version is requested.
+    // The four pairing masters use the receiver endpoint, never the
+    // mouse or keyboard endpoint. Product 207 (HyperFlux V2) selects
+    // rzDevice25LinkerMultiDevices.2b9906f7d3ec1505379e.js, which sets
+    // the top three bits except for scan and pairing (00/46 and 00/41).
     if p.variant == "Main"
         && matches!(
             (p.pid, p.interface),
-            (0x7e | 0xc04 | 0xf26 | 0xf59 | 0xf5c, Some(0)) | (0x23e | 0xa23 | 0xf6a, Some(2))
+            (0x00a4 | 0x00b3 | 0x00cf, Some(0)) | (crate::model::DOCK, None)
         )
     {
-        return Some(Protocol::Usb25);
+        return Some(Protocol::Usb25(BASE));
+    }
+    // Each listed product's Synapse middleware calls the rzDevice25
+    // implementation of getExtendedFirmwareVersion on its USB interface.
+    // The initial transaction is 0, command [4, 0, 135]. No dock GET.
+    // Sources are apps.razer.com/synapse/products/{decimal PID}/mw/:
+    // keyboard 689 loads chunks 6737, 1694 and 3689. Direct mats,
+    // stands and chassis use the equivalent 5380, 6120 or 6259 path.
+    // Firefly, Glitter USB, PWM and Core X V2 (3072, 3871, 3900, 3921)
+    // inherit this GET in chunks 5934, 9045, 1144 and 2016 respectively.
+    if p.variant == "Main"
+        && matches!(
+            (p.pid, p.interface),
+            (
+                0x7e | 0xc00 | 0xc01 | 0xc02 | 0xc04 | 0xc05 | 0xc06 | 0xc08,
+                Some(0)
+            ) | (
+                0xf08
+                    | 0xf0d
+                    | 0xf1d
+                    | 0xf1f
+                    | 0xf20
+                    | 0xf21
+                    | 0xf26
+                    | 0xf27
+                    | 0xf2b
+                    | 0xf3c
+                    | 0xf51
+                    | 0xf59
+                    | 0xf5c,
+                Some(0)
+            ) | (0x517 | 0x518, Some(1))
+                | (
+                    0x23e | 0x2b1 | 0xa23 | 0xf09 | 0xf13 | 0xf17 | 0xf1a | 0xf6a,
+                    Some(2)
+                )
+        )
+    {
+        return Some(Protocol::Usb25(0));
     }
     let tx = match p.family {
         "Mouse" if p.dedicated() => MOUSE,
@@ -130,7 +176,6 @@ fn protocol(p: &Product) -> Option<Protocol> {
             tx | 0x1f
         }
         "Laptop" => MOUSE,
-        "Accessory" if matches!(p.pid, 0xa4 | 0xb3 | crate::model::DOCK) => BASE,
         "Accessory" if matches!(p.pid, 0xf43 | 0xf52) => MOUSE,
         _ => return None,
     };
@@ -158,12 +203,12 @@ fn query(link: &mut Link, protocol: Protocol, via: Option<u16>) -> Result<Instal
         }
     };
     match protocol {
-        Protocol::Usb25 => {
+        Protocol::Usb25(tx) => {
             ensure!(
                 !remote && link.io.paired_receiver().is_none(),
                 "Unsupported connection"
             );
-            installed.device = read(standard(link, 0, 0x87));
+            installed.device = read(standard(link, tx, 0x87));
         }
         Protocol::Mixer => {
             ensure!(!remote, "Connect the mixer directly by USB.");
@@ -210,7 +255,9 @@ fn query(link: &mut Link, protocol: Protocol, via: Option<u16>) -> Result<Instal
 /// Use the already opened mouse or dock in a read-only diagnostic. Only
 /// issue its registered standard GETs, with no scan or network lookup.
 pub(crate) fn diagnostic_versions(link: &mut Link) -> Installed {
-    let Some(kind @ Protocol::Standard { .. }) = PRODUCTS.get(&link.pid).and_then(protocol) else {
+    let Some(kind @ (Protocol::Standard { .. } | Protocol::Usb25(BASE))) =
+        PRODUCTS.get(&link.pid).and_then(protocol)
+    else {
         return Installed::default();
     };
     let via = link.io.paired_receiver().map(|(pid, _)| pid);
@@ -218,6 +265,12 @@ pub(crate) fn diagnostic_versions(link: &mut Link) -> Installed {
 }
 
 impl Target {
+    /// A receiver child has no USB arrival of its own. This also covers
+    /// dedicated mouse routes that aren't part of the catalog radio map.
+    pub fn transport(self) -> u16 {
+        self.via.unwrap_or(self.pid)
+    }
+
     pub fn device_label(self) -> &'static str {
         if audio::firmware::receiver_listing(self.pid) {
             "USB receiver"
@@ -228,7 +281,7 @@ impl Target {
 
     pub fn has_receiver(self) -> bool {
         self.via.is_none()
-            && (self.pid == sound::MXIC_FIRMWARE_PID
+            && (matches!(self.pid, sound::MXIC_FIRMWARE_PID | 0x570 | 0xf66)
                 || audio::firmware::dongle_supported(self.pid)
                 || PRODUCTS
                     .get(&self.pid)
@@ -241,7 +294,7 @@ impl Target {
         }
         match PRODUCTS.get(&self.pid).and_then(protocol) {
             None => false,
-            Some(Protocol::Mixer | Protocol::Controller | Protocol::Usb25) => self.via.is_none(),
+            Some(Protocol::Mixer | Protocol::Controller | Protocol::Usb25(_)) => self.via.is_none(),
             Some(Protocol::Audio) if audio::firmware::receiver_listing(self.pid) => {
                 self.via.is_none()
             }
@@ -262,6 +315,7 @@ impl Target {
             match reader.read()? {
                 Component::Device(raw) => installed.device = Some(checked(raw)?),
                 Component::Receiver(raw) => installed.receiver = Some(checked(raw)?),
+                Component::Stream(raw) => installed.stream = Some(raw),
             }
             return Ok(installed);
         }
@@ -345,7 +399,11 @@ mod tests {
 
     #[test]
     fn direct_usb_versions_use_only_the_registered_device_query() -> Result<()> {
-        for pid in [0x7e, 0x23e, 0xa23, 0xc04, 0xf26, 0xf59, 0xf5c, 0xf6a] {
+        for pid in [
+            0x7e, 0x23e, 0x2b1, 0x517, 0x518, 0xa23, 0xc00, 0xc01, 0xc02, 0xc04, 0xc05, 0xc06,
+            0xc08, 0xf08, 0xf09, 0xf0d, 0xf13, 0xf17, 0xf1a, 0xf1d, 0xf1f, 0xf20, 0xf21, 0xf26,
+            0xf27, 0xf2b, 0xf3c, 0xf51, 0xf59, 0xf5c, 0xf6a,
+        ] {
             let target = Target { pid, via: None };
             assert!(target.readable() && !target.has_receiver());
             let via = Some(crate::model::DOCK);
@@ -356,12 +414,33 @@ mod tests {
             assert_eq!(got.device, Some(Version([1, 2, 3, 4])));
             assert!(got.receiver.is_none());
             assert!(query(&mut usb, protocol, via).is_err());
-            for bad in [&[0; 4][..], &[255; 4], &[1, 2, 3]] {
+            for bad in [&[0; 4][..], &[255; 4], &[1, 2, 3], &[1; 5]] {
                 assert!(query(&mut link(pid, 0, bad, None), protocol, None).is_err());
             }
         }
-        for pid in [0x904, 0xa21, 0xc05, 0xf20, 0x1400] {
+        // Shared, dual-link and wireless controllers must not
+        // inherit this direct path from an interface or product family.
+        for pid in [0x904, 0xa21, 0xf2c, 0xf64, 0x1400] {
             assert!(!Target { pid, via: None }.readable());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn firmware_for_pairing_masters_never_addresses_a_mouse_or_keyboard() -> Result<()> {
+        for &(pid, _) in crate::pairing::RECEIVERS {
+            let direct = Target { pid, via: None };
+            assert!(direct.readable() && !direct.has_receiver(), "{pid:04X}");
+            let kind = protocol(&PRODUCTS[&pid]).unwrap();
+            let mut master = link(pid, 0xff, &[1, 2, 3, 4], None);
+            let expected = Some(Version([1, 2, 3, 4]));
+            let observed = query(&mut master, kind, None)?;
+            assert_eq!(observed.device, expected);
+            assert!(observed.receiver.is_none());
+            assert_eq!(diagnostic_versions(&mut master).device, expected);
+            let via = Some(0x00a4);
+            assert!(!Target { pid, via }.readable());
+            assert!(query(&mut master, kind, via).is_err());
         }
         Ok(())
     }
@@ -452,6 +531,8 @@ mod tests {
             0xa64,
             0xa68,
             0xa6c,
+            0xd06,
+            0xd09,
         ] {
             let direct = Target { pid, via: None };
             assert!(direct.readable());
@@ -484,6 +565,25 @@ mod tests {
         }
         for pid in [0xe05, 0xe0a] {
             assert!(!Target { pid, via: None }.readable());
+        }
+    }
+
+    #[test]
+    fn published_receiver_versions_do_not_authorize_a_dock_query() {
+        // Clio and Soma Pro declare hasDongle and versionDongle in the
+        // 1392 and 3942 modules, but neither declares a dock GET target.
+        for pid in [0x570, 0xf66] {
+            let direct = Target { pid, via: None };
+            assert!(direct.has_receiver());
+            assert!(audio::firmware::supported(pid));
+            assert!(!audio::firmware::dongle_supported(pid));
+            assert!(
+                !Target {
+                    via: Some(0xa4),
+                    ..direct
+                }
+                .has_receiver()
+            );
         }
     }
 

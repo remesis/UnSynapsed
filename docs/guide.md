@@ -830,9 +830,11 @@ These are project signatures. Windows Authenticode and Apple Developer ID signin
 
 Open **Settings → UnSynapsed → Device firmware**, choose the connected device and click **Check firmware**. For a second unit of the same model, open its numbered card first. The check reads the installed version where supported and compares it with Razer’s published Synapse listing. A receiver can have its own version. Check a shared dock separately.
 
-Some audio receivers report just one component at a time. The check leaves the current connection mode alone. A receiver version only describes the USB receiver. Supported cameras on Windows and Linux can report firmware without starting a video stream.
+Some audio receivers report just one component at a time. The check leaves the current connection mode alone. A receiver version only describes the USB receiver. Supported cameras on Windows and Linux can report firmware without starting a video stream. Stream Controller and Stream Controller X show their three-part installed versions without comparing them to four-part Synapse versions.
 
-The lookup sends the public model ID to `apps.razer.com` and may resolve an updater guide through `rzr.to`. Serial numbers, installed versions and profile data stay local. Opening Settings alone makes no firmware request.
+The lookup requests the selected model’s public Synapse manifest from `apps.razer.com`. Serial numbers, installed versions and profile data stay local. Opening Settings alone makes no firmware request. Reconnecting the device clears its previous result.
+
+Some versions require another device such as a HyperFlux V2 pad. If that connection is missing or the updater guide cannot be matched to the model, the listing stays visible without an update recommendation. The app links to reviewed Razer Support articles for the selected model. Opening a guide or support page requires a separate click.
 
 If Razer lists an updater guide, confirm the exact model and connection on that page before downloading anything. Some listings are incomplete or older than Razer Support. Use **Razer Support** to check missing versions, BIOS or embedded controller updates. UnSynapsed never installs or flashes firmware.
 

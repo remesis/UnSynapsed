@@ -421,6 +421,7 @@ impl Job {
             Self::Switch(s) => Some(s.pid),
             Self::Activate(s, _) => Some(s.pid),
             Self::ReadKeys(pid, _) => Some(*pid),
+            Self::Firmware(target) => Some(target.transport()),
             Self::LiveButtons(s) => Some(s.plan.pid),
             Self::ActivateButtons(s) => Some(s.plan().pid),
             Self::Sensitivity(r) => Some(r.sensor.pid),
@@ -1394,6 +1395,16 @@ impl Session {
         job.profile_pid().and_then(|pid| self.arrival(pid)) == Some(unit)
     }
     fn current_request(&self, request: &Request) -> bool {
+        if let Job::Firmware(target) = &request.job {
+            let pid = target.transport();
+            return request.arrival.is_some_and(|unit| {
+                !unit.bluetooth
+                    && unit.pid == pid
+                    && self.arrivals.get(&pid) == Some(&unit)
+                    && self.usb.contains(&pid)
+                    && !self.radios.contains_key(&pid)
+            });
+        }
         if let Job::InspectDock(pid) | Job::Pair(pid, _) | Job::Unpair(pid, _) = &request.job {
             return request.arrival == self.arrival(*pid)
                 && request
@@ -2905,6 +2916,47 @@ mod delivery_tests {
                 job,
                 arrival: None
             }));
+        }
+    }
+
+    #[test]
+    fn firmware_reads_require_the_selected_usb_arrival_including_paired_docks() {
+        use crate::catalog::{firmware::Target, units::Unit};
+        for (pid, via) in [
+            (0xa8, None),
+            (0xa8, Some(0xa4)),
+            (0xe7, Some(DOCK)),
+            (DOCK, None),
+        ] {
+            let mut state = Session::default();
+            let master = via.unwrap_or(pid);
+            let unit = Unit::new(master, b"first", 1);
+            let mut request = Request {
+                id: RequestId(1),
+                job: Job::Firmware(Target { pid, via }),
+                arrival: None,
+            };
+            assert_eq!(request.job.profile_pid(), Some(master));
+            if via == Some(0xa4) {
+                state.radios.insert(pid, master);
+            }
+            state.usb.push(master);
+            state.arrivals.insert(master, unit);
+            assert!(!state.current_request(&request));
+            request.arrival = Some(unit);
+            assert!(state.current_request(&request));
+            state
+                .arrivals
+                .insert(master, Unit::new(master, b"first", 2));
+            assert!(!state.current_request(&request));
+            state
+                .arrivals
+                .insert(master, Unit::new(master, b"second", 1));
+            assert!(!state.current_request(&request));
+            let bluetooth = Unit::paired(master, b"first");
+            state.arrivals.insert(master, bluetooth);
+            request.arrival = Some(bluetooth);
+            assert!(!state.current_request(&request));
         }
     }
 
