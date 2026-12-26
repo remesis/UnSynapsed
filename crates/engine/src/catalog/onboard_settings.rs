@@ -133,13 +133,25 @@ impl Plan {
         self.entries.len()
     }
 
+    /// Probe only an approved unified effect when a new slot becomes
+    /// addressable. An effect that was excluded on the active slot must
+    /// stay local even if the new slot happens to support it. Explicit
+    /// per-zone requests remain subject to the normal strict readback.
+    pub(crate) fn restrict_projection(&self, settings: &mut BTreeMap<String, Value>) {
+        if !self.entries.iter().any(|e| {
+            matches!(e.control, Control::Effect { zone, .. }
+            if !settings.contains_key(&format!("effect-{zone}")))
+        }) {
+            settings.remove(ALL_EFFECTS);
+        }
+    }
+
     // An unallocated slot has no settings to inspect yet. Compare the
-    // approved destinations and values with the newly allocated slot.
+    // approved destinations and values, not the display text (which can
+    // mention the probe slot). Same-slot confirmation still uses full Eq.
     pub(crate) fn same_scope(&self, other: &Self) -> bool {
         let scope = |e: &Entry| (e.control, e.target);
         self.pid == other.pid
-            && self.included == other.included
-            && self.skipped == other.skipped
             && self
                 .entries
                 .iter()

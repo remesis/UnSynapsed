@@ -534,6 +534,12 @@ pub(crate) fn review_stored(
 }
 
 impl StoredKeys {
+    /// A newly created slot has different baselines. It still needs exactly
+    /// the same physical switches, layers and assignments as the review.
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        self.route == other.route && self.edits == other.edits
+    }
+
     pub(crate) fn expect_thresholds(&mut self, prior: [u8; 5], after: [u8; 2]) -> Result<()> {
         let [slot, id, layer, press, release] = prior;
         ensure!(

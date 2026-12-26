@@ -706,7 +706,9 @@ impl Review {
             current
         } else {
             let created = self.inventory.create(l, self.slot, &self.source.name)?;
-            let fresh = Self::read_target(l, self.source.clone(), self.slot, temporary)?;
+            let mut approved = self.source.clone();
+            self.settings.restrict_projection(&mut approved.settings);
+            let fresh = Self::read_target(l, approved, self.slot, temporary)?;
             ensure!(
                 created == fresh.inventory
                     && self.settings.same_scope(&fresh.settings)
@@ -718,7 +720,7 @@ impl Review {
                         _ => false,
                     }
                     && self.bank == fresh.bank
-                    && self.key_count() == fresh.key_count()
+                    && self.keys.same_scope(&fresh.keys)
                     && self.uploads == fresh.uploads,
                 "New slot does not match the review. Read it again."
             );

@@ -106,10 +106,11 @@ impl Transport for Device {
     fn send(&mut self, req: &[u8; 90]) -> Result<()> {
         let mut s = self.inner.borrow_mut();
         let (class, op) = (req[6], req[7]);
-        let expected = if (class, op) == (2, 0xa8) {
-            s.function_row.unwrap().0
-        } else {
-            self.spec.tx
+        let expected = match (self.pid, class, op) {
+            (_, 2, 0xa8) => s.function_row.unwrap().0,
+            (0x67, 4, _) => 0xff,
+            (0x67, 15, _) => 0x1f,
+            _ => self.spec.tx,
         };
         if matches!(self.pid, 0x0067 | 0x008f | 0x0090) && (class, op) == (2, 0x8c) {
             assert!(req[1] < 31);
@@ -176,6 +177,19 @@ impl Transport for Device {
                     dpi.copy_from_slice(a);
                 }
                 dpi.clone()
+            }
+            (15, 0x80) if self.pid == 0x67 => vec![1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 17, 1, 1, 1, 1],
+            (15, 0x81) if self.pid == 0x67 => vec![a[0], 1, 3],
+            (15, 0x84) if self.pid == 0x67 => {
+                assert!(matches!(a[1], 1 | 4 | 17));
+                assert!(s.slots.contains_key(&a[0]));
+                vec![a[0], a[1], 255]
+            }
+            (15, 0x82) if self.pid == 0x67 => {
+                assert!(matches!(a[1], 1 | 4 | 17));
+                // Slot 3 supplies a valid effect. Slot 2 returns a live
+                // header even for a stored read. Slot 4 repeats this mismatch.
+                vec![if a[0] == 3 { 3 } else { 0 }, a[1], 3, 0, 0, 0]
             }
             (2, 0xa8) => vec![u8::from(s.function_row.unwrap().1)],
             (2, 0x84) if self.pid == 0x0067 => vec![4, 11, 52, 53, 64],
@@ -331,6 +345,130 @@ pub fn exported_sample(pid: u16) -> Result<crate::model::Library> {
     let inventory = Review::read(&mut link, local, slot)?.store(&mut link)?;
     state.borrow_mut().export_reads = true;
     Ok(inventory.export(&mut link, slot)?.0)
+}
+
+#[test]
+fn new_slot_never_promotes_a_quick_effect_excluded_from_the_review() -> Result<()> {
+    // Slot 2 is the probe for a new slot. The new slot may have a different
+    // response for the effect. Neither case authorizes a lighting write.
+    for destination in [4, 3] {
+        let (mut link, state) = device(0x67);
+        {
+            let mut s = state.borrow_mut();
+            s.driver = false;
+            s.active = 2;
+            s.slots
+                .insert(2, onboard_meta::new_header("Active")?.to_vec());
+        }
+        let mut source = sample(link.pid);
+        source
+            .settings
+            .insert("Quick effect".into(), Value::Effect(1, [1, 2, 3]));
+        let review = Review::read(&mut link, source, destination)?;
+        assert_eq!(review.settings.len(), 1);
+        assert_eq!(review.settings.skipped.len(), 1);
+        assert!(state.borrow().writes.is_empty());
+        let stored = review.store(&mut link)?;
+        assert_eq!(stored.active, 2);
+        assert_eq!(stored.slots[&destination], "Second");
+        let s = state.borrow();
+        assert_eq!(s.dpi[&destination], [destination, 6, 64, 6, 64, 0, 0]);
+        assert_eq!(s.dpi[&2], [2, 3, 32, 3, 32, 0, 0]);
+        assert_eq!(s.writes, [(5, 2), (5, 8), (5, 8), (5, 8), (5, 8), (4, 5)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn new_slot_cannot_drop_a_previously_approved_effect_or_substitute_a_switch() -> Result<()> {
+    let (mut link, state) = device(0x67);
+    {
+        let mut s = state.borrow_mut();
+        s.driver = false;
+        s.active = 3;
+        s.slots
+            .insert(3, onboard_meta::new_header("Active")?.to_vec());
+    }
+    let mut source = sample(link.pid);
+    source
+        .settings
+        .insert("Quick effect".into(), Value::Effect(1, [1, 2, 3]));
+    let mut binding = Binding::new(ActionKind::Mouse);
+    binding.value = 104;
+    let assignment = Assignment {
+        binding,
+        name: None,
+    };
+    source.layers[0].insert("RepeatScrollLeft".into(), assignment.clone());
+    let review = Review::read(&mut link, source.clone(), 4)?;
+    // DPI plus one quick effect on each of the three regions.
+    assert_eq!(review.settings.len(), 4);
+    assert_eq!(review.key_count(), 1);
+    source.layers[0].clear();
+    source.layers[0].insert("RepeatScrollRight".into(), assignment);
+    let other = Review::read(&mut link, source.clone(), 4)?;
+    assert_eq!(review.key_count(), other.key_count());
+    assert!(!review.keys.same_scope(&other.keys));
+    source.settings.insert("DPI".into(), Value::Dpi(900, 900));
+    let other = Review::read(&mut link, source, 4)?;
+    assert!(!review.settings.same_scope(&other.settings));
+    assert!(state.borrow().writes.is_empty());
+    let error = review.store(&mut link).unwrap_err();
+    assert!(error.to_string().contains("New slot"));
+    // No settings, mappings, mode switches or macro uploads after the new
+    // header was allocated and the new slot could not verify the effect.
+    assert_eq!(
+        state.borrow().writes,
+        [(5, 2), (5, 8), (5, 8), (5, 8), (5, 8)]
+    );
+    Ok(())
+}
+
+#[test]
+fn occupied_trinity_slot_keeps_its_name_and_rejects_live_effects_before_writing_two_keys()
+-> Result<()> {
+    let (mut link, state) = device(0x67);
+    {
+        let mut s = state.borrow_mut();
+        s.driver = false;
+        s.active = 2;
+        s.slots
+            .insert(2, onboard_meta::new_header("Saved")?.to_vec());
+        s.keys.insert([2, 11, 1], vec![1, 1, 105, 0, 0, 0, 0]);
+    }
+    let mut source = sample(link.pid);
+    source.settings = BTreeMap::from([
+        ("Brightness".into(), Value::Brightness(255)),
+        ("Quick effect".into(), Value::Effect(1, [1, 2, 3])),
+    ]);
+    for (key, code) in [("RepeatScrollLeft", 104), ("RepeatScrollRight", 105)] {
+        let mut binding = Binding::new(ActionKind::Mouse);
+        binding.value = code;
+        source.layers[0].insert(
+            key.into(),
+            Assignment {
+                binding,
+                name: None,
+            },
+        );
+    }
+    let review = Review::read(&mut link, source, 2)?;
+    assert_eq!(review.inventory.slots[&2], "Saved");
+    assert_eq!((review.key_count(), review.settings.len()), (2, 1));
+    assert_eq!(review.settings.skipped.len(), 1);
+    assert!(
+        review.settings.skipped[0].contains("expected slot 2, zone 1, received slot 0, zone 1")
+    );
+    assert!(state.borrow().writes.is_empty());
+    let inventory = review.store(&mut link)?;
+    assert_eq!(inventory.active, 2);
+    assert_eq!(inventory.slots, review.inventory.slots);
+    let s = state.borrow();
+    assert_eq!(s.writes, [(2, 12); 2]);
+    assert_eq!(s.keys[&[2, 52, 0]][2], 104);
+    assert_eq!(s.keys[&[2, 53, 0]][2], 105);
+    assert_eq!(s.keys[&[2, 11, 1]][2], 105);
+    Ok(())
 }
 
 #[test]
