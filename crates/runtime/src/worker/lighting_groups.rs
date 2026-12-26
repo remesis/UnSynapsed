@@ -174,6 +174,9 @@ impl Session {
             }
             _ => {}
         }
+        if let Job::StopScene(token, only) = job {
+            self.panels.interrupt_ambient(*token, *only);
+        }
         self.yield_game_lights(job)?;
         let pid = match job {
             Job::PowerLight(r) if r.action != crate::catalog::system::follow::Action::Stop => {

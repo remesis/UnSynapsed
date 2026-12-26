@@ -351,6 +351,10 @@ impl Rule {
                 "The active lighting scene belongs to a different profile"
             );
             s.scale = percent;
+            if percent == 0 {
+                // Wake can arrive before the next regular lighting frame.
+                s.ambient.interrupt();
+            }
             // Deliver the dark frame immediately, even if Display Off
             // wins the race with a pending shutdown. A zero scale alone
             // does not mean Studio has written the frame yet.
@@ -1024,6 +1028,29 @@ mod tests {
             .iter()
             .map(|&c| Level::read(&mut rule.link, c))
             .collect()
+    }
+    #[test]
+    fn wake_before_the_next_frame_cannot_restart_pending_capture() -> Result<()> {
+        use crate::studio::quick::{Area, Live};
+        let mut dimmer = rule()?;
+        let (_, panel, mut player) = super::super::tests::fixture()?;
+        let Program::Layers(t) = &mut player.program else {
+            unreachable!()
+        };
+        t.layers[0].quick = Some(Live {
+            screen: Some(Area([0, 0, 100, 100])),
+            random: false,
+        });
+        let mut scenes = Bank::default();
+        scenes.0.insert(Output::Product(panel.pid), player);
+        dimmer.apply(&mut scenes, 0)?;
+        dimmer.apply(&mut scenes, 100)?;
+        assert_eq!(
+            scenes.tick().unwrap_err().root_cause().to_string(),
+            "Ambient screen capture failed. The desktop closed the session."
+        );
+        assert!(scenes.0.is_empty());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     #[test]

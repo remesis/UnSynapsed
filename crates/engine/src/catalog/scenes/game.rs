@@ -52,6 +52,8 @@ impl Player {
                     .all(|z| !z.lit() || z.region.mask & 2 != 0),
             "This device cannot display game colors on the active zones"
         );
+        // The game can release ownership before its first lighting tick.
+        self.ambient.interrupt();
         self.game = Some(Layer {
             paint: paint.clone(),
             stream,

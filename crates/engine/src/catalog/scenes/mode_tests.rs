@@ -414,6 +414,100 @@ fn huntsman_and_blackwidow_play_the_selected_us_key_on_six_wire_rows() -> Result
 }
 
 #[test]
+fn ambient_samples_verified_keyboard_leds_and_restores_without_changing_brightness() -> Result<()> {
+    use crate::studio::{
+        ambient::{Grid, Rate, WIDTH},
+        layout,
+        quick::Area,
+    };
+    let pid = 0x26c;
+    let target = Output::Product(pid);
+    let (mut link, state) = device(pid, &[3]);
+    state.borrow_mut().regions = vec![5, 1, 3, 6, 22];
+    let routes = radio::Routes::new();
+    let panel = Panel::capture(&mut link, &routes)?.0;
+    let area = Area([0, 0, 100, 100]);
+    let programs = ambient_plan(
+        &[(target, (panel.clone(), [0, 0]))].into(),
+        area,
+        Rate::Ten,
+        true,
+    )?;
+    let group = Group {
+        pid: 0,
+        slot: 0,
+        token: 77,
+        targets: programs,
+        panels: [(pid, panel.clone())].into(),
+        replacing: Default::default(),
+        start: Instant::now(),
+    };
+    let mut player = Player::prepare(
+        link,
+        &routes,
+        &panel,
+        &group,
+        group.targets[&target].clone(),
+        None,
+    )?;
+    // A simulation has no capture permission. No placeholder frame or
+    // mode change is allowed before the worker has received a sample.
+    assert!(player.frame().is_err());
+    assert!(state.borrow().writes.is_empty());
+    let grid = Grid(std::array::from_fn(|i| {
+        if i % WIDTH < WIDTH / 2 {
+            [12, 34, 56]
+        } else {
+            [56, 34, 12]
+        }
+    }));
+    let mut batch = ambient::Batch::synthetic(77, area, grid);
+    player.frame_in(&mut batch)?;
+    {
+        let s = state.borrow();
+        let rows: Vec<_> = s.writes.iter().filter(|w| w[1] == 3).collect();
+        assert_eq!(rows.len(), 6);
+        let map = layout::find(pid, 1).unwrap();
+        for (code, rgb) in [(4, [12, 34, 56]), (89, [56, 34, 12])] {
+            let key = map.visible().find(|c| c.key == Some(code)).unwrap();
+            for led in &key.leds {
+                let row = rows[usize::from(led / 32)];
+                let offset = 7 + 3 * usize::from(led % 32);
+                assert_eq!(row[offset..offset + 3], rgb);
+            }
+        }
+    }
+    // Brightness gestures affect the temporary frame, never the hardware
+    // level. A toggle back on restores the measured colors without capture.
+    for percent in [50, 0, 100] {
+        let start = state.borrow().writes.len();
+        player.program.set_brightness(percent)?;
+        player.frame_in(&mut batch)?;
+        let s = state.borrow();
+        let original = s.writes[..start].iter().filter(|w| w[1] == 3).take(6);
+        let next: Vec<_> = s.writes[start..].iter().filter(|w| w[1] == 3).collect();
+        assert_eq!(next.len(), 6);
+        for (a, b) in original.zip(next) {
+            assert_eq!(a[..7], b[..7]);
+            assert!(
+                a[7..]
+                    .iter()
+                    .map(|&x| adaptive::scale(x, percent))
+                    .eq(b[7..].iter().copied())
+            );
+        }
+    }
+    player.restore()?;
+    let s = state.borrow();
+    assert!(!s.writes.iter().any(|w| w[1] == 4));
+    assert_eq!(
+        s.writes.last().unwrap(),
+        &[15, 2, 0, 5, 1, 0, 0, 1, 0, 255, 0]
+    );
+    Ok(())
+}
+
+#[test]
 fn huntsman_studio_uses_the_connected_edition_only_for_identical_led_maps() -> Result<()> {
     use crate::studio::{Layer, Timeline, layout};
 

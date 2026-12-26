@@ -69,6 +69,32 @@ fn selected(e: &Editor) -> Vec<u8> {
         .collect()
 }
 #[test]
+fn move_uses_the_connected_edition_and_keeps_offline_defaults_offline() {
+    let target = Output::Product(0x226);
+    let mut canvas = Canvas::default();
+    canvas.variants.insert(target, 3);
+    let mut maps = Maps::new();
+    assert_eq!(
+        canvas.arrangement_map(target, &maps),
+        layout::find(0x226, 3)
+    );
+    maps.insert(
+        target,
+        StudioMap {
+            id: Some(1),
+            frames: Ok(()),
+            ports: None,
+        },
+    );
+    assert_eq!(
+        canvas.arrangement_map(target, &maps),
+        layout::find(0x226, 1)
+    );
+    maps.get_mut(&target).unwrap().id = None;
+    assert!(canvas.arrangement_map(target, &maps).is_none());
+}
+
+#[test]
 fn saved_led_selection_warns_only_for_a_different_map_or_unverified_frames() {
     let target = Output::Product(0x026c);
     let zones = [(target, vec![(5, "Backlight")])].into();

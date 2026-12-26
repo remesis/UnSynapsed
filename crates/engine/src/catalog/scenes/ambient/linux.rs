@@ -8,7 +8,22 @@ use x11rb::{
     },
 };
 
-pub(super) fn color(area: Area) -> Result<Rgb> {
+// Reuse the existing scan lines. Never issue a separate X11 request
+// for a key. Tiny areas may cover fewer rows than tiles.
+fn scanline(grid: &mut Grid, y: usize, rows: usize, pixels: &[Rgb]) -> Result<()> {
+    let first = y * HEIGHT / rows;
+    let end = (y + 1) * HEIGHT / rows;
+    for row in grid.0[first * WIDTH..end * WIDTH].chunks_exact_mut(WIDTH) {
+        for (x, tile) in row.iter_mut().enumerate() {
+            let a = x * pixels.len() / WIDTH;
+            let b = ((x + 1) * pixels.len()).div_ceil(WIDTH);
+            *tile = mean(pixels[a..b].iter().copied())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn color(area: Area, mut grid: Option<&mut Grid>) -> Result<Rgb> {
     ensure!(
         !crate::foreground::LINUX_SESSION.wayland,
         "Ambient requires access to the display. Choose an X11 session to use this effect."
@@ -54,7 +69,7 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
         "Selected region outside the desktop"
     );
     // Only read evenly spaced scan lines inside the chosen region.
-    let rows = h.min(24);
+    let rows = h.min(HEIGHT as u32);
     let mut requests = Vec::new();
     for i in 0..rows {
         requests.push(c.get_image(
@@ -69,13 +84,13 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
     }
     c.flush()?;
     let mut sample = Vec::with_capacity(rows as usize);
-    for req in requests {
+    for (y, req) in requests.into_iter().enumerate() {
         let r = req.reply()?;
         ensure!(
             r.depth == root.root_depth && r.data.len() == w as usize * 4,
             "Display changed while sampling"
         );
-        sample.push(mean(r.data.chunks_exact(4).map(|p| {
+        let pixels = r.data.chunks_exact(4).map(|p| {
             let b = [p[0], p[1], p[2], p[3]];
             let value = if setup.image_byte_order == ImageOrder::LSB_FIRST {
                 u32::from_le_bytes(b)
@@ -83,7 +98,39 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
                 u32::from_be_bytes(b)
             };
             masks.map(|m| ((u64::from(value & m) * 255) / u64::from(m)) as u8)
-        }))?);
+        });
+        if let Some(grid) = grid.as_deref_mut() {
+            let pixels: Vec<_> = pixels.collect();
+            scanline(grid, y, rows as usize, &pixels)?;
+            sample.push(mean(pixels.into_iter())?);
+        } else {
+            sample.push(mean(pixels)?);
+        }
     }
     mean(sample.into_iter())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_lines_fill_tiny_regions_and_preserve_ultrawide_edges() -> Result<()> {
+        let mut grid = Grid([[0; 3]; TILES]);
+        scanline(&mut grid, 0, 1, &[[255, 0, 0], [0, 0, 255]])?;
+        for row in grid.0.chunks_exact(WIDTH) {
+            assert!(row[..WIDTH / 2].iter().all(|c| *c == [255, 0, 0]));
+            assert!(row[WIDTH / 2..].iter().all(|c| *c == [0, 0, 255]));
+        }
+        let mut line = vec![[25, 50, 75]; 5120];
+        line[..64].fill([5, 100, 125]);
+        line[4992..].fill([125, 100, 5]);
+        scanline(&mut grid, HEIGHT - 1, HEIGHT, &line)?;
+        let last = &grid.0[TILES - WIDTH..];
+        assert_eq!(last[0], [15, 75, 100]);
+        assert_eq!(last[1], [25, 50, 75]);
+        assert_eq!(last[WIDTH - 1], [125, 100, 5]);
+        assert_eq!(grid.0[0], [255, 0, 0]);
+        Ok(())
+    }
 }

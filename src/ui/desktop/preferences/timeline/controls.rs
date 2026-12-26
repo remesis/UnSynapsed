@@ -290,6 +290,7 @@ impl App {
         }
         self.scene_stop_controls(ui);
         let state = &self.desk.prefs.studio;
+        let positions = state.canvas.origins(&state.draft, &zones);
         if state.draft.validate().is_ok() {
             let name = if state.name.is_empty() {
                 tr("Timeline").to_owned()
@@ -298,6 +299,7 @@ impl App {
             };
             self.scene_play_controls(ui, &name, Program::Layers(state.draft.clone()));
         }
+        self.studio_ambient(ui, &positions);
     }
 }
 

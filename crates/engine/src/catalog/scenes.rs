@@ -3,6 +3,7 @@
 //! devices with a known layout and release sequence have dedicated players.
 pub mod adaptive;
 mod ambient;
+pub use ambient::plan as ambient_plan;
 mod cooler;
 pub mod dock;
 mod game;
@@ -515,13 +516,15 @@ impl Player {
         })
     }
     fn frame(&mut self) -> Result<()> {
+        self.frame_in(&mut ambient::Batch::default())
+    }
+    fn frame_in(&mut self, batch: &mut ambient::Batch) -> Result<()> {
         let full = self.verified.elapsed() >= Duration::from_secs(1);
         self.key.check(&mut self.link, full)?;
         if full {
             self.verified = Instant::now();
         }
         if self.game.is_some() {
-            #[cfg(target_os = "linux")]
             self.ambient.interrupt();
             return self.game_frame(full);
         }
@@ -531,11 +534,10 @@ impl Player {
             .map(meter::Meter::peak)
             .transpose()?
             .unwrap_or(0.);
-        #[cfg(target_os = "linux")]
         if self.scale == 0 {
             self.ambient.interrupt();
         }
-        if !self.ambient.refresh(&mut self.program)? {
+        if !self.ambient.refresh(&mut self.program, self.token, batch)? {
             return Ok(());
         }
         if let Some(s) = &mut self.kraken {
@@ -560,7 +562,8 @@ impl Player {
         }
         let elapsed = self.start.elapsed().as_millis();
         if let (Some(stream), Program::Layers(t)) = (&mut self.stream, &self.program) {
-            let data = stream.render(t, (elapsed % u128::from(t.length)) as u32, peak)?;
+            let mut data = stream.render(t, (elapsed % u128::from(t.length)) as u32, peak)?;
+            ambient::adjust(t, &mut data);
             let raw = ((u16::from(t.level) * 255 + 50) / 100) as u8;
             let level = matrix::Levels {
                 override_level: (!t.layers.iter().any(|l| l.quick.is_some())).then_some(raw),
@@ -584,12 +587,17 @@ impl Player {
                     t.native_reactive()
                         .context("Reactive needs a compatible keyboard layout")?,
                 ),
-                Program::Layers(t) => Frame::from_light(Light {
-                    effect: 1,
-                    level: t.level,
-                    rgb: t.sample((elapsed % u128::from(t.length)) as u32, id, i, None, peak)?,
-                    ..Default::default()
-                }),
+                Program::Layers(t) => {
+                    let mut rgb =
+                        t.sample((elapsed % u128::from(t.length)) as u32, id, i, None, peak)?;
+                    ambient::adjust(t, &mut rgb);
+                    Frame::from_light(Light {
+                        effect: 1,
+                        level: t.level,
+                        rgb,
+                        ..Default::default()
+                    })
+                }
             };
             if matches!(&self.program,Program::Layers(t) if t.layers.iter().any(|l|l.quick.is_some()))
             {
@@ -673,6 +681,15 @@ impl Bank {
         self.0.clear();
         if let Some(mut cooler) = self.1.take() {
             cooler.relinquish();
+        }
+    }
+    /// Stop sampling before a game or dimmer is released. Either cleanup
+    /// can fail before the player is removed, or render another frame.
+    pub fn interrupt_ambient(&mut self, token: u64, only: Option<Output>) {
+        for (&target, p) in &mut self.0 {
+            if p.token == token && only.is_none_or(|t| t == target) {
+                p.ambient.interrupt();
+            }
         }
     }
     pub fn tokens(&self) -> impl Iterator<Item = (Output, u64)> + '_ {
@@ -769,6 +786,7 @@ impl Bank {
             })?;
             next.insert(target, p);
         }
+        let mut batch = ambient::Batch::default();
         for (t, mut player) in next {
             let attempt = (|| {
                 if let Some(mut old) = self.0.remove(&t) {
@@ -782,7 +800,7 @@ impl Bank {
                     }
                     old.restore()?;
                 }
-                player.frame()
+                player.frame_in(&mut batch)
             })();
             if let Err(e) = attempt {
                 let own = player.restore();
@@ -842,7 +860,8 @@ impl Bank {
             restore_failure = l.stop().err();
             self.1 = None;
         }
-        for (_, p) in self.0.extract_if(.., |t, p| match p.frame() {
+        let mut batch = ambient::Batch::default();
+        for (_, p) in self.0.extract_if(.., |t, p| match p.frame_in(&mut batch) {
             Ok(()) => {
                 #[cfg(target_os = "linux")]
                 if error.is_none() {

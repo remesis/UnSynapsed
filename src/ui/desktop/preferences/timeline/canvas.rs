@@ -532,14 +532,28 @@ fn chip(cell: &Cell, r: Rect, scale: f32) -> Rect {
 }
 
 impl Canvas {
-    fn arrange(&mut self, ui: &mut Ui, t: &mut Timeline, zones: &Zones) {
+    pub(super) fn origins(&self, t: &Timeline, zones: &Zones) -> BTreeMap<Output, [i16; 2]> {
         let mut ids = zones
             .keys()
             .copied()
             .chain(t.layers.iter().filter_map(|l| l.target))
             .collect::<BTreeSet<_>>();
         ids.extend(self.current);
-        let n = ids.len();
+        crate::studio::ambient::origins(&ids, &t.positions)
+    }
+    fn arrangement_map<'a>(&self, target: Output, maps: &'a Maps) -> Option<&'a Layout> {
+        let pid = model(target);
+        if let Some(live) = maps.get(&target) {
+            return live.ports.as_ref().or_else(|| layout::find(pid, live.id?));
+        }
+        self.variants
+            .get(&target)
+            .and_then(|&id| layout::find(pid, id))
+            .or_else(|| layout::variants(pid).next().map(|(_, map)| map))
+    }
+    fn arrange(&mut self, ui: &mut Ui, t: &mut Timeline, zones: &Zones, maps: &Maps) {
+        let origins = self.origins(t, zones);
+        let n = origins.len();
         if n == 0 {
             return;
         }
@@ -555,7 +569,6 @@ impl Canvas {
         });
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 285.), Sense::hover());
         ui.painter().rect_filled(r, 5, Color32::from_gray(11));
-        let mut origins = BTreeMap::new();
         let cols = n.min(4);
         let rows = n.div_ceil(cols);
         let half = vec2(
@@ -564,17 +577,6 @@ impl Canvas {
         );
         let area = r.shrink2(half + vec2(6., 6.));
         let unit = area.size().max(Vec2::splat(1.)) / 2000.;
-        for (rank, id) in ids.into_iter().enumerate() {
-            let axis =
-                |i: usize, count: usize| (((i as f32 + 0.5) / count as f32 - 0.5) * 2000.) as i16;
-            origins.insert(
-                id,
-                t.positions
-                    .get(&id)
-                    .copied()
-                    .unwrap_or([axis(rank % cols, cols), axis(rank / cols, rows)]),
-            );
-        }
         for (&id, &xy) in &origins {
             let at = area.center() + vec2(xy[0] as f32, xy[1] as f32) * unit;
             let rect = Rect::from_center_size(at, half * 2.);
@@ -603,7 +605,7 @@ impl Canvas {
                 StrokeKind::Inside,
             );
             let painter = ui.painter_at(rect);
-            if let Some((_, layout)) = layout::variants(model(id)).next() {
+            if let Some(layout) = self.arrangement_map(id, maps) {
                 let size = vec2(layout.size[0] as f32, layout.size[1] as f32);
                 let k = ((rect.height() - if self.no_names { 10. } else { 27. }) / size.y)
                     .min((rect.width() - 10.) / size.x)
@@ -1013,7 +1015,7 @@ impl Editor {
             return;
         }
         if c.tool == Tool::Move {
-            c.arrange(ui, &mut self.draft, zones);
+            c.arrange(ui, &mut self.draft, zones, maps);
             return;
         }
         let Some(target) = target else { return };

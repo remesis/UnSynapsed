@@ -1,6 +1,8 @@
 //! Live scene ownership for the room, device pages and linked games.
 use super::*;
+mod ambient;
 mod battery;
+pub(super) use ambient::{ambient_notice, screen_region};
 mod selection;
 use crate::catalog::{
     PRODUCTS,
@@ -65,6 +67,7 @@ enum Pending {
 }
 #[derive(Default)]
 pub(super) struct State {
+    ambient: ambient::Controls,
     battery: battery::Resume,
     panels: BTreeMap<u16, Result<Panel, String>>,
     probing: Option<(u16, Unit)>,
@@ -98,6 +101,9 @@ impl State {
             if run.game {
                 if let Some((_, old)) = self.running(t)
                     && !old.game
+                    // Capture always requires an explicit Start Ambient.
+                    && !matches!(&old.targets[&t], Program::Layers(timeline)
+                        if timeline.layers.iter().any(|l| l.quick.is_some_and(|q| q.screen.is_some())))
                 {
                     self.paused.insert(t, old.single(t));
                 }
@@ -486,7 +492,9 @@ impl App {
                 self.msg = format!("Playing “{}”", run.title);
                 self.studio.started(token, run);
             }
-            Pending::Stop(token, only) => {
+            // A failed preflight can leave the player running. Keep Stop
+            // available until success or a confirmed change of worker tokens.
+            Pending::Stop(token, only) if result.is_ok() => {
                 self.studio.stopped(token, only);
                 self.msg = "Stopped live lighting.".into();
             }

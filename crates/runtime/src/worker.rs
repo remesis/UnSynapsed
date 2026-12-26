@@ -22,7 +22,11 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
-    sync::mpsc::*,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::*,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -405,13 +409,23 @@ impl Delivery {
     }
 }
 
+enum Message {
+    Request(Box<Request>),
+    Wake,
+    EnableLighting(Arc<AtomicBool>),
+}
+impl From<Request> for Message {
+    fn from(request: Request) -> Self {
+        Self::Request(Box::new(request))
+    }
+}
+
 pub struct Worker {
     pub chroma: std::sync::Arc<std::sync::OnceLock<crate::chroma::Feed>>,
-    // A wake without a request lets a system power event interrupt
-    // recv_timeout without a fake device job or a UI completion.
-    tx: Sender<Option<Request>>,
+    // Power events and lighting handoffs wake the worker without a UI job.
+    tx: Sender<Message>,
     monitor_dpi: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    lighting_disabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    lighting_disabled: Arc<AtomicBool>,
     pub rx: Receiver<Delivery>,
     last_id: u64,
     handle: Option<thread::JoinHandle<()>>,
@@ -420,7 +434,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // Like input-mode commands, shutdown never owns a UI completion.
         // It must still reach the thread if the request counter is exhausted.
-        let _ = self.tx.send(Some(Request {
+        let _ = self.tx.send(Message::from(Request {
             id: RequestId(0),
             job: Job::Quit,
             arrival: None,
@@ -438,9 +452,21 @@ const POWER_INTERVAL: Duration = Duration::from_secs(5);
 const INVENTORY_INTERVAL: Duration = Duration::from_secs(20);
 
 impl Worker {
-    pub fn manage_lighting(&self, enabled: bool) {
-        self.lighting_disabled
-            .store(!enabled, std::sync::atomic::Ordering::Release);
+    pub fn manage_lighting(&mut self, enabled: bool) {
+        if enabled {
+            if self.lighting_disabled.load(Ordering::Acquire) {
+                // Never clear an opt-out while earlier requests or players can
+                // still use it. Re-enable only after the worker has released
+                // them, even if the user toggles twice between device frames.
+                self.lighting_disabled = Arc::default();
+                let _ = self
+                    .tx
+                    .send(Message::EnableLighting(self.lighting_disabled.clone()));
+            }
+        } else {
+            self.lighting_disabled.store(true, Ordering::Release);
+            let _ = self.tx.send(Message::Wake);
+        }
     }
     pub fn monitor_dpi(&self, enabled: bool) {
         self.monitor_dpi
@@ -457,7 +483,7 @@ impl Worker {
         self.last_id = self.last_id.checked_add(1).context("No more request IDs")?;
         let id = RequestId(self.last_id);
         self.tx
-            .send(Some(Request { id, job, arrival }))
+            .send(Message::from(Request { id, job, arrival }))
             .map_err(|_| anyhow::anyhow!("Device worker stopped"))?;
         Ok(id)
     }
@@ -465,7 +491,7 @@ impl Worker {
     pub fn input_mode(&self) -> input_mode::Host {
         let tx = self.tx.clone();
         input_mode::Host::new(move |cmd| {
-            tx.send(Some(Request {
+            tx.send(Message::from(Request {
                 id: RequestId(0),
                 job: Job::InputMode(cmd),
                 arrival: None,
@@ -475,14 +501,14 @@ impl Worker {
     }
     /// `wake` runs on the worker thread after each delivery.
     pub fn start(wake: Wake) -> Self {
-        let (tx, request) = channel::<Option<Request>>();
+        let (tx, request) = channel::<Message>();
         #[cfg(target_os = "linux")]
         let power_tx = tx.clone();
         let (res, rx) = channel();
         let monitor_dpi = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = monitor_dpi.clone();
-        let lighting_disabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let blocked = lighting_disabled.clone();
+        let lighting_disabled = Arc::new(AtomicBool::new(false));
+        let mut blocked = lighting_disabled.clone();
         let chroma = std::sync::Arc::new(std::sync::OnceLock::<crate::chroma::Feed>::new());
         let events = chroma.clone();
         let handle = thread::spawn(crate::catalog::units::scoped(move || {
@@ -495,7 +521,7 @@ impl Worker {
             let mut state = Session::default();
             #[cfg(target_os = "linux")]
             state.adaptive.wake_on_power(Wake::new(move || {
-                let _ = power_tx.send(None);
+                let _ = power_tx.send(Message::Wake);
             }));
             let mut input_modes = input_mode::Modes::default();
             #[cfg(target_os = "windows")]
@@ -655,8 +681,13 @@ impl Worker {
                     send(Reply::Error(format!("{e:#}")));
                 }
                 let received = match received {
-                    Ok(None) => continue,
-                    Ok(Some(request)) => Ok(request),
+                    Ok(Message::Wake) => continue,
+                    Ok(Message::EnableLighting(next)) => {
+                        blocked = next;
+                        state.manage_lighting(!blocked.load(Ordering::Acquire));
+                        continue;
+                    }
+                    Ok(Message::Request(request)) => Ok(*request),
                     Err(e) => Err(e),
                 };
                 // A stale request must not release the current device's held
@@ -2686,11 +2717,10 @@ mod delivery_tests {
         state.arrivals.insert(PAD, Unit::new(PAD, b"pad", 2));
         assert!(!state.current_request(&request));
     }
-    #[test]
-    fn listener_commands_and_shutdown_never_consume_a_ui_request_id() -> Result<()> {
+    fn queued_worker() -> (Worker, Receiver<Message>) {
         // Inspect the queue without starting a thread or opening a device.
         let (tx, commands) = channel();
-        let mut worker = Worker {
+        let worker = Worker {
             tx,
             rx: channel().1,
             chroma: Default::default(),
@@ -2699,6 +2729,33 @@ mod delivery_tests {
             last_id: u64::MAX,
             handle: None,
         };
+        (worker, commands)
+    }
+    #[test]
+    fn rapid_lighting_toggles_cannot_revive_earlier_players_or_queued_requests() -> Result<()> {
+        let (mut worker, commands) = queued_worker();
+        let original = worker.lighting_disabled.clone();
+        worker.manage_lighting(true);
+        assert!(commands.try_recv().is_err());
+        // Simulate a busy worker that cannot receive until both toggles end.
+        for _ in 0..2 {
+            worker.manage_lighting(false);
+            worker.manage_lighting(true);
+        }
+        assert!(original.load(Ordering::Acquire));
+        for disabled in [true, false] {
+            assert!(matches!(commands.try_recv()?, Message::Wake));
+            let Message::EnableLighting(next) = commands.try_recv()? else {
+                panic!("Missing lighting handoff");
+            };
+            assert_eq!(next.load(Ordering::Acquire), disabled);
+        }
+        assert!(commands.try_recv().is_err());
+        Ok(())
+    }
+    #[test]
+    fn listener_commands_and_shutdown_never_consume_a_ui_request_id() -> Result<()> {
+        let (mut worker, commands) = queued_worker();
         assert!(worker.submit(Job::StopBrowser).is_err());
         let host = worker.input_mode();
         let target = foreground::Target {
@@ -2708,14 +2765,19 @@ mod delivery_tests {
         drop(host.legacy_keys(0x011a, &target)?);
         drop(worker);
         for _ in 0..2 {
-            let request = commands.try_recv()?.unwrap();
+            let Message::Request(request) = commands.try_recv()? else {
+                panic!("Expected an input mode command");
+            };
             assert_eq!(request.id, RequestId(0));
             assert!(matches!(
                 request.job,
                 Job::InputMode(input_mode::Command::Legacy(_))
             ));
         }
-        assert!(matches!(commands.try_recv()?.unwrap().job, Job::Quit));
+        assert!(matches!(
+            commands.try_recv()?,
+            Message::Request(r) if matches!(r.job, Job::Quit)
+        ));
         drop(commands);
         assert!(host.legacy_keys(0x011a, &target).is_err());
         Ok(())

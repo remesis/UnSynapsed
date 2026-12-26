@@ -29,9 +29,9 @@ unsafe extern "C" {
     fn CGImageRelease(i: Ref);
     fn CGContextRelease(ctx: Ref);
 }
-pub(super) fn color(area: Area) -> Result<Rgb> {
-    const W: usize = 40;
-    const H: usize = 24;
+pub(super) fn color(area: Area, grid: Option<&mut Grid>) -> Result<Rgb> {
+    const W: usize = WIDTH;
+    const H: usize = HEIGHT;
     unsafe {
         ensure!(
             CGPreflightScreenCaptureAccess(),
@@ -71,6 +71,11 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
             !ctx.is_null(),
             "Unable to read RGB values from this display."
         );
+        if let Some(grid) = grid {
+            for (tile, pixel) in grid.0.iter_mut().zip(&rgba) {
+                *tile = [pixel[0], pixel[1], pixel[2]];
+            }
+        }
         mean(rgba.iter().map(|p| [p[0], p[1], p[2]]))
     }
 }
