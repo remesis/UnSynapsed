@@ -157,7 +157,7 @@ fn main() -> eframe::Result {
                     p.variant,
                     p.family,
                     p.name,
-                    format_args!("{} · {} inputs", p.support(), p.layout().buttons.len())
+                    format_args!("{} · {} inputs", p.support(), audit::catalog_input_count(p))
                 );
                 if component.map_or_else(
                     || row.to_lowercase().contains(&term),

@@ -223,16 +223,28 @@ fn connection(p: &Product) -> Value {
     result
 }
 
-// Keep these separate from the vendor dashboard totals and the per-model
-// onboard table, neither of which covers all historical connections.
-fn additional(p: &Product) -> Value {
-    let local = p
-        .layout()
+fn desktop_inputs(p: &Product) -> impl Iterator<Item = &str> {
+    p.layout()
         .buttons
         .iter()
         .filter(|b| crate::game_keys::assignments::available(p, b))
-        .map(|b| &b.id)
-        .collect::<Vec<_>>();
+        .map(|b| b.id.as_str())
+}
+
+// Classic layouts include protected keys and the primary mouse button.
+// Count only assignable inputs on those routes, just as the website does.
+pub fn catalog_input_count(p: &Product) -> usize {
+    if p.variant == "Other" && crate::game_keys::assignments::supported(p) {
+        desktop_inputs(p).count()
+    } else {
+        p.layout().buttons.len()
+    }
+}
+
+// Keep these separate from the vendor dashboard totals and the per-model
+// onboard table, neither of which covers all historical connections.
+fn additional(p: &Product) -> Value {
+    let local = desktop_inputs(p).collect::<Vec<_>>();
     json!({
         "pid": format!("{:04X}", p.pid),
         "name": p.name,
@@ -379,6 +391,10 @@ mod tests {
                 assert_eq!(c["has_controls"], false, "{pid}");
                 assert_eq!(inputs, 0);
             }
+            if inputs > 0 {
+                let p = &PRODUCTS[&u16::from_str_radix(pid, 16).unwrap()];
+                assert_eq!(catalog_input_count(p), inputs, "{pid}");
+            }
             if inputs > 0 || c["system_audio"] == true {
                 assert_eq!(c["has_controls"], true, "{pid}");
             }
@@ -391,6 +407,9 @@ mod tests {
                 .len(),
             13
         );
+        assert_eq!(catalog_input_count(&PRODUCTS[&0x0001]), 4);
+        assert_eq!(catalog_input_count(&PRODUCTS[&0x0111]), 13);
+        assert_eq!(catalog_input_count(&PRODUCTS[&0x0116]), 10);
         assert_eq!(additional(&PRODUCTS[&0x0900])["input_test"], true);
         assert_eq!(additional(&PRODUCTS[&0x000e])["system_audio"], true);
     }
