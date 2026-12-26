@@ -6,9 +6,14 @@ use std::{cell::RefCell, rc::Rc};
 
 struct State {
     mode: Vec<u8>,
+    // Get Edition Information carries the regional layout first,
+    // followed by the product variant and then the firmware ID.
     edition: u8,
+    variant: u8,
     regions: Vec<u8>,
     frames: bool,
+    paired: bool,
+    drop_row: Option<u8>,
     slot: u8,
     identity: u8,
     reject_default_name: bool,
@@ -21,6 +26,9 @@ struct Device {
     request: [u8; 90],
 }
 impl Transport for Device {
+    fn paired_receiver(&self) -> Option<(u16, bool)> {
+        self.state.borrow().paired.then_some((0x00a4, false))
+    }
     fn send(&mut self, b: &[u8; 90]) -> Result<()> {
         self.request = *b;
         let tx = match self.lights.pid {
@@ -36,7 +44,12 @@ impl Transport for Device {
             }
             (5, 0x84 | 0x88) => assert_eq!(b[1], tx),
             (0, 0x86) | (15, _) => {
-                assert_eq!(b[1], 0x1f | tx);
+                let lighting_tx = if self.lights.pid == 0x21e {
+                    0x3f
+                } else {
+                    0x1f | tx
+                };
+                assert_eq!(b[1], lighting_tx);
                 // Row transfers are write-only, unlike quick effects.
                 if b[7] != 3 {
                     self.lights.io.send(b)?;
@@ -45,6 +58,10 @@ impl Transport for Device {
                     assert_eq!(b[8], 0);
                     let mut state = self.state.borrow_mut();
                     state.writes.push(b[6..8 + b[5] as usize].to_vec());
+                    ensure!(
+                        b[7] != 3 || state.drop_row != Some(b[10]),
+                        "Dropped RGB row"
+                    );
                     ensure!(!std::mem::take(&mut state.lose_ack), "Lost acknowledgment");
                 }
             }
@@ -66,7 +83,7 @@ impl Transport for Device {
                 }
                 header
             }
-            (0, 0x86) => vec![s.edition, 0, 0],
+            (0, 0x86) => vec![s.edition, s.variant, 0],
             (15, 0x80) => s.regions.clone(),
             (15, 0x81) if !s.frames => vec![zone, 0, 1, 3, 5],
             (15, 0x81) => vec![zone, 0, 1, 3, 5, 8],
@@ -104,8 +121,11 @@ fn device(pid: u16, mode: &[u8]) -> (Link, Rc<RefCell<State>>) {
     let state = Rc::new(RefCell::new(State {
         mode: mode.to_vec(),
         edition: 1,
+        variant: 0,
         regions: vec![if pid == 0xa4 { 10 } else { 5 }, 1, 3, 22, 6],
         frames: true,
+        paired: false,
+        drop_row: None,
         slot: 1,
         identity: 7,
         reject_default_name: false,
@@ -329,6 +349,108 @@ fn keyboard_row_first_reports_match_only_the_connected_frame_layout() -> Result<
 }
 
 #[test]
+fn regional_keyboards_reuse_only_matching_led_and_input_maps() -> Result<()> {
+    use crate::studio::layout;
+    // Additional per-edition LED tables in DeviceManifest_{599,614,647}_0.
+    // Compare the complete LED and input maps, not just the dimensions.
+    for (pid, size, canonical, editions) in [
+        (0x257, [5, 15], 3, &[15][..]),
+        (0x266, [8, 23], 15, &[13, 14, 17, 18]),
+        (0x287, [8, 24], 1, &[5]),
+        (0x287, [8, 24], 7, &[16, 17]),
+    ] {
+        let (mut link, state) = device(pid, &[0, 0]);
+        state.borrow_mut().regions[3..].copy_from_slice(&size);
+        for &edition in editions {
+            state.borrow_mut().edition = edition;
+            let (panel, _, _) = Panel::capture(&mut link, &Default::default())?;
+            assert_eq!(panel.lighting_map(), Some((edition, true)));
+            assert!(layout::same_frame_map(pid, edition, canonical));
+        }
+        assert!(state.borrow().writes.is_empty());
+    }
+    // The source for 0266.2 refers to visual rows outside its own grid.
+    assert!(layout::find(0x266, 2).is_none());
+    Ok(())
+}
+
+fn keyboard_map(pid: u16, id: u8, variant: u8) -> Result<Option<(u8, bool)>> {
+    let (mut link, state) = device(pid, &[0, 0]);
+    let map = crate::studio::layout::find(PRODUCTS[&pid].model, id).unwrap();
+    state.borrow_mut().regions[3..].copy_from_slice(&[map.rows, map.cols]);
+    state.borrow_mut().edition = id;
+    state.borrow_mut().variant = variant;
+    let panel = Panel::capture(&mut link, &Default::default())?.0;
+    assert!(panel.supports(&Program::Preset(Light::default())));
+    assert!(state.borrow().writes.is_empty());
+    Ok(panel.lighting_map())
+}
+
+#[test]
+fn edition_specific_layouts_require_the_exact_product_and_variant() -> Result<()> {
+    for (pid, variant, same, ids) in [
+        (0x257, 129, 3, &[18][..]),
+        (0x293, 128, 3, &[16, 17, 18]),
+        (0x296, 128, 1, &[5]),
+        (0x296, 130, 1, &[5]),
+        (0x298, 128, 1, &[5]),
+        (0x2b1, 128, 1, &[2]),
+        (0x2b1, 128, 4, &[10, 16, 18]),
+    ] {
+        for &id in ids {
+            assert!(crate::studio::layout::same_frame_map(
+                PRODUCTS[&pid].model,
+                id,
+                same
+            ));
+            assert_eq!(keyboard_map(pid, id, variant)?, Some((id, true)));
+            for other in [0, 255] {
+                assert_eq!(keyboard_map(pid, id, other)?, None);
+            }
+        }
+    }
+    assert_eq!(keyboard_map(0x298, 5, 130)?, None);
+    assert_eq!(keyboard_map(0x257, 18, 128)?, None);
+    Ok(())
+}
+
+#[test]
+fn conflicting_led_or_input_maps_retain_only_quick_effects() -> Result<()> {
+    for (pid, id, variant) in [
+        (0x228, 2, 128),
+        (0x228, 4, 129),
+        (0x24e, 1, 128),
+        (0x24e, 5, 134),
+        (0x24e, 12, 129),
+        (0x26c, 8, 128),
+        (0x26c, 8, 129),
+        (0x295, 16, 128),
+        (0x2b0, 7, 128),
+    ] {
+        assert_eq!(keyboard_map(pid, id, 0)?, Some((id, true)));
+        assert_eq!(keyboard_map(pid, id, variant)?, None);
+        assert_eq!(keyboard_map(pid, id, 255)?, None);
+    }
+    for (pid, id, variant) in [
+        (0x228, 1, 129),
+        (0x228, 4, 128),
+        (0x24e, 1, 134),
+        (0x24e, 12, 134),
+        (0x26c, 1, 129),
+        (0x28d, 8, 128),
+    ] {
+        assert_eq!(keyboard_map(pid, id, variant)?, Some((id, true)));
+    }
+    // A matching layout number cannot carry a stream onto a different
+    // product edition with fewer physical LEDs.
+    let (mut player, state) = keyboard_player(0x24e, 6, 22, 0x62)?;
+    state.borrow_mut().variant = 128;
+    assert!(player.frame().is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
 fn incomplete_or_foreign_keyboard_regions_cannot_authorize_frames() -> Result<()> {
     let (mut link, state) = device(0x26c, &[3]);
     for (regions, issue) in [
@@ -352,40 +474,149 @@ fn incomplete_or_foreign_keyboard_regions_cannot_authorize_frames() -> Result<()
 }
 
 #[test]
-fn huntsman_and_blackwidow_play_the_selected_us_key_on_six_wire_rows() -> Result<()> {
-    use crate::studio::{Layer, Timeline, layout};
+fn direct_keyboard_lighting_requires_a_matching_single_backlight() -> Result<()> {
+    let usb = if cfg!(windows) { 2 } else { 1 };
+    for (pid, rows, cols, interface, editions) in [
+        (0x21e, 6, 22, usb, 17),
+        (0x25d, 6, 22, 2, 16),
+        (0x25e, 6, 22, usb, 15),
+        (0x2e3, 5, 16, 2, 0),
+        (0x2ea, 6, 18, 3, 9),
+    ] {
+        assert_eq!(PRODUCTS[&pid].interface, Some(interface));
+        assert_eq!(crate::studio::layout::variants(pid).count(), editions);
+        assert_eq!(
+            crate::catalog::quick_lighting::StaticColor::capacity(pid),
+            None
+        );
+        let (mut link, state) = device(pid, &[0, 0]);
+        let tx = crate::catalog::keyboard_backlight(pid).unwrap().0;
+        assert!(regions(&mut link, 0x9f).is_err());
+        state.borrow_mut().paired = true;
+        assert!(regions(&mut link, tx).is_err());
+        state.borrow_mut().paired = false;
+        for bad in [
+            vec![5, 1, 3, rows, 0],
+            vec![5, 1, 3, rows, cols + 1],
+            vec![5, 1, 1, rows, cols],
+            vec![4, 1, 3, rows, cols],
+            vec![5, 1, 3, rows, cols, 4, 1, 3, 1, 1],
+        ] {
+            state.borrow_mut().regions = bad;
+            assert!(Panel::capture(&mut link, &Default::default()).is_err());
+        }
+        state.borrow_mut().regions = vec![5, 1, 3, cols, rows];
+        if pid == 0x2e3 {
+            // The Reclusa X Mini reports a backlight but its nested LED
+            // tables identify 02E4. Keep whole-zone effects only.
+            let panel = Panel::capture(&mut link, &Default::default())?.0;
+            assert!(panel.supports(&Program::Preset(Light::default())));
+            assert_eq!(panel.lighting_map(), None);
+            assert!(state.borrow().writes.is_empty());
+            continue;
+        }
+        for (edition, map) in crate::studio::layout::variants(pid) {
+            assert_eq!([map.rows, map.cols], [rows, cols]);
+            state.borrow_mut().edition = edition;
+            let panel = Panel::capture(&mut link, &Default::default())?.0;
+            assert_eq!(panel.lighting_map(), Some((edition, true)));
+        }
+        if matches!(pid, 0x21e | 0x25d) {
+            // The Japanese diagrams assign one wire address to two cells.
+            state.borrow_mut().edition = 12;
+            let panel = Panel::capture(&mut link, &Default::default())?.0;
+            assert_eq!(panel.frame_check(), Err(FrameIssue::UnknownLayout));
+            state.borrow_mut().edition = 1;
+        }
+        state.borrow_mut().frames = false;
+        let panel = Panel::capture(&mut link, &Default::default())?.0;
+        assert_eq!(panel.frame_check(), Err(FrameIssue::NoCustomFrame));
+        assert!(state.borrow().writes.is_empty());
+    }
+    Ok(())
+}
 
-    for pid in [0x26c, 0x228] {
-        let (mut link, state) = device(pid, &[3]);
-        state.borrow_mut().regions = vec![5, 1, 3, 6, 22];
-        let routes = radio::Routes::new();
-        let panel = Panel::capture(&mut link, &routes)?.0;
-        let key = layout::find(pid, 1)
-            .unwrap()
-            .visible()
-            .find(|c| c.key == Some(4))
-            .unwrap();
-        let mut layer = Layer::new(Kind::Static, 4000);
-        layer.target = Some(Output::Product(pid));
-        layer.pixels = Some(layout::Selection {
-            layout: 1,
-            cells: [key.id].into(),
-        });
-        layer.stops.insert(0, [12, 34, 56]);
-        let program = Program::Layers(Timeline {
-            layers: vec![layer],
-            ..Default::default()
-        });
-        let group = Group {
-            pid: 0,
-            slot: 0,
-            token: 1,
-            targets: Default::default(),
-            panels: Default::default(),
-            replacing: Default::default(),
-            start: Instant::now(),
+fn keyboard_player(
+    pid: u16,
+    nrows: u8,
+    cols: u8,
+    address: u16,
+) -> Result<(Player, Rc<RefCell<State>>)> {
+    use crate::studio::{Layer, Timeline, layout};
+    let (mut link, state) = device(pid, if pid == 0x2ea { &[0, 0] } else { &[3] });
+    state.borrow_mut().regions = vec![5, 1, 3, nrows, cols];
+    let routes = radio::Routes::new();
+    let panel = Panel::capture(&mut link, &routes)?.0;
+    let key = layout::find(pid, 1)
+        .unwrap()
+        .visible()
+        .find(|c| c.key == Some(4))
+        .unwrap();
+    assert_eq!(key.leds, [address]);
+    let mut layer = Layer::new(Kind::Static, 4000);
+    layer.target = Some(Output::Product(pid));
+    layer.pixels = Some(layout::Selection {
+        layout: 1,
+        cells: [key.id].into(),
+    });
+    layer.stops.insert(0, [12, 34, 56]);
+    let program = Program::Layers(Timeline {
+        layers: vec![layer],
+        ..Default::default()
+    });
+    let group = Group {
+        pid: 0,
+        slot: 0,
+        token: 1,
+        targets: Default::default(),
+        panels: Default::default(),
+        replacing: Default::default(),
+        start: Instant::now(),
+    };
+    Ok((
+        Player::prepare(link, &routes, &panel, &group, program, None)?,
+        state,
+    ))
+}
+
+#[test]
+fn staged_keyboard_frames_discard_partial_rows_and_restage_changes() -> Result<()> {
+    for pid in [0x21e, 0x25d, 0x25e] {
+        let (mut player, state) = keyboard_player(pid, 6, 22, 0x62)?;
+        state.borrow_mut().drop_row = Some(2);
+        assert!(player.frame().is_err());
+        let writes = &state.borrow().writes;
+        assert_eq!(writes.len(), 3);
+        assert!(writes.iter().all(|w| w[1] == 3));
+
+        let (mut player, state) = keyboard_player(pid, 6, 22, 0x62)?;
+        player.frame()?;
+        let first = state.borrow().writes.len();
+        let Program::Layers(t) = &mut player.program else {
+            unreachable!()
         };
-        let mut player = Player::prepare(link, &routes, &panel, &group, program, None)?;
+        t.layers[0].stops.insert(0, [1, 2, 3]);
+        player.frame()?;
+        let writes = &state.borrow().writes[first..];
+        assert_eq!(writes.len(), 7);
+        assert!(writes[..6].iter().all(|w| w[1] == 3));
+        assert_eq!(&writes[3][13..16], &[1, 2, 3]);
+        assert_eq!(writes[6], [15, 2, 0, 0, 8, 0, 0, 0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn keyboards_play_the_selected_us_key_at_the_verified_wire_address() -> Result<()> {
+    for (pid, nrows, cols, address) in [
+        (0x26c, 6, 22, 0x61),
+        (0x228, 6, 22, 0x62),
+        (0x21e, 6, 22, 0x62),
+        (0x25d, 6, 22, 0x62),
+        (0x25e, 6, 22, 0x62),
+        (0x2ea, 6, 18, 0x62),
+    ] {
+        let (mut player, state) = keyboard_player(pid, nrows, cols, address)?;
         state.borrow_mut().frames = false;
         assert!(player.frame().is_err());
         assert!(state.borrow().writes.is_empty());
@@ -393,14 +624,19 @@ fn huntsman_and_blackwidow_play_the_selected_us_key_on_six_wire_rows() -> Result
         player.frame()?;
         player.restore()?;
         let writes = &state.borrow().writes;
-        assert_eq!(writes[0], [15, 2, 0, 0, 8, 0, 0, 0]);
+        let activation = if matches!(pid, 0x21e | 0x25d | 0x25e) {
+            usize::from(nrows)
+        } else {
+            0
+        };
+        assert_eq!(writes[activation], [15, 2, 0, 0, 8, 0, 0, 0]);
         let rows: Vec<_> = writes.iter().filter(|w| w[1] == 3).collect();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), usize::from(nrows));
         for (row, packet) in rows.into_iter().enumerate() {
-            assert_eq!(&packet[..7], &[15, 3, 0, 0, row as u8, 0, 21]);
-            assert_eq!(packet.len(), 7 + 22 * 3);
+            assert_eq!(&packet[..7], &[15, 3, 0, 0, row as u8, 0, cols - 1]);
+            assert_eq!(packet.len(), 7 + usize::from(cols) * 3);
             for (col, rgb) in packet[7..].chunks_exact(3).enumerate() {
-                let selected = key.leds.contains(&((32 * row + col) as u16));
+                let selected = address == (32 * row + col) as u16;
                 assert_eq!(rgb, if selected { [12, 34, 56] } else { [0; 3] });
             }
         }

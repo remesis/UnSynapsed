@@ -10,10 +10,11 @@ use std::collections::BTreeMap;
 // The Chroma transaction for each physical route comes from the catalog.
 const MODELS: &[u16] = &[
     0x0075, 0x007c, 0x0084, 0x008d, 0x008f, 0x00aa, 0x00af, 0x00c7, 0x00cc, 0x00d0, 0x00d3, 0x00d6,
-    0x00da, 0x023e, 0x0243, 0x024e, 0x0257, 0x0258, 0x025a, 0x0266, 0x0269, 0x026b, 0x026c, 0x0282,
-    0x0287, 0x028d, 0x028f, 0x0292, 0x0293, 0x0295, 0x0298, 0x02a1, 0x02a3, 0x02a5, 0x02a6, 0x02a7,
-    0x02b0, 0x02b1, 0x02b3, 0x02b6, 0x02b7, 0x02b8, 0x02b9, 0x02c4, 0x02c5, 0x02c6, 0x02c7, 0x02cc,
-    0x02cd, 0x02cf, 0x02d0, 0x02d1, 0x02d4, 0x02d7, 0x02d8, 0x02f0, 0x0a22, 0x0a23, 0x0a24, 0xb00a,
+    0x00da, 0x023e, 0x0243, 0x024e, 0x0257, 0x0258, 0x025a, 0x025d, 0x0266, 0x0269, 0x026b, 0x026c,
+    0x0282, 0x0287, 0x028d, 0x028f, 0x0292, 0x0293, 0x0295, 0x0298, 0x02a1, 0x02a3, 0x02a5, 0x02a6,
+    0x02a7, 0x02b0, 0x02b1, 0x02b3, 0x02b6, 0x02b7, 0x02b8, 0x02b9, 0x02c4, 0x02c5, 0x02c6, 0x02c7,
+    0x02cc, 0x02cd, 0x02cf, 0x02d0, 0x02d1, 0x02d4, 0x02d7, 0x02d8, 0x02f0, 0x0a22, 0x0a23, 0x0a24,
+    0xb00a,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +338,10 @@ mod tests {
         ] {
             assert_eq!(address(pid), None, "{pid:04x}");
         }
+        assert_eq!(address(0x025d), Some(Endpoint::Report(0x1f)));
+        for pid in [0x021e, 0x025e, 0x02e3, 0x02ea] {
+            assert_eq!(address(pid), None);
+        }
     }
     struct Mock {
         replies: VecDeque<u8>,
@@ -366,9 +371,12 @@ mod tests {
         }
     }
     fn run(expected: Owner, replies: &[u8], stop: bool) -> (Result<Owner>, Vec<u8>) {
+        run_for(0x75, expected, replies, stop)
+    }
+    fn run_for(pid: u16, expected: Owner, replies: &[u8], stop: bool) -> (Result<Owner>, Vec<u8>) {
         let writes = Rc::new(RefCell::new(vec![]));
         let mut link = Link {
-            pid: 0x75,
+            pid,
             io: Box::new(Mock {
                 replies: replies.iter().copied().collect(),
                 writes: writes.clone(),
@@ -385,6 +393,22 @@ mod tests {
         );
         (result, writes.take())
     }
+    #[test]
+    fn ornata_v2_requires_a_lamp_and_a_readable_owner_before_handoff() {
+        let pid = 0x025d;
+        let unit = crate::catalog::units::Unit::new(pid, b"Ornata", 1);
+        assert_eq!(observe(pid, Some(unit), &[], |_| panic!()), None);
+        assert_eq!(
+            observe(pid, Some(unit), &[pid], |_| anyhow::bail!("unreadable")),
+            Some(Owner::Unverified)
+        );
+        let (failed, writes) = run_for(pid, Owner::Windows, &[1], false);
+        assert!(failed.is_err() && writes.is_empty());
+        let (owner, writes) = run_for(pid, Owner::Windows, &[0, 1], false);
+        assert_eq!(owner.unwrap(), Owner::App);
+        assert_eq!(writes, [1]);
+    }
+
     #[test]
     fn handoff_stops_effects_then_resamples_and_checks_independent_readback() {
         use Owner::*;

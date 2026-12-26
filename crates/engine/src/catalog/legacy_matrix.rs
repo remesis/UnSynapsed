@@ -1,5 +1,5 @@
-//! Single-region USB Chroma controllers outside the dashboard. See
-//! docs/case-lighting.md and docs/catalog-audit.md for their evidence.
+//! Single-region USB Chroma controllers and staged keyboard frames. See
+//! docs/case-lighting.md, docs/keyboard-lighting.md and docs/catalog-audit.md.
 //! Each must re-identify its collection, live RGB region and effect list.
 use super::{Control, Link};
 use anyhow::{Result, bail, ensure};
@@ -74,16 +74,29 @@ impl Matrix {
     }
 }
 
-// The case kit needs both rows staged before the 12-byte all-regions
-// activation. Discard a failed frame without retry or activation.
-pub(super) fn stage_kit(l: &mut Link, tx: u8, frame: &[u8]) -> Result<()> {
-    let Some(spec) = find(l.pid).filter(|m| m.pid == KIT && m.tx == tx) else {
+// rzDevice25ChromaEffect sends all rows before each six-byte activation.
+// The case kit needs the same ordering with a twelve-byte activation.
+pub(super) fn staged(pid: u16) -> Option<(u8, [u8; 2])> {
+    match pid {
+        KIT => {
+            let spec = find(pid)?;
+            Some((spec.tx, [spec.size.0, spec.size.1]))
+        }
+        0x021e | 0x025d | 0x025e => super::keyboard_backlight(pid),
+        _ => None,
+    }
+}
+
+// Discard a failed frame without retry or activation.
+pub(super) fn stage(l: &mut Link, tx: u8, frame: &[u8]) -> Result<()> {
+    let Some((expected, [rows, cols])) = staged(l.pid) else {
         bail!("Invalid RGB row");
     };
-    let (rows, cols) = spec.size;
     let stride = usize::from(cols) * 3;
     ensure!(
-        l.io.paired_receiver().is_none() && frame.len() == usize::from(rows) * stride,
+        tx == expected
+            && l.io.paired_receiver().is_none()
+            && frame.len() == usize::from(rows) * stride,
         "Invalid RGB row"
     );
     for (row, rgb) in frame.chunks_exact(stride).enumerate() {

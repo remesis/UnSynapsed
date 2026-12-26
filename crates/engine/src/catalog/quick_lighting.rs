@@ -114,6 +114,11 @@ pub struct StaticColor {
 }
 impl StaticColor {
     pub fn capacity(pid: u16) -> Option<u8> {
+        // The 02EA definition establishes only volatile Chroma frames.
+        // Its profile brightness feature does not establish stored colors.
+        if pid == 0x02ea {
+            return None;
+        }
         let spec = onboard::spec(pid)?;
         (matches!(spec.protocol, "rz25" | "oled")
             && spec.feature("brightness")

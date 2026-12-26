@@ -34,11 +34,32 @@ fn edition(l: &mut Link, model: u16, tx: u8) -> Option<u8> {
     }
     // Protocol 2.5 Get Edition Information. Only use a known layout.
     let data = l.request(tx, 0, 0x86, 3, &[]).ok()?;
-    let &[id, _, ..] = data.as_slice() else {
+    let &[id, edition, ..] = data.as_slice() else {
         return None;
     };
     let id = id & 0x7f;
     let id = if id == 0 { 1 } else { id };
+    // Synapse keys its LED tables by product, edition and regional layout.
+    // Some layouts exist only on a particular edition. Other editions reuse
+    // a layout number with different LED or key addresses. In those cases
+    // keep quick effects available but never stream an unverified map.
+    let verified = match (model, id) {
+        (0x0257, 18) => edition == 129,
+        (0x0293, 16..=18) | (0x02b1, 2 | 10 | 16 | 18) => edition == 128,
+        (0x0298, 5) => matches!((l.pid, edition), (0x0296, 128 | 130) | (0x0298, 128)),
+        _ if edition == 0 => true,
+        (0x0228, 4 | 10 | 15..=18) => edition == 128,
+        (0x024e, 1 | 7 | 8 | 9 | 11 | 12 | 19) => edition == 134,
+        (0x0228, 2 | 5 | 8 | 9 | 11)
+        | (0x024e, 5)
+        | (0x026c, 8)
+        | (0x0295, 16)
+        | (0x02b0, 4 | 6..=9) => false,
+        _ => true,
+    };
+    if !verified {
+        return None;
+    }
     layout::find(model, id).map(|_| id)
 }
 
@@ -265,7 +286,7 @@ impl Stream {
         // Effect 8 selects streaming on all regions. Account for a lost
         // acknowledgement or a partial transition one region at a time.
         if let Some(image) = staged {
-            legacy_matrix::stage_kit(l, self.tx, image)?;
+            legacy_matrix::stage(l, self.tx, image)?;
         }
         let length = if legacy_matrix::find(l.pid).is_some() {
             12
@@ -306,7 +327,7 @@ impl Stream {
         level: Option<Levels>,
         full: bool,
     ) -> Result<()> {
-        let staged = (l.pid == legacy_matrix::KIT).then_some(image.as_slice());
+        let staged = legacy_matrix::staged(l.pid).map(|_| image.as_slice());
         let refresh = full
             || (staged.is_some() && self.last != image)
             || self

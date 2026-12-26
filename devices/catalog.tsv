@@ -238,7 +238,7 @@
 0219	0219	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X
 021A	021A	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Chroma Tournament Edition
 021B	021B	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X Tournament Edition
-021E	021E	Main	Keyboard	1/2	0	E3F05	-	-	-	game	Ornata Chroma
+021E	021E	Main	Keyboard	1/2	0	E3F05	-	-	3F	game	Ornata Chroma
 021F	021F	Other	Keyboard	1	0	E3F05	-	-	-	game	Ornata
 0220	0220	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Stealth (Late 2016)
 0221	0221	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma V2
@@ -288,8 +288,8 @@
 025A	025A	Main	Keyboard	2	0	E3F05	-	3F	1F	game,threshold=FF,timers=1F	BlackWidow V3 Pro
 025B	025A	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V3 Pro
 025C	025A	Receiver	Keyboard	2	0	E9F05	-	9F	9F	game,threshold=FF,timers=9F	BlackWidow V3 Pro
-025D	025D	Main	Keyboard	2	0	E1F05	-	-	-	game	Ornata V2
-025E	025E	Main	Keyboard	1/2	0	E1F05	-	-	-	game	Cynosa V2
+025D	025D	Main	Keyboard	2	0	E1F05	-	-	1F	game	Ornata V2
+025E	025E	Main	Keyboard	1/2	0	E1F05	-	-	1F	game	Cynosa V2
 0266	0266	Main	Keyboard	3	0	-	-	-	1F	game	Huntsman V2 Analog
 0268	0268	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Base Model
 0269	0269	Main	Keyboard	2	0	E3F05	-	-	1F	game	Huntsman Mini
@@ -371,11 +371,11 @@
 02DA	02CD	Receiver	Keyboard	2	0	-	-	80	9F	fn-swap,timers=9F	Joro
 02E0	02E0	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 16
 02E1	02E1	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 18
-02E3	02E3	Main	Keyboard	2	0	E1F05	1F/1000	-	-	game,switches	Reclusa X Mini 65%
+02E3	02E3	Main	Keyboard	2	0	E1F05	1F/1000	-	1F	game,switches	Reclusa X Mini 65%
 02E4	02E4	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 HE Magnetic Mini 65% 8KHz
 02E5	02E5	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 Tenkeyless 8KHZ
 02E6	02E6	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 Pro Low-Profile Tenkeyless 8KHz
-02EA	02EA	Main	Keyboard	3	0	-	1F/8000	-	-	game	Huntsman V3 HE Magnetic Tenkeyless 8KHz
+02EA	02EA	Main	Keyboard	3	0	-	1F/8000	-	1F	game	Huntsman V3 HE Magnetic Tenkeyless 8KHz
 02EB	02EB	Main	Keypad	3	0	E1F00	1F/8000	-	1F	-	Tartarus V2 Pro
 02F0	02F0	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	BlackWidow V4 75% XBOX 25 Anniversary Edition
 02F4	02F4	Main	Keyboard	3	0	E1F00	1F/8000	1F	1F	game-live,timers=1F	Reclusa Mini 65%

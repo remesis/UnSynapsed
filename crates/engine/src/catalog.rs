@@ -2400,12 +2400,39 @@ pub(crate) fn region_records(data: &[u8]) -> Result<&[u8]> {
     );
     Ok(&data[..end])
 }
+// Direct USB, one backlight. Sizes are DeviceMaxRow/Col from the
+// per-model Chroma definition, not the bounds of the keyboard drawing.
+fn keyboard_backlight(pid: u16) -> Option<(u8, [u8; 2])> {
+    match pid {
+        0x021e => Some((0x3f, [6, 22])),
+        0x025d | 0x025e => Some((0x1f, [6, 22])),
+        0x02e3 => Some((0x1f, [5, 16])),
+        0x02ea => Some((0x1f, [6, 18])),
+        _ => None,
+    }
+}
+
 fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
     if let Some(legacy) = legacy_matrix::find(l.pid) {
         return Ok(vec![legacy.region(l, tx)?.0]);
     }
+    let keyboard = keyboard_backlight(l.pid);
+    if let Some((expected, _)) = keyboard {
+        ensure!(
+            l.io.paired_receiver().is_none() && tx == expected,
+            "Unknown lighting zone"
+        );
+    }
     let data = l.request(tx, 15, 0x80, 80, &[])?;
     let data = region_records(&data)?;
+    // These direct keyboard definitions describe only a single RGB
+    // backlight. Never activate the all-regions selector on another setup.
+    if let Some((_, size)) = keyboard {
+        ensure!(
+            matches!(data, [5, _, 3, a, b] if [*a, *b] == size || [*b, *a] == size),
+            "No compatible lighting zones"
+        );
+    }
     let mut found = vec![];
     for r in data.chunks_exact(5) {
         let zone = r[0];
@@ -4048,6 +4075,18 @@ mod tests {
             let (rows, cols) = spec.size;
             sim.values.insert((15, 0, 0, 0), vec![5, 10, 3, cols, rows]);
         }
+        if let Some((_, [rows, cols])) = keyboard_backlight(pid) {
+            sim.values.insert((15, 0, 0, 0), vec![5, 10, 3, cols, rows]);
+        }
+        Link {
+            pid,
+            io: Box::new(sim),
+        }
+    }
+
+    pub(super) fn without_region_list(pid: u16) -> Link {
+        let mut sim = Simulated::default();
+        sim.values.insert((15, 0, 0, 0), vec![]);
         Link {
             pid,
             io: Box::new(sim),
@@ -4256,7 +4295,10 @@ mod tests {
         for pid in [0x21e, 0x235, 0x237, 0x25e] {
             let p = &PRODUCTS[&pid];
             assert_eq!(p.interface, Some(interface));
-            assert!(!p.controls.iter().any(|c| matches!(c, Control::Chroma(_))));
+            assert_eq!(
+                p.controls.iter().any(|c| matches!(c, Control::Chroma(_))),
+                matches!(pid, 0x21e | 0x25e)
+            );
         }
     }
     #[test]

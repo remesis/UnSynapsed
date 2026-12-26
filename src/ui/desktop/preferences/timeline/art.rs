@@ -192,6 +192,34 @@ mod tests {
         }
     }
     #[test]
+    fn regional_enter_keys_leave_the_lower_left_corner_to_their_neighbor() {
+        for (model, edition, enter) in [
+            (0x21e, 3, 0x30f),
+            (0x25d, 3, 0x30f),
+            (0x25e, 3, 0x30e),
+            (0x25e, 6, 0x30e),
+            (0x25e, 12, 0x20d),
+            (0x25e, 17, 0x30e),
+            (0x2ea, 3, 0x30e),
+            (0x2ea, 12, 0x20e),
+        ] {
+            let map = layout::find(model, edition).unwrap();
+            let cell = map.visible().find(|c| c.id == enter).unwrap();
+            // On the Cynosa V2 the diagram swaps the two hit boxes.
+            // The physical Enter key in LedInputMap drives row 3, col 14.
+            assert_eq!(cell.key, Some(0x28));
+            assert_eq!(cell.leds, [0x6e]);
+            let [x, y, w, h] = cell.bounds.map(f32::from);
+            let top = pos2(x - w * 0.45, y - h * 0.25);
+            let bottom = top + vec2(0., h * 0.5);
+            let shape = &get(map.outline).light[&enter];
+            assert!(shape.contains(top));
+            assert!(!shape.contains(bottom));
+            assert!(shape.contains(pos2(x, bottom.y)));
+        }
+    }
+
+    #[test]
     fn hollow_selection_keeps_its_hole_at_arbitrary_zoom() {
         let a = Art::parse("+1:0.0,8.0,8.8,0.8,0.0;2.2,6.2,6.6,2.6,2.2");
         let v = View {
