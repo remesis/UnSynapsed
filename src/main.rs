@@ -143,6 +143,12 @@ fn main() -> eframe::Result {
         }
         if args[0] == "--catalog" {
             let term = args.get(1).map_or(String::new(), |s| s.to_lowercase());
+            let component = catalog::components::search(&term);
+            if let Some((pid, key)) = component {
+                println!(
+                    "USB 1532:{pid:04X} identifies a component. Controls require a separate connection (1532:{key:04X})."
+                );
+            }
             for p in catalog::PRODUCTS.values() {
                 let row = format!(
                     "{:26}  {:04X}  {:10} {:12} {:44} {}",
@@ -153,7 +159,10 @@ fn main() -> eframe::Result {
                     p.name,
                     format_args!("{} · {} inputs", p.support(), p.layout().buttons.len())
                 );
-                if row.to_lowercase().contains(&term) {
+                if component.map_or_else(
+                    || row.to_lowercase().contains(&term),
+                    |(_, key)| p.pid == key,
+                ) {
                     println!("{row}");
                 }
             }

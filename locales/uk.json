@@ -8867,6 +8867,7 @@
   "UNSAVED CHANGES": "НЕЗБЕРЕЖЕНІ ЗМІНИ",
   "UNSYNAPSED PLAYBACK": "ВІДТВОРЕННЯ ЧЕРЕЗ UNSYNAPSED",
   "USB 1532:{0}": "USB 1532:{0}",
+  "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).": "USB 1532:{0} — це ідентифікатор компонента. Для керування потрібне окреме підключення (1532:{1}).",
   "USB C (Alt DP)": "USB-C (режим Alt DP)",
   "USB ID · Optional input test": "Ідентифікатор USB · Додаткова перевірка вводу",
   "USB audio channel changed": "Аудіоканал USB змінився",

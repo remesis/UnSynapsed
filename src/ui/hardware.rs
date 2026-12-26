@@ -498,9 +498,10 @@ impl Browser {
         });
         let term = self.query.trim().to_lowercase();
         let term = term.strip_prefix("0x").unwrap_or(&term);
+        let component = crate::catalog::components::search(term);
         let mut rows = vec![];
         for p in PRODUCTS.values() {
-            if self.configurable && !has_controls(p) {
+            if self.configurable && !p.has_controls() {
                 continue;
             }
             if !self.family.is_empty() && self.family != p.family {
@@ -512,7 +513,11 @@ impl Browser {
             if self.connected_only && !connected {
                 continue;
             }
-            if !term.is_empty()
+            if let Some((_, pid)) = component {
+                if p.pid != pid {
+                    continue;
+                }
+            } else if !term.is_empty()
                 && !format!(
                     "razer {} {} {:04x} {:04x} {} {} {}",
                     p.name,
@@ -543,6 +548,16 @@ impl Browser {
             }
         }
         rows.sort_unstable();
+        if let Some((component, controls)) = component {
+            caption(
+                ui,
+                trf!(
+                    "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).",
+                    format!("{component:04X}"),
+                    format!("{controls:04X}")
+                ),
+            );
+        }
         caption(
             ui,
             trf!(
@@ -2507,12 +2522,6 @@ fn profile_menu(
         });
     }
     action
-}
-
-fn has_controls(p: &crate::catalog::Product) -> bool {
-    p.has_hardware()
-        || crate::catalog::levels::standalone(p.pid)
-        || (p.variant == "Other" && crate::game_keys::assignments::supported(p) && p.can_assign())
 }
 
 fn support_text(p: &crate::catalog::Product) -> String {
@@ -5227,19 +5236,21 @@ mod tests {
             .values()
             .filter(|p| p.variant == "Other" && !p.has_hardware())
         {
-            let local = p.can_assign();
-            assert_eq!(has_controls(p), local, "{:04X}", p.pid);
+            let local = p.can_assign() || crate::catalog::levels::standalone(p.pid);
+            assert_eq!(p.has_controls(), local, "{:04X}", p.pid);
             browser.connected = vec![p.pid];
             browser.select(p.pid);
             browser.queue_read(p.pid);
             assert_eq!(browser.queued, None);
             assert_eq!(browser.reading, None);
         }
-        for id in [0x003c, 0x004d, 0x0109, 0x0119, 0x020d, 0x021b] {
-            assert!(has_controls(&PRODUCTS[&id]));
+        // Local USB audio is adjustable without a HID request. Input
+        // tests, the unpaired receiver and capture-only IDs have no settings.
+        for id in [0x000e, 0x003c, 0x004d, 0x0109, 0x0119, 0x020d, 0x021b] {
+            assert!(PRODUCTS[&id].has_controls());
         }
-        for id in [0x0021, 0x0031, 0x0033, 0x004a] {
-            assert!(!has_controls(&PRODUCTS[&id]));
+        for id in [0x0021, 0x0031, 0x0033, 0x004a, 0x00fd, 0x0900, 0x0d00] {
+            assert!(!PRODUCTS[&id].has_controls());
         }
     }
 

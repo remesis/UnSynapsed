@@ -8867,6 +8867,7 @@
   "UNSAVED CHANGES": "未保存の変更",
   "UNSYNAPSED PLAYBACK": "UNSYNAPSED で再生",
   "USB 1532:{0}": "USB 1532:{0}",
+  "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).": "USB 1532:{0} は構成部品の ID です。設定を変更するには別の接続 (1532:{1}) が必要です。",
   "USB C (Alt DP)": "USB-C（DP Alt モード）",
   "USB ID · Optional input test": "USB ID · 任意の入力テスト",
   "USB audio channel changed": "USB オーディオチャンネルが変更されました",

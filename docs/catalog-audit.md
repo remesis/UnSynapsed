@@ -23,6 +23,22 @@ Run `UnSynapsed --audit-catalog` for an offline JSON inventory. This command ope
 
 `chroma_game_candidate` means the connection has a [game lighting](guide.md#game-lighting) route. The device must still expose usable lighting zones. On Linux, `pipewire_app_audio` lists the [temporary playback and microphone routes](controls.md#linux-audio-for-other-apps) offered on that connection. The inventory never starts a session.
 
+The `additional_connections` list covers historical and ambiguous IDs separately. Its `desktop_inputs` are local profile triggers, `system_audio` uses the operating system mixer and `input_test` indicates a controller test without an editor. You can use `has_controls` to match the **With controls** filter. A dashboard connection can also list separate USB components under `component_ids`. These are search references only.
+
+### Additional USB functions
+
+A USB device can have several IDs. Search for any of the following in the app or on the catalog site. The result points to the connection with controls. The app never redirects a command to another ID or marks a device online based on a component. Use `--inventory` to see which IDs the operating system exposes.
+
+| Product | Component IDs | ID required for controls |
+| --- | --- | --- |
+| [Ripsaw HD](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/MSI/MS-7/MS-7A38/C8AF69BCB282/UBUNTU-22.04/5.15.0-27-GENERIC/X86_64/C4F91167BB) | `0D01` capture, `0D02` audio | `0D03` |
+| [Base Station V2 Chroma](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/MSI/MS-7/MS-7C37/467F0880C45E/DEBIAN-11-UPDATES/5.18.0-4-AMD64/X86_64/611D7B9001) | `48F0` secondary HID | `0F20` |
+| [Thunderbolt 4 Dock](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Notebook/Razer/Blade/Blade 15 Base Model - RZ09-0410/83602EE35FAE/UBUNTU-20.04/5.13.0-28-GENERIC/X86_64/97C6DED28D) | `0F2F`, `0F30` hubs and `122E` billboard. The [Mercury edition](https://github.com/openrazer/openrazer/issues/2327) also has these IDs. | `0F21` on Chroma |
+| [Thunderbolt 5 Dock Chroma](https://github.com/openrazer/openrazer/issues/2631) | `0F53` billboard | `0F52` |
+| [Monitor Stand Chroma](https://github.com/openrazer/openrazer/issues/2648) | `0F69` billboard | `0F59` |
+
+The original [Ripsaw](https://github.com/openrazer/openrazer/issues/156) (`0D00`) and the [Unify Dongle](https://github.com/openrazer/openrazer/issues/2135) (`00FD`) have identification only. The generic dongle ID alone cannot identify or pair a mouse or keyboard. The original Ripsaw needs its own capture software.
+
 ## Onboard profiles
 
 The [memory registry](../devices/onboard.tsv) covers every model. The [guide](guide.md#storing-profiles-on-the-device) explains how to review, save and switch profiles. The following counts describe implemented routes. Physical testing of standalone switching was limited to the Naga V3 Pro through the Mouse Dock V2 Pro.

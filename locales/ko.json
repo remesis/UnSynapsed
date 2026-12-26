@@ -8867,6 +8867,7 @@
   "UNSAVED CHANGES": "저장하지 않은 변경 사항",
   "UNSYNAPSED PLAYBACK": "UNSYNAPSED에서 재생",
   "USB 1532:{0}": "USB 1532:{0}",
+  "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).": "USB 1532:{0}은 구성 요소 ID입니다. 제어하려면 별도 연결(1532:{1})이 필요합니다.",
   "USB C (Alt DP)": "USB-C(DP Alt 모드)",
   "USB ID · Optional input test": "USB ID · 선택적 입력 테스트",
   "USB audio channel changed": "USB 오디오 채널이 변경되었습니다",

@@ -584,13 +584,18 @@ pub(crate) fn usb_identity(name: Option<&str>, revision: Option<u16>) -> String 
 
 pub fn inventory() -> Result<String> {
     let mut out = String::new();
-    for pid in crate::catalog::units::discover()?.usb {
+    for pid in crate::catalog::units::inventory()? {
         if let Some(p) = crate::catalog::PRODUCTS.get(&pid) {
             out.push_str(&format!(
                 "{} {} • {}\n",
                 p.connection_id(),
                 p.name,
                 p.support()
+            ));
+        } else if let Some(id) = crate::catalog::components::reference(pid) {
+            out.push_str(&format!(
+                "USB 1532:{pid:04X} Component only • Related catalog entry {} ({id:04X})\n",
+                crate::catalog::PRODUCTS[&id].name
             ));
         } else {
             out.push_str(&format!("1532:{pid:04X} Unknown • Identification only\n"))
@@ -676,7 +681,7 @@ mod tests {
             .copied()
             .filter(|&pid| needs_usb_identity(pid))
             .collect();
-        assert_eq!(unresolved, [0x02a8, 0x0904, 0x0a21, 0x0a65]);
+        assert_eq!(unresolved, [0x00fd, 0x02a8, 0x0904, 0x0a21, 0x0a65]);
         for pid in unresolved {
             let product = &crate::catalog::PRODUCTS[&pid];
             assert!(!product.has_hardware());

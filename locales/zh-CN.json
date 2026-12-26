@@ -8867,6 +8867,7 @@
   "UNSAVED CHANGES": "未保存的更改",
   "UNSYNAPSED PLAYBACK": "通过 UNSYNAPSED 播放",
   "USB 1532:{0}": "USB 1532:{0}",
+  "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).": "USB 1532:{0} 是组件的标识符。控制设备需要单独的连接 (1532:{1})。",
   "USB C (Alt DP)": "USB-C（DP 交替模式）",
   "USB ID · Optional input test": "USB ID · 可选输入测试",
   "USB audio channel changed": "USB 音频声道已更改",

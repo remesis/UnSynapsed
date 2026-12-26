@@ -8867,6 +8867,7 @@
   "UNSAVED CHANGES": "ALTERAÇÕES NÃO SALVAS",
   "UNSYNAPSED PLAYBACK": "REPRODUÇÃO PELO UNSYNAPSED",
   "USB 1532:{0}": "USB 1532:{0}",
+  "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).": "USB 1532:{0} identifica um componente. Os controles exigem uma conexão separada (1532:{1}).",
   "USB C (Alt DP)": "USB-C (modo Alt DP)",
   "USB ID · Optional input test": "ID USB · Teste de entradas opcional",
   "USB audio channel changed": "O canal de áudio USB mudou",

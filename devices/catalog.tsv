@@ -193,6 +193,7 @@
 00EF	00EF	Main	Mouse	3	50000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 Pro Carbon Fiber Edition
 00F0	00EF	Receiver	Mouse	3	50000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 Pro Carbon Fiber Edition
 00F1	00F1	Main	Accessory	-	0	-	-	-	-	-	Mouse Dock V2 Pro
+00FD	00FD	Shared	Receiver	-	0	-	-	-	-	-	Unify Dongle
 0101	0101	Other	Mouse	-	0	-	-	-	-	-	Copperhead
 0102	0102	Other	Keyboard	-	0	-	-	-	-	-	Tarantula
 0105	0105	Other	Keyboard	-	0	-	-	-	-	-	ProType (iPod dock)
@@ -565,6 +566,7 @@
 0C05	0C05	Main	Mouse mat	0	0	-	-	-	1F	-	Strider Chroma
 0C06	0C06	Main	Mouse mat	0	0	-	-	-	1F	-	Goliathus Chroma 3XL
 0C08	0C08	Main	Mouse mat	0	0	-	-	-	1F	-	Firefly V2 Pro
+0D00	0D00	Other	Game capture card	-	0	-	-	-	-	-	Ripsaw
 0D03	0D03	Main	Game capture card	-	0	-	-	-	-	sound	Ripsaw HD
 0D06	0D06	Main	Stream controller	-	0	-	-	-	-	stream	Stream Controller
 0D09	0D09	Main	Stream controller	-	0	-	-	-	-	stream	Stream Controller X

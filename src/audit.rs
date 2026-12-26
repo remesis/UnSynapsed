@@ -187,6 +187,15 @@ fn connection(p: &Product) -> Value {
         "polling_rates": rates,
         "dpi_limit": limit
     });
+    let components = catalog::components::related(p.pid);
+    if !components.is_empty() {
+        result["component_ids"] = json!(
+            components
+                .iter()
+                .map(|id| format!("{id:04X}"))
+                .collect::<Vec<_>>()
+        );
+    }
     result["pipewire_app_audio"] = json!(app_audio);
     result["firmware_profiles"] = catalog::restore::firmware_profiles(p.model).into();
     result["firmware_settings"] = json!(
@@ -211,6 +220,32 @@ fn connection(p: &Product) -> Value {
     result["chroma_game_candidate"] =
         (dedicated.is_some() || catalog::scenes::game_candidate(p.pid)).into();
     result
+}
+
+// Keep these separate from the vendor dashboard totals and the per-model
+// onboard table, neither of which covers all historical connections.
+fn additional(p: &Product) -> Value {
+    let local = p
+        .layout()
+        .buttons
+        .iter()
+        .filter(|b| crate::game_keys::assignments::available(p, b))
+        .map(|b| &b.id)
+        .collect::<Vec<_>>();
+    json!({
+        "pid": format!("{:04X}", p.pid),
+        "name": p.name,
+        "family": p.family,
+        "transport": p.variant,
+        "connection": p.connection_id(),
+        "reports": p.support(),
+        "hardware": p.has_hardware(),
+        "writable": p.can_write(),
+        "has_controls": p.has_controls(),
+        "desktop_inputs": local,
+        "input_test": p.controller_test_only(),
+        "system_audio": catalog::levels::standalone(p.pid),
+    })
 }
 
 pub fn report() -> Value {
@@ -312,6 +347,9 @@ pub fn report() -> Value {
         "models_with_commands_including_sessions": actions,
         "without_hardware": rows.len() - devices,
         "shared_ids": shared_ids,
+        "additional_connections": PRODUCTS.values()
+            .filter(|p| matches!(p.variant,"Shared" | "Other"))
+            .map(additional).collect::<Vec<_>>(),
         "scope": concat!(
             "Compiled support only. Check each connection for writable controls, separate commands ",
             "and sessions. Generic field matching excludes dedicated editors and dynamic zones. ",
@@ -323,6 +361,39 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dashboard_and_additional_inventory_cover_each_id_once() {
+        let audit = report();
+        let mut ids = std::collections::BTreeSet::new();
+        for model in audit["models"].as_array().unwrap() {
+            for c in model["connections"].as_array().unwrap() {
+                assert!(ids.insert(c["pid"].as_str().unwrap()));
+            }
+        }
+        for c in audit["additional_connections"].as_array().unwrap() {
+            let pid = c["pid"].as_str().unwrap();
+            assert!(ids.insert(pid), "{pid}");
+            let inputs = c["desktop_inputs"].as_array().unwrap().len();
+            if c["transport"] == "Shared" || c["input_test"] == true {
+                assert_eq!(c["has_controls"], false, "{pid}");
+                assert_eq!(inputs, 0);
+            }
+            if inputs > 0 || c["system_audio"] == true {
+                assert_eq!(c["has_controls"], true, "{pid}");
+            }
+        }
+        assert_eq!(ids.len(), PRODUCTS.len());
+        assert_eq!(
+            additional(&PRODUCTS[&0x0111])["desktop_inputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            13
+        );
+        assert_eq!(additional(&PRODUCTS[&0x0900])["input_test"], true);
+        assert_eq!(additional(&PRODUCTS[&0x000e])["system_audio"], true);
+    }
+
     #[test]
     fn game_lighting_and_app_audio_follow_the_actual_connection() {
         for pid in [0x00e8, 0x00f1, 0x052c, 0x052d, 0x055a, 0x055c, 0x0f43] {

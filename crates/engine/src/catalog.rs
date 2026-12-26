@@ -17,6 +17,7 @@ pub mod ble;
 pub mod buttons;
 pub mod calibration;
 pub mod camera;
+pub mod components;
 #[cfg(test)]
 mod device_files;
 #[cfg(windows)]
@@ -549,6 +550,16 @@ impl Product {
             || onboard::bluetooth(self.pid)
             || self.pid == emote::PID
     }
+    /// Includes desktop profiles and system mixer settings. A test of
+    /// controller inputs alone does not provide adjustable controls.
+    pub fn has_controls(&self) -> bool {
+        self.has_hardware()
+            || crate::catalog::levels::standalone(self.pid)
+            || (self.variant == "Other"
+                && crate::game_keys::assignments::supported(self)
+                && self.can_assign())
+    }
+
     /// Older controllers offer an optional driver readout, never a
     /// settings editor or assignments inferred from a newer controller.
     pub fn controller_test_only(&self) -> bool {

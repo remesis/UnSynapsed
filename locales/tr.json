@@ -8867,6 +8867,7 @@
   "UNSAVED CHANGES": "KAYDEDİLMEMİŞ DEĞİŞİKLİKLER",
   "UNSYNAPSED PLAYBACK": "UNSYNAPSED İLE OYNATMA",
   "USB 1532:{0}": "USB 1532:{0}",
+  "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).": "USB 1532:{0} bir bileşeni tanımlar. Denetimler için ayrı bir bağlantı (1532:{1}) gerekir.",
   "USB C (Alt DP)": "USB-C (DP Alt modu)",
   "USB ID · Optional input test": "USB kimliği · İsteğe bağlı giriş testi",
   "USB audio channel changed": "USB ses kanalı değişti",
