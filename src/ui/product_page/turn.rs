@@ -42,7 +42,11 @@ impl App {
             rules.extend(Rule::saved(pid, set));
         }
         if rules != self.turns {
-            if self.worker.submit(Job::Turns(rules.clone())).is_err() {
+            let pinned = rules
+                .iter()
+                .filter_map(|r| Some((self.hardware.arrival(r.target.pid)?, r.clone())))
+                .collect();
+            if self.worker.submit(Job::Turns(pinned)).is_err() {
                 self.worker_stopped();
                 return;
             }

@@ -59,7 +59,7 @@ pub enum Job {
     StopScene(u64, Option<Output>),
     Switch(profiles::Switch),
     InputMode(input_mode::Command),
-    Turns(Vec<crate::catalog::turn::Rule>),
+    Turns(Vec<(crate::catalog::units::Unit, crate::catalog::turn::Rule)>),
     AudioGames(bool),
     WirelessPresence(crate::catalog::units::Unit),
     RestoreSettings(Box<crate::catalog::restore::Request>),
@@ -387,6 +387,33 @@ struct Request {
 }
 
 impl Job {
+    // Opening a catalog editor, reviewing a change and committing it must
+    // all use the same scope. Some reviews also retain the selected unit.
+    fn editor_pid(&self) -> Option<u16> {
+        match self {
+            // Raptor's panel is a separate video endpoint. Its existing
+            // workspace (or Linux stand selector) owns the USB correlation.
+            Self::Inspect(pid) if !crate::catalog::display::supported(*pid) => Some(*pid),
+            Self::Change(c) | Self::ManualRate(c, _) => Some(c.pid),
+            Self::Button(t, _) => Some(t.pid),
+            Self::StoreButton(plan) => Some(plan.target().pid),
+            Self::Memory(r) => Some(r.pid()),
+            Self::SelectMap(pid, ..) | Self::Controller(pid, _) => Some(*pid),
+            Self::Switch(s) if !s.mouse => Some(s.pid),
+            Self::Boss(_) => Some(crate::product::boss::MODEL),
+            Self::CalibrateKeys(r) => Some(r.pid),
+            Self::Actuation(r) => Some(r.pid),
+            Self::SampleSurface(r) => Some(r.pid),
+            Self::ReviewStaticColor(r) => Some(r.pid),
+            Self::QuickLighting(p) => Some(p.pid),
+            Self::Cooling(r) => Some(r.pid),
+            Self::PowerLight(r) => Some(r.pid),
+            Self::MicSource(r) => Some(r.pid),
+            Self::SpeakerPreset(a) => Some(a.target.pid),
+            Self::Pod(..) => Some(crate::catalog::onboard::pod::PID),
+            _ => None,
+        }
+    }
     /// A receiver child is keyed by its logical PID, but any new transport
     /// must be opened on the same physical master the editor saw.
     pub fn profile_pid(&self) -> Option<u16> {
@@ -403,11 +430,9 @@ impl Job {
             Self::Edit(pid, ..) | Self::Tracking(pid, ..) => Some(*pid),
             Self::Assign(s, _) => Some(s.pid),
             Self::RestoreKeys(pid, ..) => Some(*pid),
-            Self::Change(c) | Self::ManualRate(c, _) => Some(c.pid),
             Self::SystemAudio(r) => Some(r.pid),
             Self::Emote(Some(_)) => Some(crate::catalog::emote::PID),
             Self::Fans(r) => Some(r.pid),
-            Self::QuickLighting(p) => Some(p.pid),
             Self::LightingRule(r) => Some(r.pid),
             Self::Polling(r, _) | Self::ReviseRate(_, r) => Some(r.pid),
             Self::StopRate(pid, _) => Some(*pid),
@@ -415,7 +440,7 @@ impl Job {
             Self::Open(id) => ROUTES.iter().find(|r| r.id == *id).map(|r| r.pid),
             Self::DockLight(..) => Some(DOCK),
             Self::InspectDock(pid) | Self::Pair(pid, _) | Self::Unpair(pid, _) => Some(*pid),
-            _ => None,
+            _ => self.editor_pid(),
         }
     }
 }
@@ -809,7 +834,7 @@ impl Worker {
                         job: Job::Turns(rules),
                         ..
                     }) => {
-                        state.extra.replace_turns(rules, &send);
+                        state.replace_turns(rules, &send);
                         focus_check = Instant::now();
                     }
                     Ok(Request {
@@ -1400,7 +1425,14 @@ impl Session {
             Job::GamePresets(presets) => presets
                 .iter()
                 .all(|(&(pid, _), &(unit, _))| self.arrival(pid) == Some(unit)),
-            _ => true,
+            // Missing identity must not select a newly attached unit or
+            // a different transport. Some direct endpoints (e.g. the
+            // ASRock board alias) have no Razer USB arrival at either end.
+            job => job.editor_pid().is_none_or(|pid| {
+                self.usb.contains(&pid)
+                    && !self.radios.contains_key(&pid)
+                    && self.arrival(pid).is_none()
+            }),
         }
     }
     fn dock_light(
@@ -2725,6 +2757,157 @@ impl Session {
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
+    #[test]
+    fn inspection_cannot_open_a_replacement_between_inventory_scans() {
+        use crate::catalog::units::{self, Scope, Unit};
+        let pid = 0xa8;
+        let original = Unit::new(pid, b"same port", 1);
+        let replacement = Unit::new(pid, b"same port", 2);
+        let mut state = Session::default();
+        state.arrivals.insert(pid, original);
+        let job = Job::Inspect(pid);
+        let request = Request {
+            id: RequestId(1),
+            arrival: job.profile_pid().and_then(|p| state.arrival(p)),
+            job,
+        };
+        assert!(state.current_request(&request));
+        // Inventory still names the original. A fresh HID open already
+        // sees the replacement. Exercise the real scope without opening it.
+        Scope::primary().run(|| {
+            on_unit(request.arrival, || {
+                assert!(units::accepts(pid, || Some(original)));
+                assert!(!units::accepts(pid, || Some(replacement)));
+            })
+        });
+    }
+
+    #[test]
+    fn editor_reads_reviews_and_followups_keep_the_arrival() -> Result<()> {
+        use crate::catalog::{
+            Change, Control, Value, onboard, quick_lighting,
+            units::{Scope, Unit},
+        };
+        let pid = 0x99;
+        let old = Unit::new(pid, b"mouse", 1);
+        let (_, plan) = Scope::Device(old).run(onboard::button_slot_sample)?;
+        let target = plan.target();
+        assert_eq!(target.pid, pid);
+        let pad = onboard::joystick::PID;
+        let slot = Slot::named(1, "Example");
+        for (id, job) in [
+            (pid, Job::Inspect(pid)),
+            (pid, Job::Button(target, None)),
+            (pid, Job::StoreButton(plan)),
+            (
+                pid,
+                Job::Change(Change {
+                    pid,
+                    control: Control::Polling(0x1f),
+                    previous: Value::Polling(500),
+                    next: Value::Polling(1000),
+                }),
+            ),
+            (pid, Job::Memory(onboard::Request::Inspect(pid))),
+            (
+                0xaa,
+                Job::ReviewStaticColor(quick_lighting::StaticColor {
+                    pid: 0xaa,
+                    slot: slot.clone(),
+                    profile: "Example".into(),
+                    color: [1, 2, 3],
+                }),
+            ),
+            (
+                pad,
+                Job::SelectMap(pad, slot, crate::bindings::keymaps::Action::Hold(2), 104),
+            ),
+        ] {
+            let mut state = Session::default();
+            let first = Unit::new(id, b"mouse", 1);
+            let twin = Unit::new(id, b"second", 1);
+            assert_eq!(job.profile_pid(), Some(id));
+            let mut request = Request {
+                id: RequestId(1),
+                job,
+                arrival: Some(first),
+            };
+            state.usb.push(id);
+            state.arrivals.insert(id, first);
+            assert!(state.current_request(&request));
+            state.arrivals.insert(id, Unit::new(id, b"mouse", 2));
+            assert!(!state.current_request(&request));
+            request.arrival = None;
+            assert!(!state.current_request(&request));
+            state.arrivals.clear();
+            state.usb.clear();
+            state.units.extend([first, twin]);
+            assert!(!state.current_request(&request));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn receiver_child_editor_pins_the_master_even_in_a_numbered_workspace() {
+        use crate::catalog::{
+            onboard,
+            units::{self, Scope, Unit},
+        };
+        let pid = 0xa8;
+        let first = Unit::new(DOCK, b"receiver", 1);
+        let next = Unit::new(DOCK, b"receiver", 2);
+        let mut state = Session::default();
+        state.usb.push(DOCK);
+        state.radios.insert(pid, DOCK);
+        state.arrivals.insert(DOCK, first);
+        for job in [
+            Job::Inspect(pid),
+            Job::Memory(onboard::Request::Inspect(pid)),
+        ] {
+            let mut request = Request {
+                id: RequestId(1),
+                arrival: job.profile_pid().and_then(|p| state.arrival(p)),
+                job,
+            };
+            assert_eq!(request.arrival, Some(first));
+            assert!(state.current_request(&request));
+            Scope::Device(first).run(|| {
+                on_unit(request.arrival, || {
+                    assert!(units::accepts(DOCK, || Some(first)));
+                    assert!(!units::accepts(DOCK, || Some(next)));
+                    assert!(!units::accepts(pid, || Some(first.endpoint(pid))));
+                });
+                assert_eq!(units::selected(), Some(first));
+            });
+            state.arrivals.insert(DOCK, next);
+            assert!(!state.current_request(&request));
+            state.arrivals.insert(DOCK, first);
+            state.radios.remove(&pid);
+            assert!(!state.current_request(&request));
+            state.radios.insert(pid, DOCK);
+            request.arrival = None;
+            assert!(!state.current_request(&request));
+        }
+    }
+
+    #[test]
+    fn independent_panel_and_board_discovery_do_not_borrow_a_usb_scope() {
+        use crate::catalog::display;
+        for pid in [display::STANDARD, display::FAST, 0x030a] {
+            let mut state = Session::default();
+            state.usb.push(pid);
+            let job = Job::Inspect(pid);
+            if display::supported(pid) {
+                assert_eq!(job.profile_pid(), None);
+            }
+            assert!(state.current_request(&Request {
+                id: RequestId(1),
+                job,
+                arrival: None
+            }));
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_support_check_is_bound_to_the_selected_keypad() {

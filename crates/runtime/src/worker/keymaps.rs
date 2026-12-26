@@ -4,9 +4,11 @@
 use super::*;
 use crate::bindings::keymaps::Action;
 use crate::catalog::onboard::{Inventory, Request, Response, joystick::PID, keymap::Maps};
+use crate::catalog::units::Unit;
 use anyhow::{bail, ensure};
 
 pub(super) struct Temporary {
+    unit: Unit,
     inventory: Inventory,
     maps: Maps,
     before: u8,
@@ -20,13 +22,14 @@ impl Temporary {
             && crate::controls::pressed(self.trigger).unwrap_or(false)
     }
     fn restore(self, session: &mut Session) -> Result<u8> {
-        ensure!(session.usb.contains(&PID), "The keypad disconnected.");
         // Request::Keymaps verifies both inventory and Maps immediately before
         // issuing the switch. Never override another change on key release.
-        let Response::Keymaps(_, maps, true) = session.extra.get(PID).memory(
-            &session.radios,
-            Request::Keymaps(self.inventory, Some((self.maps, self.before))),
-        )?
+        let Response::Keymaps(_, maps, true) = session.on_keypad(self.unit, |s| {
+            s.extra.get(PID).memory(
+                &s.radios,
+                Request::Keymaps(self.inventory, Some((self.maps, self.before))),
+            )
+        })?
         else {
             bail!("No keymap reply")
         };
@@ -38,6 +41,17 @@ impl Temporary {
     }
 }
 impl Session {
+    // Key release runs outside the original request and opens a fresh link.
+    fn on_keypad<T>(&mut self, unit: Unit, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        ensure!(
+            unit.pid == PID
+                && !unit.bluetooth
+                && self.usb.contains(&PID)
+                && self.arrival(PID) == Some(unit),
+            "The keypad disconnected."
+        );
+        on_unit(Some(unit), || run(self))
+    }
     pub(super) fn end_keymap(&mut self, send: &impl Fn(Reply)) {
         if let Some(held) = self.held_map.take() {
             match held.restore(self) {
@@ -78,6 +92,13 @@ impl Session {
             "Invalid keymap change."
         );
         let momentary = matches!(action, Action::Hold(_));
+        let unit = momentary
+            .then(|| {
+                crate::catalog::units::selected()
+                    .filter(|u| u.pid == PID && !u.bluetooth && self.arrival(PID) == Some(*u))
+                    .context("Connect the keypad before switching keymaps.")
+            })
+            .transpose()?;
         if momentary && !crate::controls::pressed(trigger)? {
             return Ok(Reply::Acknowledged);
         }
@@ -101,11 +122,12 @@ impl Session {
             return Ok(Reply::Acknowledged);
         }
         let reply = device.memory(&self.radios, Request::Keymaps(inv, Some((current, target))))?;
-        if momentary {
+        if let Some(unit) = unit {
             let Response::Keymaps(inventory, maps, true) = reply else {
                 bail!("No keymap confirmation")
             };
             self.held_map = Some(Temporary {
+                unit,
                 inventory,
                 maps,
                 before,
@@ -116,4 +138,28 @@ impl Session {
         }
         Ok(Reply::Memory(pid, Ok(reply)))
     }
+}
+
+#[test]
+fn a_held_map_only_restores_on_the_original_keypad() -> Result<()> {
+    use crate::catalog::units::{self, Scope};
+    let old = Unit::new(PID, b"keypad", 1);
+    let new = Unit::new(PID, b"keypad", 2);
+    let mut state = Session::default();
+    state.usb.push(PID);
+    state.arrivals.insert(PID, old);
+    Scope::primary().run(|| {
+        state.on_keypad(old, |_| {
+            assert_eq!(units::selected(), Some(old));
+            assert!(!units::accepts(PID, || Some(new)));
+            Ok(())
+        })
+    })?;
+    state.arrivals.insert(PID, new);
+    assert!(
+        state
+            .on_keypad(old, |_| -> Result<()> { panic!("replaced keypad") })
+            .is_err()
+    );
+    Ok(())
 }

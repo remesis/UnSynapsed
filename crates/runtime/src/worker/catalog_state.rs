@@ -5,6 +5,20 @@ use super::*;
 use crate::catalog::listening::{Field as Audio, Guarded as Latency};
 use crate::catalog::system::{self, banks::Supply, follow};
 use crate::catalog::{PRODUCTS, Session as Editor, onboard, polling::Guarded};
+use crate::catalog::{turn, units::Unit};
+
+impl Session {
+    pub(super) fn replace_turns(
+        &mut self,
+        mut rules: Vec<(Unit, turn::Rule)>,
+        send: &impl Fn(Reply),
+    ) {
+        // A batch can span several devices. Discard stale entries without
+        // losing another mouse's updated rules or preventing a stop.
+        rules.retain(|(unit, rule)| self.arrival(rule.target.pid) == Some(*unit));
+        self.extra.replace_turns(rules, send);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Devices {
@@ -13,7 +27,7 @@ pub(super) struct Devices {
     linked: BTreeMap<u16, Editor>,
     pub(super) local: BTreeMap<u16, side_buttons::Applied>,
     policies: BTreeMap<(u16, u8), Guarded>,
-    turns: Vec<crate::catalog::turn::Switch>,
+    turns: Vec<(Unit, turn::Switch)>,
     latency: BTreeMap<u16, Latency>,
     gaming: BTreeMap<u16, crate::catalog::gaming::Rule>,
     power: BTreeMap<u16, follow::Rule>,
@@ -30,6 +44,46 @@ fn take_rule<T>(rules: &mut BTreeMap<u16, T>, only: Option<u16>) -> Option<(u16,
         Some(pid) => rules.remove_entry(&pid),
         None => rules.pop_first(),
     }
+}
+
+#[test]
+fn background_button_rules_cannot_follow_another_mouse_or_receiver() {
+    use crate::product::{Assignment, Profiles};
+    fn rule(pid: u16) -> turn::Rule {
+        let mut set = Profiles::default();
+        set.entries.get_mut(&set.selected).unwrap()[0].insert(
+            "Button4".into(),
+            Assignment {
+                binding: Binding::new(ActionKind::Perfect180),
+                name: None,
+            },
+        );
+        turn::Game::save(
+            &mut set,
+            "Button4",
+            false,
+            Some(turn::Game {
+                approved_for: Some(pid),
+                ..Default::default()
+            }),
+        );
+        turn::Rule::saved(pid, &set).pop().unwrap()
+    }
+    let direct = Unit::new(0xeb, b"direct", 1);
+    let radio = Unit::new(DOCK, b"receiver", 1);
+    let rules = vec![(direct, rule(0xeb)), (radio, rule(0xea))];
+    let mut state = Session::default();
+    state.arrivals.extend([(0xeb, direct), (DOCK, radio)]);
+    state.radios.insert(0xea, DOCK);
+    state.replace_turns(rules.clone(), &|_| unreachable!());
+    assert_eq!(state.extra.turns.len(), 2);
+    state.arrivals.insert(0xeb, Unit::new(0xeb, b"direct", 2));
+    state.replace_turns(rules.clone(), &|_| unreachable!());
+    assert_eq!(state.extra.turns.len(), 1);
+    assert_eq!(state.extra.turns[0].0, radio);
+    state.radios.clear();
+    state.replace_turns(rules, &|_| unreachable!());
+    assert!(!state.extra.turns_pending());
 }
 
 impl Devices {
@@ -307,7 +361,7 @@ impl Devices {
         self.fans.retain(|pid, _| connected.contains(pid));
         self.policies.retain(|(pid, _), _| connected.contains(pid));
         self.turns
-            .retain(|s| connected.contains(&s.rule.target.pid));
+            .retain(|(_, s)| connected.contains(&s.rule.target.pid));
         self.screens.retain(|pid, service| {
             service.forget(connected);
             connected.contains(pid) || service.running().is_some()
@@ -481,7 +535,7 @@ impl Devices {
             if let Job::Button(target, Some(_)) = job {
                 // The button editor supersedes the previous game rule. Wait
                 // for the UI's verified replacement, even on a failed write.
-                self.turns.retain(|s| s.rule.target != *target);
+                self.turns.retain(|(_, s)| s.rule.target != *target);
             }
             paused?;
         }
@@ -555,16 +609,16 @@ impl Devices {
     pub fn turns_pending(&self) -> bool {
         !self.turns.is_empty()
     }
-    pub fn replace_turns(&mut self, rules: Vec<crate::catalog::turn::Rule>, send: &impl Fn(Reply)) {
+    fn replace_turns(&mut self, rules: Vec<(Unit, turn::Rule)>, send: &impl Fn(Reply)) {
         let mut old = std::mem::take(&mut self.turns);
-        for rule in rules {
-            if let Some(i) = old.iter().position(|s| s.rule == rule) {
+        for (unit, rule) in rules {
+            if let Some(i) = old.iter().position(|(u, s)| *u == unit && s.rule == rule) {
                 self.turns.push(old.swap_remove(i));
             } else {
-                self.turns.push(crate::catalog::turn::Switch::new(rule));
+                self.turns.push((unit, turn::Switch::new(rule)));
             }
         }
-        for mut s in old {
+        for (_, mut s) in old {
             if let Some(editor) = self.linked.get_mut(&s.rule.target.pid)
                 && let Err(e) = s.finish(editor)
             {
@@ -576,7 +630,7 @@ impl Devices {
     }
     pub fn pause_turns(&mut self, only: Option<u16>) -> Result<()> {
         let mut result = Ok(());
-        for s in &mut self.turns {
+        for (_, s) in &mut self.turns {
             let pid = s.rule.target.pid;
             if only.is_none_or(|p| p == pid)
                 && let Some(editor) = self.linked.get_mut(&pid)
@@ -592,15 +646,17 @@ impl Devices {
             return;
         }
         let focus = foreground::target();
-        self.turns.retain_mut(|s| {
+        self.turns.retain_mut(|(unit, s)| {
             let pid = s.rule.target.pid;
             let editor = self.linked.entry(pid).or_default();
-            let changed = (|| -> Result<()> {
+            // This can open the same editor used for interactive button
+            // changes, well after the original UI request was dispatched.
+            let changed = on_unit(Some(*unit), || -> Result<()> {
                 if !editor.has_turn_link(pid) {
                     editor.read_via(pid, routes)?;
                 }
                 s.step(editor, focus.as_ref())
-            })();
+            });
             if let Err(e) = changed {
                 send(Reply::Error(format!(
                     "Perfect 180 stopped on button {}. {e:#}",
