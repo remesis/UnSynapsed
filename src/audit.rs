@@ -411,6 +411,13 @@ mod tests {
         assert_eq!(catalog_input_count(&PRODUCTS[&0x0111]), 13);
         assert_eq!(catalog_input_count(&PRODUCTS[&0x0116]), 10);
         assert_eq!(additional(&PRODUCTS[&0x0900])["input_test"], true);
+        for pid in [0x1010, 0x1011] {
+            let pc = additional(&PRODUCTS[&pid]);
+            assert_eq!(pc["reports"], "Identification only");
+            assert_eq!(pc["input_test"], false);
+            assert_eq!(pc["has_controls"], false);
+            assert_eq!(pc["desktop_inputs"], json!([]));
+        }
         assert_eq!(additional(&PRODUCTS[&0x000e])["system_audio"], true);
     }
 

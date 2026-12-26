@@ -625,6 +625,8 @@
 1008	1008	Other	Arcade controller	-	0	-	-	-	-	-	Panthera Evo
 100B	100B	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Wired)
 100C	100C	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Receiver)
+1010	100B	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Wired, PC mode)
+1011	100C	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Receiver, PC mode)
 1012	1013	PS	Arcade controller	-	0	-	-	-	-	-	Kitsune
 1013	1013	Main	Arcade controller	2	0	-	-	-	-	gamepad	Kitsune
 101B	101C	Receiver	Audio	5	0	-	-	-	-	headset	BlackShark V3 Pro For Playstation

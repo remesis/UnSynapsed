@@ -216,19 +216,24 @@ def load(source, platform, records, art, notes):
     # The dashboard totals exclude legacy and ambiguous IDs. Older
     # releases describe those records only in the CLI listing.
     lines = (source / f"{platform}.txt").read_text(encoding="utf8").splitlines()
-    extras = [(r[0], r[2], r[3], r[-1]) for r in records if r[2] in ("Other", "Shared")]
+    extras = [r for r in records if r[2] in ("Other", "Shared")]
     additional = {c["pid"]: c for c in doc.get("additional_connections", [])}
     if "additional_connections" in doc and (len(additional) != len(doc["additional_connections"])
             or set(additional) != {row[0] for row in extras}):
         raise ValueError(f"Additional connection mismatch for {platform}")
-    for pid, flavor, family, name in extras:
-        prefix = f"{pid}  {flavor:10} {family:12} {name:44} "
+    for pid, model_id, flavor, family, *_, name in extras:
+        # --catalog prints the connection address first and the model ID
+        # second. Multiple USB modes can have the same model and name.
+        prefix = f"{model_id}  {flavor:10} {family:12} {name:44} "
+        record = additional.get(pid)
+        if record is not None:
+            prefix = f"{record['connection']:26}  {prefix}"
         matches = [line.split(prefix, 1)[1] for line in lines if prefix in line]
         if len(matches) != 1:
             raise ValueError(f"No unique --catalog entry for {pid}")
         desc = re.sub(r" · \d+ inputs$", "", matches[0])
         shared = flavor == "Shared"
-        path = extra_route(pid, shared, desc, additional.get(pid))
+        path = extra_route(pid, shared, desc, record)
         models.append(dict(id=pid, name=name, family=family, art=pid in art,
                            extra="Shared ID" if shared else "Legacy", paths=[path]))
     pids = [p["pid"] for m in models for p in m["paths"]]

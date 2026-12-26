@@ -20,7 +20,7 @@ The number identifies a connection in the current session. UnSynapsed groups the
 
 USB presence is checked about every 2 seconds. A full inventory refresh runs about every 20 seconds or when the list changes. For the active dedicated mouse, battery checks run about every 5 seconds. Dock contact is checked about once per second and a change prompts a fresh charging read. **Rescan USB** requests an immediate update. For the Wireless Control Pod, use **Read controls** to refresh the level manually.
 
-The [catalog](../devices/catalog.tsv) lists **661 connection IDs**. One product can have several IDs for different connections, functions or editions. The December 2026 Synapse dashboard accounts for 336 models. The catalog also includes older products, separate USB functions and display inputs. Four shared or generic IDs do not identify a unique model. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for the breakdown.
+The [catalog](../devices/catalog.tsv) lists **663 connection IDs**. One product can have several IDs for different connections, functions or editions. The December 2026 Synapse dashboard accounts for 336 models. The catalog also includes older products, separate USB functions and display inputs. Four shared or generic IDs do not identify a unique model. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for the breakdown.
 
 For older hardware, check [local assignments](legacy-usb.md), [USB audio](usb-audio.md), [controller tests](controller-input.md) or [case lighting](case-lighting.md). **Identification only** means you can look up the ID but the app cannot change its settings.
 
@@ -178,7 +178,7 @@ In **Devices & Modules**, select a gamepad or arcade controller and choose **Tes
 
 Choose **Stop test** to finish. Leaving Overview, switching apps or disconnecting the device also ends the test. The test keeps no input history and sends no calibration, mapping or vibration commands.
 
-A [USB ID](controller-input.md) can identify a controller even when the system provides no readable controller input. This includes older models such as the Serval, Raiju, Panthera and Wolverine Tournament Edition. Connect one controller of that model, check that your system recognizes it as a game controller, then choose **Rescan USB**. Windows requires a matching Windows.Gaming.Input controller. Linux requires read access to a separate gamepad input node. On macOS the test uses an existing Input Monitoring grant and a matching USB gamepad or joystick interface. It never requests permission. Bluetooth connections do not offer this test.
+A [USB ID](controller-input.md) can identify a controller even when the system provides no readable controller input. This includes older models such as the Serval, Raiju, Panthera and Wolverine Tournament Edition. Connect one controller of that model, check that your system recognizes it as a game controller, then choose **Rescan USB**. Windows requires a matching Windows.Gaming.Input controller. Linux requires read access to a separate gamepad input node. On macOS the test uses an existing Input Monitoring grant and a matching USB gamepad or joystick interface. It never requests permission. The test is unavailable over Bluetooth and on the Wolverine V2 Pro in PC mode (1010 and 1011).
 
 ### Audio and haptics
 

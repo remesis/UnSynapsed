@@ -16,7 +16,10 @@ These hexadecimal product IDs use vendor ID `1532`. The evidence covers device i
 | 0A29 | Wolverine V2 | [Linux xpad device table](https://github.com/torvalds/linux/blob/master/drivers/input/joystick/xpad.c#L281) |
 | 0A2E | Wolverine V2 Chroma | [Community USB descriptor report](https://steamcommunity.com/groups/SteamClientBeta/discussions/0/5946473955227611618/), [PCGamingWiki](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V2) |
 | 1000, 1004, 1007, 1008, 1100 | Raiju, Raiju Ultimate, Raiju Tournament Edition, Panthera Evo, Raion Fightpad | [SDL PlayStation controller list](https://github.com/libsdl-org/SDL/blob/main/src/joystick/controller_list.h#L154-L160). The Bluetooth IDs 1009 and 100A are excluded. |
-| 100B, 100C | Wolverine V2 Pro cable and receiver | [SDL wired and wireless IDs](https://github.com/libsdl-org/SDL/blob/main/src/joystick/controller_list.h#L180-L181), [Wolverine V2 Pro guide](https://dl.razerzone.com/master-guides/WolverineV2Pro/RazerWolverineV2Pro-en.pdf#page=11) |
+| 100B, 100C | Wolverine V2 Pro in PS5 mode, cable and receiver | [SDL wired and wireless IDs](https://github.com/libsdl-org/SDL/blob/4994654d4f2d5c96a0faa972ebbb6c653f939d56/src/joystick/usb_ids.h#L106-L107) |
+| 1010, 1011 | Wolverine V2 Pro in PC mode, cable and receiver | [SDL alternate mode IDs](https://github.com/libsdl-org/SDL/blob/4994654d4f2d5c96a0faa972ebbb6c653f939d56/src/joystick/usb_ids.h#L108-L109), [Wolverine V2 Pro mode switches](https://dl.razerzone.com/master-guides/WolverineV2Pro/RazerWolverineV2Pro-en.pdf#page=4) |
+
+The Wolverine V2 Pro has separate switches for PS5 or PC mode and for wired or wireless use. The two PC IDs are **identification only**. They have no input test or settings editor in UnSynapsed.
 
 ## How a controller is selected
 

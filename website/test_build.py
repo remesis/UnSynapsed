@@ -1,4 +1,7 @@
 """Offline catalog compatibility tests. Run python -m unittest website.test_build."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from website import build
@@ -52,3 +55,32 @@ class DisplayTests(unittest.TestCase):
         path = build.extra_route("011E", False, desc, board)
         self.assertEqual((path["access"], path["desktop"]), ("controls", 2))
         self.assertEqual(build.extra_route("011E", False, desc, None)["features"], [desc])
+
+    def test_legacy_mode_ids_share_a_model_without_sharing_an_input_test(self):
+        name = "Wolverine V2 Pro"
+        rows, lines, records = [], [], []
+        for pid, test in [("100B", True), ("1010", False)]:
+            rows.append([pid, "100B", "Other", "Gamepad", name])
+            connection = "USB 1532:" + pid
+            desc = "USB ID · Optional input test" if test else "Identification only"
+            lines.append(f"{connection:26}  100B  {'Other':10} {'Gamepad':12} {name:44} {desc} · 0 inputs")
+            records.append(dict(pid=pid, transport="Other", connection=connection, reports=desc,
+                                input_test=test, has_controls=False, desktop_inputs=[]))
+        doc = dict(platform="windows", products=0, models=[], additional_connections=records)
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / "windows.json").write_text(json.dumps(doc), encoding="utf8")
+            listing = source / "windows.txt"
+            listing.write_text("\n".join(lines), encoding="utf8")
+            models = build.load(source, "windows", rows, set(), {})
+            self.assertEqual([(m["id"], m["paths"][0]["access"]) for m in models],
+                             [("100B", "read"), ("1010", "id")])
+            listing.write_text("\n".join(lines).replace("1532:1010", "1532:100B"), encoding="utf8")
+            with self.assertRaises(ValueError):
+                build.load(source, "windows", rows, set(), {})
+
+            # Earlier releases have no structured records for legacy IDs.
+            del doc["additional_connections"]
+            (source / "windows.json").write_text(json.dumps(doc), encoding="utf8")
+            listing.write_text(lines[0], encoding="utf8")
+            self.assertEqual(build.load(source, "windows", rows[:1], set(), {})[0]["id"], "100B")

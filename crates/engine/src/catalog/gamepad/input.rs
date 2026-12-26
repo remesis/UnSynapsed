@@ -22,12 +22,17 @@ use linux::Controller;
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) mod hid;
 
-/// A matching USB endpoint is only a candidate. The native driver must
-/// expose a controller with the same vendor, product and current arrival.
-pub fn supported(pid: u16) -> bool {
+/// Class drivers can own every interface. A USB arrival still identifies the controller.
+pub(in crate::catalog) fn usb_candidate(pid: u16) -> bool {
     PRODUCTS
         .get(&pid)
         .is_some_and(|p| !p.bluetooth && matches!(p.family, "Gamepad" | "Arcade controller"))
+}
+
+/// The native driver must expose the same vendor, product and current arrival.
+pub fn supported(pid: u16) -> bool {
+    // Wolverine V2 Pro PC modes have USB identity evidence only (docs/controller-input.md).
+    usb_candidate(pid) && !matches!(pid, 0x1010 | 0x1011)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +222,22 @@ mod tests {
         }
         for pid in [0x1028, 0x1033, 0x0707, 0x1009, 0x100a, 0x022b, 0xffff] {
             assert!(!supported(pid));
+        }
+    }
+
+    #[test]
+    fn wolverine_v2_pro_pc_ids_do_not_inherit_the_ps5_input_test() {
+        for (pid, model) in [(0x1010, 0x100b), (0x1011, 0x100c)] {
+            let p = &PRODUCTS[&pid];
+            assert_eq!(p.model, model);
+            assert_eq!(p.variant, "Other");
+            assert!(supported(model));
+            assert!(!supported(pid));
+            assert_eq!(p.support(), "Identification only");
+            assert!(p.interface.is_none() && p.controls.is_empty());
+            assert!(!p.has_controls() && !p.can_assign());
+            assert!(p.separate_actions().is_empty());
+            assert!(super::super::layout(pid).is_none());
         }
     }
 
