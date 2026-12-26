@@ -111,7 +111,7 @@ pub fn eligible(pid: u16, c: Control) -> bool {
     if product.dedicated() || c.read_only() {
         return false;
     }
-    if c.live_only() {
+    if c.live_only_for(pid) {
         // This toggle has no profile draft. Only the device-wide
         // dimLighting setting is replayable, never other live actions.
         return product.model == 0xf66 && matches!(c, Timer(catalog::timers::Field::GlobalDim, _));

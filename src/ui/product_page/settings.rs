@@ -537,8 +537,15 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
         {
             // A live control can replace the widget without representing
             // every saved value (e.g. global vs per-zone brightness).
+            let individual_effects = g.name == "Effects"
+                && app.hardware.selected == Some(p.pid)
+                && app.hardware.readings.iter().any(|(c, v, _)| {
+                    matches!(c, crate::catalog::Control::Effect { .. })
+                        && c.live_only_for(p.pid)
+                        && v.is_ok()
+                });
             for field in fields() {
-                if superseded(p, g.name, &field.label, fast) {
+                if individual_effects || superseded(p, g.name, &field.label, fast) {
                     g.model_fields.push((title, field));
                 } else {
                     g.fields.push(field);

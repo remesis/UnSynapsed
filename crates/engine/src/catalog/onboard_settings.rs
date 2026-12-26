@@ -432,6 +432,7 @@ impl Control {
                 l.request(tx, 15, 4, 3, &[slot, zone, raw])?;
             }
             (Self::Effect { tx, zone, .. }, value) => {
+                ensure!(!self.live_only_for(l.pid), "Unavailable profile control");
                 let available = if super::quick_lighting::monochrome(l.pid) {
                     slot == 0
                         && matches!((before, value),

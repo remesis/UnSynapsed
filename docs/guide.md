@@ -558,6 +558,8 @@ On the Mamba TE, Naga Hex V2, Naga Chroma, Firefly Hard Edition and supported Bl
 
 Both Nagas need readings for **Logo brightness**, **Wheel brightness** and **Backlight brightness**. Static, Breathing and Spectrum Cycling apply to the whole mouse. You can still adjust brightness separately.
 
+On a wired DeathAdder Elite, look for **Wheel effect** and **Logo effect**. These controls appear only when both zones report supported effects and brightness. Changes apply live to one zone and are checked against both readings. They stay out of profile saves and automatic restore. If only brightness is available, close other RGB apps and read controls again. Firmware that cannot report both effects keeps the brightness controls.
+
 Use one RGB controller at a time. If you prefer OpenRGB, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**.
 
 If your mouse returns to Spectrum Cycling, refresh **Lighting**. Where available, **Restore saved static color** reapplies just the saved color. **Review static color for onboard slot** checks whether you can save it to the active slot. Confirm only after checking the slot and color. Refreshing alone never changes the lights.

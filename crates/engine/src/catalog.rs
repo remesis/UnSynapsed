@@ -26,6 +26,7 @@ pub mod display;
 pub mod dsp;
 #[cfg(any(windows, test))]
 pub mod dynamic_lighting;
+mod elite_lighting;
 pub mod emote;
 pub mod firmware;
 pub mod freyja;
@@ -1322,6 +1323,7 @@ pub fn can_resize_stages(pid: u16) -> bool {
 impl Control {
     pub fn live_only_for(self, pid: u16) -> bool {
         self.live_only()
+            || (pid == elite_lighting::PID && matches!(self, Self::Effect { .. }))
             || (matches!(self, Self::MicrophoneMute | Self::MicrophoneVolume)
                 && microphone::usb_family(pid).is_some())
     }
@@ -2656,6 +2658,9 @@ fn read_controls_with(
             }
         }
     }
+    if p.pid == elite_lighting::PID {
+        elite_lighting::discover(link, &mut readings);
+    }
     readings
 }
 impl Session {
@@ -2886,6 +2891,9 @@ impl Session {
                 presets::supported_on(c.pid, mask, c.next, Some(c.previous)),
                 "Unsupported effect options for this device"
             );
+            if c.pid == elite_lighting::PID {
+                return elite_lighting::apply(&mut l, &allowed, c);
+            }
         }
         c.control.change(&mut l, c.previous, c.next)
     }

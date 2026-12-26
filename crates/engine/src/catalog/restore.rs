@@ -759,7 +759,9 @@ impl Request {
                 matches!(c, Control::Effect { .. } | Control::Zone { .. }) && setting_key(*c) == key
             });
             match zones.next().filter(|_| zones.next().is_none()) {
-                Some(c) if !busy(c) => fields.push((c, value)),
+                // Dynamic zones can be live-only on a particular connection.
+                // Apply the same rule to receipts imported from older profiles.
+                Some(c) if eligible(pid, c) && !busy(c) => fields.push((c, value)),
                 Some(_) => (),
                 None => unreadable.push(key),
             }

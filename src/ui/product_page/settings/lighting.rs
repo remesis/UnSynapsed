@@ -955,6 +955,50 @@ mod tests {
         }
     }
     #[test]
+    fn deathadder_elite_shows_only_live_effects_after_detection_and_saves_nothing_on_open() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let pid = 0x005c;
+        let p = &crate::catalog::PRODUCTS[&pid];
+        app.open_product(pid);
+        let cards = groups(&app, p, "Lighting");
+        let local = cards.iter().find(|g| g.name == "Effects").unwrap();
+        assert!(local.hardware.is_none());
+        assert!(local.fields.iter().any(|f| f.label == "Quick Effect"));
+        app.hardware.connected = vec![pid];
+        let rows = [1, 4]
+            .into_iter()
+            .map(|zone| {
+                (
+                    Control::Effect {
+                        tx: 0x3f,
+                        zone,
+                        mask: 0x2e,
+                    },
+                    Ok(Value::Effect(1, [4, 12, 25])),
+                )
+            })
+            .collect();
+        app.hardware.received(pid, Ok(rows));
+        let cards = groups(&app, p, "Lighting");
+        let mut fx = cards.iter().filter(|g| g.name == "Effects");
+        let card = fx.next().unwrap();
+        assert!(fx.next().is_none());
+        assert_eq!(card.hardware, Some("Effects"));
+        assert!(card.fields.is_empty());
+        let before = app.library.clone();
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(390.);
+            app.render_group(ui, p, "Lighting", card, &mut Form::default(), true);
+        });
+        for name in ["Wheel effect", "Logo effect"] {
+            assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().eq_ignore_ascii_case(name))), "{name}");
+        }
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        assert_eq!(before, app.library);
+    }
+
+    #[test]
     fn fixed_leds_share_one_card_and_never_start_a_write_on_open() {
         let ctx = Context::default();
         for pid in [0x6e, 0x71, 0x98] {

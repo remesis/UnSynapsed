@@ -250,7 +250,7 @@ pub fn compatible(pid: u16, saved: Value, base: Value, c: Control) -> bool {
             matches!(i, 1 | 2) || (matches!(i, 0 | 3) && rgb == [0; 3])
         }
         (v, Value::Effect(..) | Value::Preset(_), Control::Effect { mask, .. }) => {
-            super::presets::supported_on(pid, mask, v, Some(base))
+            !c.live_only_for(pid) && super::presets::supported_on(pid, mask, v, Some(base))
         }
         (Value::UsbMode(_), _, _) => false,
         (Value::Socd(mode), Value::Socd(_), Control::Gamepad(_)) => {

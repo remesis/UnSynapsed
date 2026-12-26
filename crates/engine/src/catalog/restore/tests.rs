@@ -26,6 +26,44 @@ fn edit() -> Edit {
     .unwrap()
 }
 #[test]
+fn deathadder_elite_effects_cannot_arm_or_replay_a_profile_receipt() -> Result<()> {
+    let pid = 0x005c;
+    let unit = Unit::new(pid, b"mouse", 1);
+    let control = Control::Effect {
+        tx: 0x3f,
+        zone: 4,
+        mask: 0x2e,
+    };
+    let previous = Value::Effect(3, [0; 3]);
+    let next = Value::Effect(1, [20, 30, 40]);
+    let change = Change {
+        pid,
+        control,
+        previous,
+        next,
+    };
+    assert!(!compatible(pid, next, previous, control));
+    assert!(Edit::new(unit, "Home".into(), change).is_none());
+    // A prior local profile or imported receipt cannot opt into a new,
+    // live-only effect, even when it matches a real current control.
+    let key = setting_key(control);
+    let mut saved = Saved::default();
+    saved.values.insert(key.clone(), Target::Setting(next));
+    let fields = BTreeMap::from([(key, next)]);
+    let request = Request::new(unit, &saved, Some(&fields)).unwrap();
+    assert_eq!(
+        request.run(
+            |_| false,
+            |edit| {
+                assert!(edit.is_none());
+                Ok(vec![(control, Ok(previous))])
+            }
+        )?,
+        0
+    );
+    Ok(())
+}
+#[test]
 fn profile_activation_requires_matching_approved_profile_and_slot() {
     use crate::product::{Preference, Profiles};
     let pid = 0x2b4;
