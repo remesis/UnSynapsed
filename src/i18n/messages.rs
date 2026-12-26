@@ -1096,6 +1096,36 @@ mod tests {
     }
 
     #[test]
+    fn keypad_restore_errors_keep_the_device_id_and_the_desktop_interruption() {
+        let desktop = "The Windows desktop changed. Local playback stopped.";
+        let failure = "Input connection changed";
+        for lang in [Language::Japanese, Language::German] {
+            lang.activate();
+            let cause = trf!(
+                "Could not confirm the original mode on 1532:{0}. Reconnect the device. {1}",
+                "022B",
+                tr(failure)
+            );
+            let recovery = trf!(
+                "Could not verify restoration of the original input mode. Reconnect the device before trying again. {0}",
+                cause
+            );
+            let detail = format!("{}\n{}", recovery, tr(desktop));
+            assert_eq!(
+                notice(format!(
+                    "Tartarus V2 · Assignments saved. Local playback stopped. Could not verify restoration of the original input mode. Reconnect the device before trying again. Could not confirm the original mode on 1532:022B. Reconnect the device. {failure}\n{desktop}"
+                )),
+                trf!(
+                    "{0} · Assignments saved. Local playback stopped. {1}",
+                    "Tartarus V2",
+                    detail
+                )
+            );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
     fn grouped_checks_translate_device_status_and_readback_details() {
         Language::Japanese.activate();
         assert_eq!(

@@ -11,10 +11,14 @@ struct Fake {
     fail_add: Cell<usize>,
     fail_on: Cell<bool>,
     vanished: Cell<bool>,
+    held: Cell<bool>,
     writes: Cell<usize>,
 }
 
 impl FilterPort for &Fake {
+    fn next(&mut self) -> IoResult<Option<Packet>> {
+        Ok(self.held.get().then_some([0; size_of::<Packet>()]))
+    }
     fn entry(&self, index: usize) -> IoResult<Option<Entry>> {
         if self.vanished.get() {
             return Err(Error::other("unplugged"));
@@ -49,6 +53,33 @@ const UP: Plan = Plan {
     reversed: false,
     media: false,
 };
+
+#[test]
+fn tartarus_v2_requires_an_idle_verified_filter_before_routing_keys() -> Result<()> {
+    let port = Fake::default();
+    let mut key = [0; size_of::<Entry>()];
+    key[4] = 1;
+    key[10] = 2;
+    let claim = || Table::acquire(&port, vec![key]);
+    port.vanished.set(true);
+    assert!(claim().is_err());
+    port.vanished.set(false);
+    port.rows.borrow_mut().push([7; size_of::<Entry>()]);
+    assert!(claim().is_err());
+    assert_eq!(port.writes.get(), 0);
+    port.rows.borrow_mut().clear();
+    port.held.set(true);
+    assert!(claim().is_err());
+    assert!(port.rows.borrow().is_empty() && !port.enabled.get());
+    port.held.set(false);
+    let table = claim()?;
+    table.verify()?;
+    port.rows.borrow_mut().clear();
+    assert!(table.verify().is_err());
+    port.vanished.set(true);
+    assert!(table.verify().is_err());
+    Ok(())
+}
 
 #[test]
 fn wheel_claim_is_exact_and_does_not_borrow_an_existing_table() -> Result<()> {

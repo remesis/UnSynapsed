@@ -25,6 +25,7 @@ const DETENT: i16 = 120;
 const BATCHES: i16 = 10;
 
 trait FilterPort {
+    fn next(&mut self) -> std::io::Result<Option<Packet>>;
     fn entry(&self, index: usize) -> std::io::Result<Option<Entry>>;
     fn add(&self, entry: &Entry) -> std::io::Result<()>;
     fn remove(&self, entry: &Entry) -> std::io::Result<()>;
@@ -72,12 +73,18 @@ impl<P: FilterPort> Table<P> {
             enabled: false,
         };
         if let Err(e) = table.register(entries) {
-            if let Err(cleanup) = table.release() {
-                return Err(e.context(format!("Could not verify removal of input registrations. Reconnect the device. {cleanup:#}")));
-            }
-            return Err(e);
+            return Err(table.cleanup_error(e));
         }
         Ok(table)
+    }
+
+    fn cleanup_error(&mut self, e: anyhow::Error) -> anyhow::Error {
+        match self.release() {
+            Ok(()) => e,
+            Err(cleanup) => e.context(format!(
+                "Could not verify removal of input registrations. Reconnect the device. {cleanup:#}"
+            )),
+        }
     }
 
     fn register(&mut self, entries: Vec<Entry>) -> Result<()> {
@@ -88,12 +95,21 @@ impl<P: FilterPort> Table<P> {
             self.ours.push(entry);
             self.port.add(&entry)?;
         }
+        self.verify()?;
+        self.enabled = true;
+        self.port.enable(true)?;
+        ensure!(
+            self.port.next()?.is_none(),
+            "Release the controls before testing"
+        );
+        Ok(())
+    }
+
+    fn verify(&self) -> Result<()> {
         ensure!(
             self.matching_prefix()? == self.ours.len(),
             "Input registration was not confirmed"
         );
-        self.enabled = true;
-        self.port.enable(true)?;
         Ok(())
     }
 
@@ -183,18 +199,17 @@ fn volume(step: i8) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::catalog::onboard::local) fn check_desktop() -> Result<()> {
+pub(crate) fn check_desktop() -> Result<()> {
     ensure!(
         crate::foreground::interactive(),
-        "{}",
-        super::super::DESKTOP_CHANGED
+        super::super::DesktopChanged
     );
     Ok(())
 }
 
 enum Backend {
     Direct(accessory::Session<io::Direct>),
-    Existing(Table<io::Port>),
+    Existing(Table<io::Port>, Option<crate::catalog::units::Unit>),
 }
 
 impl Backend {
@@ -222,16 +237,11 @@ impl Backend {
                 unchanged()?;
                 Ok(Self::Direct(accessory::Session::start(pid, mask, ports)?))
             }
-            endpoint::Route::Existing(path) => {
+            endpoint::Route::Existing { path, keypad } => {
                 let port = io::Port::open(path)
                     .context("Cannot open the existing input filter exclusively. Close other controllers and retry.")?;
                 unchanged()?;
-                let mut table = legacy(port)?;
-                ensure!(
-                    table.port.next()?.is_none(),
-                    "Release the controls before testing"
-                );
-                Ok(Self::Existing(table))
+                Ok(Self::Existing(legacy(port)?, *keypad))
             }
         }
     }
@@ -239,7 +249,7 @@ impl Backend {
     fn finish(self) -> Result<()> {
         match self {
             Self::Direct(session) => session.finish(),
-            Self::Existing(mut table) => table.release(),
+            Self::Existing(mut table, _) => table.release(),
         }
     }
 }
@@ -296,6 +306,7 @@ impl Capture {
             if plan.takes(raw) {
                 send(raw)
             } else if plan.media {
+                check_desktop()?;
                 volume(plan.convert(raw))
             } else {
                 anyhow::bail!("Unexpected direction from the wheel filter")
@@ -308,7 +319,7 @@ impl Capture {
                 };
                 deliver(raw)
             }),
-            Backend::Existing(table) => {
+            Backend::Existing(table, _) => {
                 for _ in 0..32 {
                     let Some(packet) = table
                         .port
