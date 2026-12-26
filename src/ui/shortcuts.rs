@@ -35,6 +35,10 @@ pub(super) enum Destination {
     MouseButton6 {
         model: u16,
     },
+    HorizontalScroll {
+        model: u16,
+        right: bool,
+    },
     Mic(crate::catalog::levels::MicAction),
     Speakers(crate::catalog::levels::outputs::Action),
     Profile {
@@ -153,6 +157,11 @@ impl Link {
                                         l.enabled && l.chord.usage as u16 == c.keyboard.value
                                     }))
                         }
+                        Destination::HorizontalScroll { model, .. } => {
+                            e.chord.mods == 0
+                                && (104..=115).contains(&e.chord.usage)
+                                && PRODUCTS.get(model).is_some_and(|p| p.model == *model)
+                        }
                         Destination::MouseButton6 { model } => {
                             e.chord.mods == 0
                                 && (104..=115).contains(&e.chord.usage)
@@ -188,6 +197,15 @@ impl Link {
             })
     }
 }
+pub(super) fn macro_notice(ui: &mut Ui) {
+    caption(
+        ui,
+        tr(
+            "Some games ignore software input or prohibit macros. Check the game’s rules before playing.",
+        ),
+    );
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub registry: Registry,
@@ -197,6 +215,9 @@ pub(super) struct State {
     launching: launch::Running,
     clipboard: Option<arboard::Clipboard>,
     playing: Option<playback::Session>,
+    last_macro: Option<play::Report>,
+    macro_attempt: u64,
+    stop_error: Option<String>,
     // Mouse Button 6 has its own down/up lifetime. Macro cancellation,
     // sequencing and queue advancement must never release this button.
     button6: Option<playback::Session>,
@@ -223,7 +244,7 @@ impl State {
     pub(super) fn suspend(&mut self) {
         self.revoke_launches();
         self.cancel_playback();
-        self.button6 = None;
+        self.cancel_button6();
         self.waiting.clear();
         self.levels.clear();
         self.stand.suspend();
@@ -353,6 +374,7 @@ fn windows_shortcuts() -> Vec<OptionRow> {
 impl App {
     pub(super) fn macro_library_changed(&mut self) {
         self.shortcuts.cancel_playback();
+        self.shortcuts.last_macro = None;
         self.shortcuts.revisions.take();
         self.editor.playback_summary = None;
         self.shortcuts.sequences.clear();
@@ -372,13 +394,15 @@ impl App {
         })
     }
     fn button6_available(&self, model: u16) -> bool {
-        playback::Session::supports_button6()
-            && ((model == WIRED && self.online)
-                || self.hardware.connected.iter().any(|pid| {
-                    PRODUCTS
-                        .get(pid)
-                        .is_some_and(|p| p.model == model && !p.dedicated())
-                }))
+        playback::Session::supports_button6() && self.shortcut_model_online(model)
+    }
+    fn shortcut_model_online(&self, model: u16) -> bool {
+        (model == WIRED && self.online)
+            || self.hardware.connected.iter().any(|pid| {
+                PRODUCTS
+                    .get(pid)
+                    .is_some_and(|p| p.model == model && !p.dedicated())
+            })
     }
     fn available_chords(&self) -> BTreeSet<Chord> {
         self.global_links()
@@ -389,6 +413,9 @@ impl App {
                     && match &l.action {
                         Destination::Keymap { pid, .. } => self.hardware.connected.contains(pid),
                         Destination::MouseButton6 { model } => self.button6_available(*model),
+                        Destination::HorizontalScroll { model, .. } => {
+                            self.shortcut_model_online(*model)
+                        }
                         Destination::Mixer(id) => {
                             self.mixer_available() && self.mixer_presets().presets.contains_key(id)
                         }
@@ -610,6 +637,7 @@ impl App {
                 Destination::Launch(_)
                     | Destination::Macro { .. }
                     | Destination::MouseButton6 { .. }
+                    | Destination::HorizontalScroll { .. }
             )
             || (dimming && matches!(action, Destination::GlobalBrightness(_)))
     }
@@ -619,15 +647,16 @@ impl App {
         key: Chord,
         action: Destination,
         at: std::time::Instant,
+        expected: Option<&playback::Target>,
     ) {
         use Destination::*;
         if self.hardware.lighting_disabled && action.lighting_only() {
             return;
         }
-        let options = self.stored_choices();
         let selected = match action {
             Profile { model, slot, scene } => {
-                let mut matched = options
+                let mut matched = self
+                    .stored_choices()
                     .into_iter()
                     .filter(|s| s.model == model && slot.matches(&s.slot));
                 let mut found = matched.next().filter(|_| matched.next().is_none());
@@ -713,14 +742,24 @@ impl App {
             Text(block) => {
                 if self.shortcuts.playing.is_none()
                     && block.allowed(key, self.global_links())
-                    && let Err(e) = block.paste(&mut self.shortcuts.clipboard)
+                    && let Err(e) = block.paste(&mut self.shortcuts.clipboard, expected)
                 {
                     self.info(format!("{e:#}"));
                 }
                 return;
             }
             Combined(c) => {
-                self.start_combination(key, c);
+                self.start_combination(key, c, expected);
+                return;
+            }
+            HorizontalScroll { model, right } => {
+                if self.shortcut_model_online(model)
+                    && at.elapsed() <= Duration::from_millis(250)
+                    && let Err(e) =
+                        playback::horizontal_scroll(right, key, &self.shortcuts.registry, expected)
+                {
+                    self.info(e.to_string());
+                }
                 return;
             }
             MouseButton6 { model } => {
@@ -737,12 +776,15 @@ impl App {
                 revision,
                 method,
             } => {
-                self.play_link(play::Request {
-                    key,
-                    name,
-                    revision,
-                    method,
-                });
+                self.play_link(
+                    play::Request {
+                        key,
+                        name,
+                        revision,
+                        method,
+                    },
+                    expected,
+                );
                 return;
             }
         };
@@ -762,7 +804,7 @@ impl App {
         }
         if self.recorder.is_some() {
             self.shortcuts.cancel_playback();
-            self.shortcuts.button6 = None;
+            self.shortcuts.cancel_button6();
         }
         if let Some(error) = self.shortcuts.launching.error() {
             self.info(error);
@@ -782,14 +824,22 @@ impl App {
         }
         self.poll_button6(ctx);
         self.poll_shortcut_playback(ctx);
+        if let Some(error) = self.shortcuts.stop_error.take() {
+            self.info(error);
+            return;
+        }
         if let Some(take) = &mut self.editor.game_take {
             self.shortcuts.revoke_launches();
             self.shortcuts.waiting.clear();
             self.shortcuts
                 .registry
                 .set(&self.wake, BTreeSet::from([take.key]));
-            if self.shortcuts.registry.poll() == Some(take.key) {
-                take.trigger(crate::foreground::target());
+            if let Some(press) = self.shortcuts.registry.poll_press()
+                && press.key == take.key
+            {
+                // A stale start is ignored. An active recorder must still
+                // stop on this key even if its original window closed.
+                take.trigger(press.target());
                 ctx.request_repaint();
             }
             return;
@@ -866,20 +916,36 @@ impl App {
                 self.shortcuts.waiting.push_front(waiting);
                 break;
             }
-            self.run_shortcut(ctx, waiting.link.chord, waiting.link.action, waiting.at);
+            self.run_shortcut(
+                ctx,
+                waiting.link.chord,
+                waiting.link.action,
+                waiting.at,
+                None,
+            );
             device_dispatched = true;
             ctx.request_repaint();
             break;
         }
-        // Coalesce consecutive detents while a prior adjustment is in
-        // flight. Other commands still run at most once per frame.
-        while let Some((key, at)) = self.shortcuts.registry.poll_timed() {
+        // Drain a small burst of wheel detents per frame without holding
+        // up rendering. Other commands still run at most once per frame.
+        let mut wheel_budget = 8;
+        while let Some(press) = self.shortcuts.registry.poll_press() {
+            let (key, at) = (press.key, press.at);
             if let Some(link) = self
                 .global_links()
                 .iter()
                 .find(|l| l.enabled && l.conflicts(key, false))
             {
-                if own_window && matches!(link.action, Destination::Macro { .. }) {
+                if own_window
+                    && matches!(
+                        link.action,
+                        Destination::Macro { .. }
+                            | Destination::HorizontalScroll { .. }
+                            | Destination::Combined(_)
+                            | Destination::Text(_)
+                    )
+                {
                     continue;
                 }
                 #[cfg(target_os = "linux")]
@@ -892,6 +958,7 @@ impl App {
                     continue;
                 }
                 let is_dial = matches!(link.action, Destination::GlobalBrightness(_));
+                let is_wheel = matches!(link.action, Destination::HorizontalScroll { .. });
                 if link.action.must_wait(
                     device_dispatched || !self.shortcuts.waiting.is_empty(),
                     self.scene_ready(),
@@ -912,10 +979,45 @@ impl App {
                     self.pending.is_some(),
                     self.shortcuts.levels.running,
                 ) {
-                    self.run_shortcut(ctx, key, link.action.clone(), at);
+                    // A registered key can arrive while the UI is busy. Pin
+                    // the original window through startup and queue playback.
+                    #[cfg(windows)]
+                    let target = if matches!(
+                        link.action,
+                        Destination::Macro { .. }
+                            | Destination::HorizontalScroll { .. }
+                            | Destination::Combined(_)
+                            | Destination::Text(_)
+                    ) {
+                        let Some(window) = press.target() else {
+                            if let Destination::Macro {
+                                revision, method, ..
+                            } = &link.action
+                            {
+                                self.shortcuts.stop_for_press(key, *revision, *method);
+                            }
+                            continue;
+                        };
+                        Some(playback::Target::Window(window))
+                    } else {
+                        None
+                    };
+                    #[cfg(not(windows))]
+                    let target = None;
+                    if self.shortcuts.stop_error.is_some() {
+                        ctx.request_repaint();
+                        break;
+                    }
+                    self.run_shortcut(ctx, key, link.action.clone(), at, target.as_ref());
                     ctx.request_repaint();
                 }
-                if !is_dial {
+                if is_wheel {
+                    wheel_budget -= 1;
+                    if wheel_budget == 0 {
+                        ctx.request_repaint();
+                        break;
+                    }
+                } else if !is_dial {
                     break;
                 }
             }
@@ -978,6 +1080,7 @@ impl App {
                     Destination::AudioEq(a) => notice(a.choice.label()),
                     Destination::Speakers(action) => tr(action.label()).to_owned(),
                     Destination::Combined(c) => combined::title(c),
+                    Destination::HorizontalScroll {model,right} => format!("{} · {}", games::device_name(*model),assignment::scroll_label(*right)),
                     Destination::MouseButton6 { model } => trf!("{0} · Mouse Button 6 · All modifiers", games::device_name(*model)),
                     Destination::GlobalBrightness(action) => tr(brightness::label(*action)).into(),
                     Destination::Backlight { model, action } => {
@@ -1032,6 +1135,28 @@ impl App {
                     ),
                 );
             }
+            if next
+                .iter()
+                .any(|l| matches!(l.action, Destination::Macro { .. }))
+            {
+                macro_notice(ui);
+            }
+            #[cfg(windows)]
+            if next.iter().any(|l| {
+                l.enabled
+                    && l.chord.mods == 0
+                    && matches!(
+                        l.action,
+                        Destination::Macro { .. } | Destination::HorizontalScroll { .. }
+                    )
+            }) {
+                caption(
+                    ui,
+                    tr(
+                        "Shortcuts without modifiers may not work while you hold Shift, Ctrl, Alt or Win.",
+                    ),
+                );
+            }
             for (i, l) in next.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -1040,7 +1165,11 @@ impl App {
                         if let Destination::Launch(a) = &l.action {
                             label.on_hover_text(a.display());
                         }
-                        if !l.mouse6() && small(ui, tr("Edit")).clicked() {
+                        if !matches!(
+                            l.action,
+                            Destination::MouseButton6 { .. } | Destination::HorizontalScroll { .. }
+                        ) && small(ui, tr("Edit")).clicked()
+                        {
                             self.shortcuts.editing = Some(Draft {
                                 old: Some(l.chord),
                                 key: l.chord,
@@ -1052,6 +1181,11 @@ impl App {
                             remove = Some(i);
                         }
                     });
+                    if let Some(report) = &self.shortcuts.last_macro
+                        && let Some(message) = report.message(l)
+                    {
+                        caption(ui, format!("#{} · {message}", self.shortcuts.macro_attempt));
+                    }
                     if l.mouse6() && !playback::Session::supports_button6() {
                         caption(ui, tr("Mouse Button 6 needs macOS or a local X11 session."));
                     }
@@ -1072,10 +1206,12 @@ impl App {
             if let Some(d) = &mut self.shortcuts.editing {
                 ui.separator();
                 let mut close = false;
-                if let Some((usage, mods)) = keyboard::field(ui, &d.key.label(), |usage, mods| {
-                    Chord { usage, mods }.valid()
-                        && crate::catalog::onboard::local::supports_key(usage)
-                }) {
+                if let Some((usage, mods)) =
+                    keyboard::global_field(ui, &d.key.label(), |usage, mods| {
+                        Chord { usage, mods }.valid()
+                            && crate::catalog::onboard::local::supports_key(usage)
+                    })
+                {
                     d.key = Chord { usage, mods };
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -1327,7 +1463,7 @@ impl Destination {
     fn portal_kind(&self) -> Option<crate::hotkeys::wayland::Kind> {
         use crate::hotkeys::wayland::Kind;
         match self {
-            Self::Macro { .. } => Some(Kind::Macro),
+            Self::Macro { .. } | Self::HorizontalScroll { .. } => Some(Kind::Macro),
             Self::Profile { .. } | Self::Cycle { .. } => Some(Kind::Profile),
             _ if self.lighting_only() => Some(Kind::Lighting),
             _ => None,

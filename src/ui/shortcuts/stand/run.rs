@@ -158,14 +158,17 @@ impl App {
                         method: Playback::Once,
                     } => self.stand_macro(window()?, Some((&name, revision)))?,
                     other => {
-                        if matches!(other, Destination::Macro { .. } | Destination::Text(_)) {
-                            window()?;
-                            ensure!(
-                                self.shortcuts.playing.is_none(),
-                                "Another macro is playing."
-                            );
-                        }
-                        self.run_shortcut(ctx, chord, other, t.time);
+                        let target =
+                            if matches!(other, Destination::Macro { .. } | Destination::Text(_)) {
+                                ensure!(
+                                    self.shortcuts.playing.is_none(),
+                                    "Another macro is playing."
+                                );
+                                Some(playback::Target::Window(window()?.clone()))
+                            } else {
+                                None
+                            };
+                        self.run_shortcut(ctx, chord, other, t.time, target.as_ref());
                     }
                 }
             }

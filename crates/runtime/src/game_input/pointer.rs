@@ -114,6 +114,32 @@ mod tests {
         assert_eq!(count, 75);
     }
     #[test]
+    fn linked_wheels_can_scroll_sideways_without_any_device_write() {
+        for id in [0x008f, 0x0090] {
+            let product = &PRODUCTS[&id];
+            let mut profiles = Profiles::default();
+            let standard = &mut profiles.entries.get_mut(&profiles.selected).unwrap()[0];
+            for (input, value) in [("ScrollUp", 104), ("ScrollDown", 105)] {
+                standard.insert(
+                    input.into(),
+                    Assignment {
+                        binding: Binding {
+                            value,
+                            ..Binding::new(ActionKind::Mouse)
+                        },
+                        name: None,
+                    },
+                );
+            }
+            let config = Config::linked(product, &profiles, &[], Default::default()).unwrap();
+            assert!(config.live_buttons.is_none());
+            assert!(config.uses(Button::Up as u8));
+            assert!(config.uses(Button::Down as u8));
+            assert_eq!(config.assigned().len(), 2);
+            assert!(config.skipped().is_empty());
+        }
+    }
+    #[test]
     fn ordinary_scroll_passes_without_an_assignment() {
         let mut s = State::default();
         assert_eq!(s.scroll(false, 120, 120), Change::Pass);

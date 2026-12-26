@@ -1657,12 +1657,12 @@ impl App {
                 });
         }
         let mut queue = false;
-        let mut button6 = false;
+        let mut local_mouse = None;
         ui.vertical(|ui| {
             let a = &mut self.action;
             match a.kind {
                 Mouse | TurboMouse | WheelMode | DoubleClick => {
-                    button6 = assignment::mouse_output(
+                    local_mouse = assignment::mouse_output(
                         ui,
                         a,
                         assignment::MOUSE,
@@ -1727,9 +1727,8 @@ impl App {
                 );
             }
         });
-        if button6
-            && let Some(binding) =
-                self.propose(shortcuts::Destination::MouseButton6 { model: WIRED })
+        if let Some(request) = local_mouse
+            && let Some(binding) = self.propose(request.action(WIRED))
         {
             self.action = binding;
             self.local_macro = None;
@@ -2016,6 +2015,24 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.begin_keys();
+        }
+        self.draw_window(root);
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.finish_keys(
+                !self.closing
+                    && self.recorder.is_some()
+                    && root.input(|i| i.time >= self.editor.record_at),
+            );
+        }
+    }
+}
+
+impl App {
+    fn draw_window(&mut self, root: &mut Ui) {
         if self.closing {
             return;
         }

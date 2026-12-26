@@ -81,6 +81,54 @@ mod tests {
     }
 
     #[test]
+    fn failed_alt_release_is_not_hidden_by_focus_loss() -> Result<()> {
+        struct Keys {
+            releases: Vec<Key>,
+            persistent: bool,
+        }
+        impl Sink for &mut Keys {
+            fn send(&mut self, key: Key, down: bool) -> Result<()> {
+                if !down {
+                    self.releases.push(key);
+                    ensure!(self.releases.len() != 1, "transient keypad release");
+                    ensure!(
+                        !self.persistent || key != Keyboard(226),
+                        "declined Alt release"
+                    );
+                }
+                Ok(())
+            }
+        }
+        for persistent in [true, false] {
+            let mut keys = Keys {
+                releases: vec![],
+                persistent,
+            };
+            let focused = std::cell::Cell::new(true);
+            let run = Player::new(output(&mut keys, || focused.get()), 1).run_checked(|p| {
+                p.change(0, Keyboard(226), true)?;
+                p.change(0, Keyboard(91), true)?;
+                focused.set(false);
+                check(|| focused.get())?;
+                Ok(true)
+            });
+            let result = finish(run);
+            if persistent {
+                let err = result.unwrap_err();
+                assert_eq!(err.root_cause().to_string(), "declined Alt release");
+            } else {
+                assert!(!result?);
+            }
+            let mut expected = vec![Keyboard(91), Keyboard(91), Keyboard(226)];
+            if persistent {
+                expected.push(Keyboard(226));
+            }
+            assert_eq!(keys.releases, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn focus_loss_in_one_tick_stops_nested_queues_before_any_new_press_or_motion() -> Result<()> {
         for action in [
             Down(4),

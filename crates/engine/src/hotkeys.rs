@@ -58,13 +58,60 @@ impl Chord {
     }
 }
 
+/// A registered shortcut may sit in the UI queue while a different
+/// application takes focus. Never start a Windows macro in that new window.
+/// The transient handle is compared only. We don't read titles or log input.
+#[derive(Clone, Copy)]
+pub struct Press {
+    pub key: Chord,
+    pub at: Instant,
+    #[cfg(windows)]
+    window: Option<u64>,
+}
+
+impl Press {
+    fn new(key: Chord, at: Instant) -> Self {
+        Self {
+            key,
+            at,
+            #[cfg(windows)]
+            window: {
+                // SAFETY: no parameters. No handle ownership is transferred.
+                let hwnd =
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+                (!hwnd.is_null()).then_some(hwnd as usize as u64)
+            },
+        }
+    }
+
+    /// A delayed desktop press cannot arm a recording or type into an
+    /// unrelated foreground window. Only Windows includes an event HWND.
+    pub fn target(&self) -> Option<crate::foreground::Target> {
+        let target = crate::foreground::target()?;
+        #[cfg(windows)]
+        if !self.matches_window(&target) {
+            return None;
+        }
+        Some(target)
+    }
+
+    #[cfg(windows)]
+    fn matches_window(&self, target: &crate::foreground::Target) -> bool {
+        self.window == Some(target.window)
+    }
+}
+
 struct Events {
     wake: Wake,
-    tx: mpsc::SyncSender<(Chord, Instant)>,
+    tx: mpsc::SyncSender<Press>,
 }
 impl Events {
+    #[cfg(not(windows))]
     fn notify(&self, key: Chord) {
-        if self.tx.try_send((key, Instant::now())).is_ok() {
+        self.notify_at(key, Instant::now());
+    }
+    fn notify_at(&self, key: Chord, at: Instant) {
+        if self.tx.try_send(Press::new(key, at)).is_ok() {
             self.wake.now();
         }
     }
@@ -99,7 +146,7 @@ pub struct Registry {
     owner: Option<platform::Owner>,
     requested: BTreeSet<Chord>,
     mouse: BTreeSet<Chord>,
-    input: Option<mpsc::Receiver<(Chord, Instant)>>,
+    input: Option<mpsc::Receiver<Press>>,
     pub errors: Errors,
 }
 pub const TRIGGER_LIFETIME: Duration = Duration::from_millis(250);
@@ -214,21 +261,21 @@ impl Registry {
         }
     }
     pub fn poll(&mut self) -> Option<Chord> {
-        self.poll_timed().map(|(key, _)| key)
+        self.poll_press().map(|press| press.key)
     }
     pub fn registered(&self, key: Chord) -> bool {
         self.requested.contains(&key) && !self.errors.contains_key(&key)
     }
-    pub fn poll_timed(&mut self) -> Option<(Chord, Instant)> {
+    pub fn poll_press(&mut self) -> Option<Press> {
         // Key-repeat suppression belongs to the desktop listener, where
         // releases and repeats can be distinguished. Never replay a backlog
         // into a new foreground application after a suspended UI.
         let rx = self.input.as_ref()?;
-        while let Ok((key, at)) = rx.try_recv() {
-            if at.elapsed() < TRIGGER_LIFETIME {
+        while let Ok(press) = rx.try_recv() {
+            if press.at.elapsed() < TRIGGER_LIFETIME {
                 // Keep the registered modifier bits through dispatch. A user
                 // can release Shift before the desktop click worker starts.
-                return Some((key, at));
+                return Some(press);
             }
         }
         None
@@ -237,6 +284,37 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn press(key: Chord, at: Instant) -> Press {
+        Press {
+            key,
+            at,
+            #[cfg(windows)]
+            window: Some(125),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_desktop_macro_cannot_follow_a_hotkey_into_another_window() {
+        let mut p = press(
+            Chord {
+                usage: 104,
+                mods: 0,
+            },
+            Instant::now(),
+        );
+        let mut target = crate::foreground::Target {
+            window: 125,
+            app: "editor.exe".into(),
+        };
+        assert!(p.matches_window(&target));
+        // Even another window of the same process must not receive output.
+        target.window = 126;
+        assert!(!p.matches_window(&target));
+        p.window = None;
+        assert!(!p.matches_window(&target));
+    }
     #[test]
     fn modifier_variants_only_cover_the_reserved_mouse_key() {
         let base = Chord {
@@ -267,7 +345,7 @@ mod tests {
             ..Default::default()
         };
         let held = Chord { mods: 3, ..base };
-        tx.send((held, Instant::now())).unwrap();
+        tx.send(press(held, Instant::now())).unwrap();
         assert_eq!(registry.poll(), Some(held));
     }
     #[test]
@@ -289,7 +367,7 @@ mod tests {
             Instant::now(),
             Instant::now(),
         ] {
-            tx.send((key, t)).unwrap();
+            tx.send(press(key, t)).unwrap();
         }
         assert_eq!(registry.poll(), Some(key));
         assert_eq!(registry.poll(), Some(key));

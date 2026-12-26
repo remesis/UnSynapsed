@@ -716,6 +716,29 @@ mod tests {
     }
 
     #[test]
+    fn local_wheel_trigger_verifies_both_layers_without_a_horizontal_mouse_code() -> Result<()> {
+        for pid in [0x8f, 0x90] {
+            for (id, usage) in [(9, 104), (10, 105)] {
+                let t = Target {
+                    pid,
+                    id,
+                    shift: false,
+                };
+                let (mut session, writes) = for_target(t, Response::FixedLayer);
+                let mut edit = key();
+                edit.binding = Binding {
+                    value: usage,
+                    ..Binding::new(ActionKind::Shortcut)
+                };
+                let report = session.button(t, Some(edit))?;
+                assert_eq!(report, [2, 2, 0, usage as u8, 0, 0, 0]);
+                assert_eq!(writes.get(), 1);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn fixed_layer_requires_distinct_live_actions_before_and_after_an_edit() -> Result<()> {
         for pid in [0x8f, 0x90] {
             for shift in [false, true] {
@@ -739,6 +762,38 @@ mod tests {
                         assert_eq!(writes.get(), 0);
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn naga_v2_alt_numpad_and_tilt_chords_reach_the_correct_switch_intact() -> Result<()> {
+        // HID usage, not printable key or PC scan. Pad 3 differs from 3,
+        // and physical Tilt Right (53) differs from the Right arrow (79).
+        for pid in [0xa7, 0xa8] {
+            for (id, mods, usage) in [
+                (80, 4, 91),
+                (81, 5, 9),
+                (64, 64, 91),
+                (53, 1, 79),
+                (53, 0, 79),
+            ] {
+                let target = Target {
+                    pid,
+                    id,
+                    shift: false,
+                };
+                let (mut s, writes) = for_target(target, Response::Normal);
+                let mut edit = key();
+                edit.binding = Binding::new(ActionKind::Shortcut);
+                edit.binding.value = usage.into();
+                edit.binding.mods = mods;
+                let expected = [2, 2, mods, usage, 0, 0, 0];
+                assert_eq!(s.button(target, None)?, ORIGINAL);
+                assert_eq!(s.button(target, Some(edit))?, expected);
+                assert_eq!(s.button(target, None)?, expected);
+                assert_eq!(writes.get(), 1);
             }
         }
         Ok(())

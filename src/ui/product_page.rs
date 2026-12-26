@@ -2232,6 +2232,18 @@ impl App {
                     && !crate::game_keys::assignments::momentary(p, b)
             })
     }
+    pub(super) fn catalog_key_allowed(&self) -> bool {
+        let Some(p) = self.product.pid.and_then(|pid| PRODUCTS.get(&pid)) else {
+            return false;
+        };
+        self.product
+            .editing
+            .and_then(|i| p.layout().buttons.get(i))
+            .is_some_and(|b| {
+                Self::assignment_kinds(p, b, inputs::route(p, b)).contains(&ActionKind::Shortcut)
+            })
+    }
+
     fn route_catalog_macro(&mut self, p: &Product, input: &Input) {
         let draft = &self.product.draft;
         if draft.binding.kind.is_macro() && input.requires_macro_shortcut(p) {
@@ -2290,7 +2302,7 @@ impl App {
             || !crate::bindings::combined::supported(p.model)
             || !(kinds.contains(&ActionKind::Shortcut) && kinds.contains(&ActionKind::Mouse))
         {
-            if Self::binding_controls(
+            if let Some(request) = Self::binding_controls(
                 ui,
                 p,
                 input,
@@ -2298,8 +2310,7 @@ impl App {
                 &self.library.macros,
                 route,
                 kinds,
-            ) && let Some(binding) =
-                self.propose(shortcuts::Destination::MouseButton6 { model: p.model })
+            ) && let Some(binding) = self.propose(request.action(p.model))
             {
                 self.product.draft.binding = binding;
                 self.product.draft.name = None;
@@ -2324,10 +2335,10 @@ impl App {
                 tr("Imported shortcut. Review both actions before saving."),
             );
         }
-        if Self::binding_controls(ui, p, input, &mut shown, &self.library.macros, route, kinds) {
-            if let Some(binding) =
-                self.propose(shortcuts::Destination::MouseButton6 { model: p.model })
-            {
+        if let Some(request) =
+            Self::binding_controls(ui, p, input, &mut shown, &self.library.macros, route, kinds)
+        {
+            if let Some(binding) = self.propose(request.action(p.model)) {
                 self.product.draft.binding = binding;
                 self.product.draft.name = None;
             }
@@ -2343,9 +2354,9 @@ impl App {
         macros: &[Sequence],
         route: Option<inputs::Route>,
         kinds: &[ActionKind],
-    ) -> bool {
+    ) -> Option<assignment::LocalMouse> {
         use ActionKind::*;
-        let mut button6 = false;
+        let mut request = None;
         let local = route.is_some() || crate::game_keys::assignments::available(p, input);
         let pulse = route.is_some_and(inputs::Route::pulse)
             || crate::game_keys::assignments::momentary(p, input);
@@ -2408,11 +2419,11 @@ impl App {
                 });
             }
             Mouse | TurboMouse | WheelMode | DoubleClick => {
-                button6 = assignment::mouse_output(
+                request = assignment::mouse_output(
                     ui,
                     action,
                     kinds,
-                    !local && kinds.contains(&Shortcut),
+                    !local && kinds.contains(&Shortcut) && kinds.contains(&Mouse),
                 );
             }
             MacroRepeat | MacroHeld | MacroToggle | MacroQueue => {
@@ -2508,7 +2519,7 @@ impl App {
                     .suffix(format!(" / {}", tr("sec"))),
             );
         }
-        button6
+        request
     }
 
     fn edit_input(&mut self, ctx: &Context, p: &Product, input: &Input) {
@@ -3293,6 +3304,74 @@ mod tests {
             }
         }
         assert!(models.contains(&0xc0) && models.contains(&0xde));
+    }
+
+    #[test]
+    fn single_key_choice_only_edits_the_draft_on_viper_v3_pro() {
+        for pid in [0xc0, 0xc1] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            let p = &PRODUCTS[&pid];
+            app.hardware.select(pid);
+            app.product.select(p);
+            app.page = Screen::Product;
+            app.product.editing = p.layout().buttons.iter().position(|b| b.input == "Button4");
+            let seq = crate::bindings::Sequence {
+                name: "Example".into(),
+                steps: vec![Step::Down(4), Step::Delay(10), Step::Up(4)],
+            };
+            app.library.macros = vec![seq.clone()];
+            app.macro_library_changed();
+            app.select_desktop_macro(
+                Some(seq.name.clone()),
+                crate::bindings::playback::Playback::Once,
+            );
+            let current = Binding::new(ActionKind::MacroRepeat);
+            let mut draw = |events| {
+                let mut draft = None;
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 900.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        draft = app.assignment_actions(ui, false, p.model, &current);
+                    },
+                );
+                (frame, draft)
+            };
+            let (frame, draft) = draw(Vec::new());
+            assert!(draft.is_none());
+            let pos = frame
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    Shape::Text(t) if t.galley.text().contains("Use keyboard function") => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("simple tap should offer a keyboard assignment");
+            let click = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(
+                draw(vec![Event::PointerMoved(pos), click(true)])
+                    .1
+                    .is_none()
+            );
+            let key = draw(vec![click(false)]).1.unwrap();
+            assert_eq!(key.encode().unwrap(), [2, 2, 0, 4, 0, 0, 0]);
+            assert_eq!(app.library.macros, [seq]);
+            assert!(app.shortcuts.panel().is_none());
+            assert!(app.global_links().is_empty());
+            assert!(app.pending.is_none());
+        }
     }
 
     #[test]

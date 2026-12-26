@@ -28,6 +28,40 @@ fn desktop_output(p: &Program) -> Result<Option<output::Output>> {
     output::Output::open(p.pointer(), p.absolute()).map(Some)
 }
 
+/// One registered key press, one horizontal wheel detent. Use the ordinary
+/// platform output path. A wheel pulse has no held state or release timer.
+pub fn horizontal_scroll(
+    right: bool,
+    trigger: Chord,
+    _registry: &crate::hotkeys::Registry,
+    expected: Option<&Target>,
+) -> Result<()> {
+    ensure!(
+        trigger.mods == 0 && (104..=115).contains(&trigger.usage),
+        "Choose a function key without modifiers."
+    );
+    let code = if right { 105 } else { 104 };
+    #[cfg(target_os = "linux")]
+    if crate::hotkeys::wayland::session() {
+        let access = _registry
+            .portal(trigger)
+            .filter(|a| a.active())
+            .context("Approve Wayland playback in App Shortcuts first.")?;
+        return access.mouse(code, true);
+    }
+    let target = foreground::target()
+        .map(Target::Window)
+        .context("Focus the target application first.")?;
+    ensure!(
+        target.accepts(expected),
+        "The queued application's focus changed."
+    );
+    let key = Key::Mouse(code);
+    let mut output = desktop_output(&Program::Direct(key))?;
+    guard::check(|| target.active())?;
+    output.send(key, true)
+}
+
 /// Keyboard-only voices for dynamic strokes. Reuse shared modifier ownership
 /// and the player's unconditional release on error, disconnect and shutdown.
 pub fn key_voices(
@@ -148,6 +182,11 @@ impl Target {
             #[cfg(target_os = "linux")]
             Self::Portal(a) => a.active(),
         }
+    }
+    /// A queued shortcut stays on the initially approved window or portal.
+    /// A fresh request with no earlier target uses the current foreground.
+    pub fn accepts(&self, expected: Option<&Self>) -> bool {
+        expected.is_none_or(|other| self.same(other))
     }
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
@@ -383,7 +422,7 @@ impl Session {
         #[cfg(not(target_os = "linux"))]
         let target = window()?;
         ensure!(
-            call.target.is_none_or(|t| t.same(&target)),
+            target.accepts(call.target),
             "The queued application's focus changed."
         );
         let Shortcut {
@@ -469,13 +508,33 @@ impl Session {
         }
         Ok(Progress::Interrupted)
     }
+    /// Cancel outstanding steps, join the worker and check key releases.
+    pub fn stop(&mut self) -> Result<()> {
+        if let Some(t) = self.join.take() {
+            let _ = self.stop.send(());
+            t.join()
+                .map_err(|_| anyhow::anyhow!("Playback stopped unexpectedly."))??;
+        }
+        Ok(())
+    }
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(t) = self.join.take() {
-            let _ = t.join();
+        let _ = self.stop();
+    }
+}
+
+// Registration already delivered the press. Only assignments with a
+// release phase need the live state of the shortcut. In particular, a
+// one-shot must not depend on translating an extended F-key back through
+// the target keyboard layout after Windows delivered WM_HOTKEY.
+fn tracks_release(program: &Program) -> bool {
+    match program {
+        Program::Macro(kind, _, steps) => {
+            *kind == ActionKind::MacroHeld
+                || matches!(steps.first(), Some(Step::Part(MacroPart::Press)))
         }
+        _ => true,
     }
 }
 
@@ -506,70 +565,78 @@ fn play(
         out
     });
     let active = || guard::active(&cancel, || target.active());
-    let mut player = Player::new(guard::output(output, active), 1);
-    player.voices[0].next_command = next;
-    player.event(0, &program, true)?;
-    let since = Instant::now();
-    let mut down = true;
-    loop {
-        #[cfg(windows)]
-        super::super::replacement::check_desktop()?;
-        ensure!(
-            since.elapsed() < SESSION_LIMIT,
-            "Local shortcut stopped after two minutes."
-        );
-        if !active() {
-            return Ok(false);
-        }
-        if down
-            && !match trigger {
-                Some(chord) => target.pressed(chord)?,
-                None => false,
+    Player::new(guard::output(output, active), 1).run_checked(|player| {
+        player.voices[0].next_command = next;
+        player.event(0, &program, true)?;
+        let since = Instant::now();
+        let mut down = tracks_release(&program);
+        loop {
+            #[cfg(windows)]
+            super::super::replacement::check_desktop()?;
+            ensure!(
+                since.elapsed() < SESSION_LIMIT,
+                "Local shortcut stopped after two minutes."
+            );
+            if !active() {
+                return Ok(false);
             }
-        {
-            player.event(0, &program, false)?;
-            down = false;
-        }
-        player.tick_with(0, &program, Instant::now(), |s| {
-            guard::check(active)?;
-            match s {
-                Step::Text(v) => match &target {
-                    Target::Window(t) => writer.enter(v, t, &active),
-                    #[cfg(target_os = "macos")]
-                    Target::MouseApp(_) => bail!("Text actions need a focused window."),
-                    #[cfg(target_os = "linux")]
-                    Target::Portal(_) => bail!("Text actions need a window-aware desktop."),
-                },
-                Step::Audio(a) => a.run().map(drop),
-                Step::Switch(action) => device.switch(action, &cancel, || target.active()),
-                _ => bail!("Unsupported desktop action"),
+            if down
+                && !match trigger {
+                    Some(chord) => target.pressed(chord)?,
+                    None => false,
+                }
+            {
+                let missed_hold = matches!(program, Program::Macro(ActionKind::MacroHeld, _, _))
+                    && player.voices[0].index == 0
+                    && player.voices[0].due.is_none();
+                player.event(0, &program, false)?;
+                if missed_hold {
+                    // Never synthesize a late press or report a successful run.
+                    return Ok(false);
+                }
+                down = false;
             }
-        })?;
-        let v = &player.voices[0];
-        if !v.running
-            && (!down
-                || (v.phase != Some(MacroPart::Hold) && !matches!(program, Program::Direct(_))))
-        {
-            // A final action can itself change focus. Never advance a queue
-            // after an interruption that arrived during the last dispatch.
-            return Ok(active());
+            player.tick_with(0, &program, Instant::now(), |s| {
+                guard::check(active)?;
+                match s {
+                    Step::Text(v) => match &target {
+                        Target::Window(t) => writer.enter(v, t, &active),
+                        #[cfg(target_os = "macos")]
+                        Target::MouseApp(_) => bail!("Text actions need a focused window."),
+                        #[cfg(target_os = "linux")]
+                        Target::Portal(_) => bail!("Text actions need a window-aware desktop."),
+                    },
+                    Step::Audio(a) => a.run().map(drop),
+                    Step::Switch(action) => device.switch(action, &cancel, || target.active()),
+                    _ => bail!("Unsupported desktop action"),
+                }
+            })?;
+            let v = &player.voices[0];
+            if !v.running
+                && (!down
+                    || (v.phase != Some(MacroPart::Hold) && !matches!(program, Program::Direct(_))))
+            {
+                // A final action can itself change focus. Never advance a queue
+                // after an interruption that arrived during the last dispatch.
+                return Ok(active());
+            }
+            let idle = if matches!(program, Program::Direct(_)) {
+                4
+            } else {
+                1
+            };
+            let wait = v.due.map_or(Duration::from_millis(idle), |d| {
+                d.saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(4))
+            });
+            if !matches!(
+                cancel.recv_timeout(wait),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return Ok(false);
+            }
         }
-        let idle = if matches!(program, Program::Direct(_)) {
-            4
-        } else {
-            1
-        };
-        let wait = v.due.map_or(Duration::from_millis(idle), |d| {
-            d.saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(4))
-        });
-        if !matches!(
-            cancel.recv_timeout(wait),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ) {
-            return Ok(false);
-        }
-    }
+    })
 }
 /// Synapse's Text Function is a clipboard operation, independent of the US
 /// keyboard expansion used for onboard macro rows. Never request or store
@@ -578,10 +645,18 @@ pub const PASTE: Chord = Chord {
     usage: 25,
     mods: if cfg!(target_os = "macos") { 8 } else { 1 },
 };
-pub fn paste(text: &str, owner: &mut Option<arboard::Clipboard>) -> Result<()> {
+pub fn paste(
+    text: &str,
+    owner: &mut Option<arboard::Clipboard>,
+    expected: Option<&Target>,
+) -> Result<()> {
     #[cfg(windows)]
     super::super::replacement::check_desktop()?;
     let target = foreground::target().context("Focus the target application first.")?;
+    ensure!(
+        Target::Window(target.clone()).accepts(expected),
+        "The queued application's focus changed."
+    );
     paste_into(text, owner, &target, &|| target.focused())
 }
 fn allow_text(target: &foreground::Target) -> Result<()> {
@@ -600,7 +675,7 @@ fn paste_into(
     active: &dyn Fn() -> bool,
 ) -> Result<()> {
     let program = Program::Chord(vec![if PASTE.mods == 8 { 227 } else { 224 }, PASTE.usage]);
-    let mut player = Player::new(guard::output(desktop_output(&program)?, active), 1);
+    let player = Player::new(guard::output(desktop_output(&program)?, active), 1);
     if owner.is_none() {
         *owner = Some(arboard::Clipboard::new().context("Clipboard unavailable")?);
     }
@@ -615,13 +690,28 @@ fn paste_into(
         active(),
         "Focus changed before pasting. The text is on the clipboard."
     );
-    player.event(0, &program, true)?;
-    player.event(0, &program, false)
+    player.run_checked(|p| {
+        p.event(0, &program, true)?;
+        p.event(0, &program, false)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_different_window_of_the_same_program_cannot_join_a_queue() {
+        let window = |id| {
+            Target::Window(foreground::Target {
+                app: "editor".into(),
+                window: id,
+            })
+        };
+        let active = window(42);
+        assert!(active.accepts(None));
+        assert!(active.accepts(Some(&window(42))));
+        assert!(!active.accepts(Some(&window(24))));
+    }
     #[test]
     fn portal_checks_window_dependent_rows_before_playing_any_keys() {
         assert!(
@@ -673,6 +763,27 @@ mod tests {
         assert!(configure(&mut parts, Playback::Toggle).is_err());
         assert!(configure(&mut parts, Playback::Queue).is_err());
         configure(&mut parts, Playback::Once)
+    }
+
+    #[test]
+    fn only_held_and_phased_macros_need_live_trigger_state() {
+        for method in [
+            Playback::Once,
+            Playback::Multiple(2),
+            Playback::Queue,
+            Playback::Toggle,
+            Playback::Held,
+        ] {
+            let mut program =
+                Program::Macro(ActionKind::MacroRepeat, 1, vec![Step::Down(4), Step::Up(4)]);
+            configure(&mut program, method).unwrap();
+            assert_eq!(tracks_release(&program), method == Playback::Held);
+        }
+        for part in [MacroPart::Sequence, MacroPart::Press] {
+            let program = Program::Macro(ActionKind::MacroRepeat, 1, vec![Step::Part(part)]);
+            assert_eq!(tracks_release(&program), part == MacroPart::Press);
+        }
+        assert!(tracks_release(&Program::Direct(Key::Mouse(6))));
     }
 
     #[test]

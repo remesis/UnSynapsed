@@ -53,39 +53,41 @@ impl OutputBank {
                         && target.focused()
                         && !stop.load(Ordering::Acquire)
                 };
-                let mut player = Player::new(guard::output(output, active), table.0.len());
-                if ready.send(()).is_err() {
-                    return Ok(());
-                }
-                loop {
-                    let delay =
-                        if !player.queue.is_empty() || player.voices.iter().any(|v| v.running) {
+                Player::new(guard::output(output, active), table.0.len()).run_checked(|player| {
+                    if ready.send(()).is_err() {
+                        return Ok(());
+                    }
+                    loop {
+                        let delay = if !player.queue.is_empty()
+                            || player.voices.iter().any(|v| v.running)
+                        {
                             1
                         } else {
                             20
                         };
-                    let recv = input.recv_timeout(Duration::from_millis(delay));
-                    if !active() {
-                        return Ok(());
-                    }
-                    match recv {
-                        Ok((i, down)) => {
-                            let program = table.0.get(i).context("Unknown assignment")?;
-                            player.event(i, program, down)?;
+                        let recv = input.recv_timeout(Duration::from_millis(delay));
+                        if !active() {
+                            return Ok(());
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => (),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                    }
-                    let now = Instant::now();
-                    for (i, program) in table.0.iter().enumerate() {
-                        if player.voices[i].running || player.queue.front() == Some(&i) {
-                            if !active() {
-                                return Ok(());
+                        match recv {
+                            Ok((i, down)) => {
+                                let program = table.0.get(i).context("Unknown assignment")?;
+                                player.event(i, program, down)?;
                             }
-                            player.tick(i, program, now)?;
+                            Err(mpsc::RecvTimeoutError::Timeout) => (),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                        }
+                        let now = Instant::now();
+                        for (i, program) in table.0.iter().enumerate() {
+                            if player.voices[i].running || player.queue.front() == Some(&i) {
+                                if !active() {
+                                    return Ok(());
+                                }
+                                player.tick(i, program, now)?;
+                            }
                         }
                     }
-                }
+                })
             }),
         )?;
         if opened.recv().is_err() {

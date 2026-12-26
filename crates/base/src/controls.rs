@@ -15,13 +15,49 @@ pub struct State {
     pub cancel: bool,
 }
 
+/// Use the same Windows key for registering a shortcut and checking its
+/// release. A layout can lack a scan-code translation for an extended F-key.
+/// F12 is reserved for the debugger and is never a registered shortcut.
+/// <https://learn.microsoft.com/windows/win32/inputdev/virtual-key-codes>
+/// <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-registerhotkey>
+#[cfg(windows)]
+pub fn shortcut_function_vk(usage: u8) -> Option<u32> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F13};
+    match usage {
+        58..=68 => Some(u32::from(VK_F1) + u32::from(usage - 58)),
+        104..=115 => Some(u32::from(VK_F13) + u32::from(usage - 104)),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 pub fn virtual_key(usage: u8) -> Option<u32> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
+    if let Some(vk) = shortcut_function_vk(usage) {
+        return Some(vk);
+    }
     let scan = keycodes::code(usage)?;
     // SAFETY: translate a hardware scan code to a key ID, never to text.
     let vk = unsafe { MapVirtualKeyW(scan.into(), MAPVK_VSC_TO_VK_EX) };
     (vk != 0).then_some(vk)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn shortcut_function_keys_use_the_windows_ranges_without_layout_translation() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F11, VK_F13, VK_F24};
+    let expected = (58..=68)
+        .zip(VK_F1..=VK_F11)
+        .chain((104..=115).zip(VK_F13..=VK_F24))
+        .map(|(k, vk)| (k, u32::from(vk)))
+        .collect::<Vec<_>>();
+    let actual = (0..=u8::MAX)
+        .filter_map(|k| shortcut_function_vk(k).map(|vk| (k, vk)))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    for (k, vk) in expected {
+        assert_eq!(virtual_key(k), Some(vk));
+    }
 }
 
 #[cfg(windows)]

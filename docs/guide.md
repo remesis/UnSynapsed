@@ -228,6 +228,22 @@ Open **Customize → Local playback** to see which assignments are on. If a keyb
 
 Shortcuts, mouse actions, media controls, disabled buttons and compatible macros are available according to the input and platform. Pair every press with a release. Fixed delays can be up to 60 seconds and random delays up to 5 seconds. A single wheel step has no held state. Commands and program launches never run from local macros.
 
+#### Macros in games
+
+Check the game's rules before assigning a macro, including one stored on a device. If macros are prohibited, leave them off. UnSynapsed cannot tell you what a game permits.
+
+- **Keyboard Function** maps a button to a key. The key stays down until you release the button. For a simple one-key tap, the desktop macro picker can offer this as a separate choice. Review the replacement before saving. It leaves the macro in your library and removes its timing from that button.
+- **Play in UnSynapsed** uses a registered shortcut. On Windows, local playback sends ordinary [Windows input events](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput) with SendInput. Some applications ignore these events. Windows can also reject input across privilege levels. The optional Controls driver handles input selection on certain accessories. It does not change how Windows receives a macro.
+- **Onboard macros** need a device with macro storage. A profile slot alone is insufficient. For example, the Viper V3 Pro can store a keyboard assignment but needs software for a macro. A working media key does not establish that a game accepts software keystrokes.
+
+To diagnose a desktop shortcut, try a harmless key in a text editor and then check **App Shortcuts**. On Windows, try the assigned button on its own first. Holding Shift, Ctrl, Alt or Win changes the registered shortcut Windows looks for. Look for a new attempt number beside the shortcut. If the number stays the same, check that the shortcut is enabled and registered. The latest result goes away when you edit the library or exit. A completed playback means UnSynapsed finished its steps. It cannot confirm that the other app acted on them. The app keeps no playback log.
+
+During desktop macro playback, pressing another ordinary macro shortcut stops playback. It does not start a second macro. Choose **Queue** to play compatible shortcuts in order in the same window.
+
+If a game rejects the input, use the game's own binding options. Do not disable game protections or install unofficial drivers.
+
+#### Keypads and accessories
+
 On Windows, some Tartarus V2 installations filter only the extended keyboard interface. UnSynapsed checks and claims the filter before temporarily switching the keypad to software mode. Stopping playback restores the previous mode. If Windows locks or shows a secure prompt, saved playback can resume when you return to your desktop. If cleanup fails, reconnect the keypad and review the error before choosing **Retry playback**.
 
 **Tartarus Pro and Tartarus V2** · Open **Customize → Local playback → Assign a control…** and choose **Key 01**. Select **Keyboard Function**, choose a key such as **F** and select **Save locally**. Wait for **Local playback · On**. In a text editor, check that Key 01 types just the assigned letter and that the number row on your regular keyboard still works normally.
@@ -237,6 +253,8 @@ If Linux reported “This is not a separate keypad switch interface,” the assi
 **Thumbsticks** · 4-way can press two cardinal directions together. 8-way gives each diagonal its own action. Selecting a direction replaces the whole stick. Default directions use navigation keys. Uncheck a direction to leave it inactive. On a supported analog keypad, local playback temporarily uses digital output. **Read device mode → Change device mode** is a separate explicit change to the device-wide report mode and the runtime mapping in profile 1. Choose **Analog** there to return to joystick output.
 
 On a compatible Tartarus, choose **Set up WASD… → Save WASD locally** in local playback. This replaces the four Standard directions in the selected profile and keeps your separate 8-way assignments. Hold up-right for W+D, then move to up to release D while keeping W held.
+
+**Horizontal scrolling** · If a mouse accepts Scroll left or Scroll right but a wide document still won’t scroll sideways, try **Mouse Function > Scroll left (local)** or **Scroll right (local)**. Review the suggested function key and save. Each press sends one horizontal scroll step while UnSynapsed is running. The assigned button emits that function key when the app is closed. On Wayland, approve the shortcut and pointer access first. If the mouse cannot confirm which layer will change, leave the saved assignments intact. With normal wheel output, you can also map the wheel in a local profile under **Linked Games** for a specific application. This affects matching wheel events from all mice while it has focus.
 
 **Mouse Button 6** · On macOS and X11, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. Games that only accept physical mouse input may ignore the click.
 

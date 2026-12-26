@@ -504,6 +504,7 @@ impl App {
             ui.checkbox(desktop, tr("Play in UnSynapsed"));
         }
         if *desktop {
+            crate::ui::shortcuts::macro_notice(ui);
             caption(
                 ui,
                 tr("Keep the app running. Review the shortcut in Customize before saving."),

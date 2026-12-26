@@ -91,6 +91,18 @@ pub(super) fn capture(input: &InputState) -> Option<(u8, u8)> {
     })
 }
 
+/// Keep left and right modifiers separate for device assignments. Global
+/// shortcuts are registered with a side-independent modifier mask.
+pub(super) fn captured(ui: &Ui, id: Id) -> Option<(u8, u8)> {
+    #[cfg(windows)]
+    if let Some(chord) = crate::recorder::windows::chord(ui.ctx(), id) {
+        return chord;
+    }
+    #[cfg(not(windows))]
+    let _ = id;
+    ui.input(capture)
+}
+
 pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -> Option<(u8, u8)> {
     let (r, response) =
         ui.allocate_exact_size(vec2(ui.available_width().min(300.), 28.), Sense::click());
@@ -107,7 +119,7 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
             || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             live = false;
-        } else if let Some((key, mods)) = ui.input(capture) {
+        } else if let Some((key, mods)) = captured(ui, id) {
             if accept(key, mods) {
                 value = Some((key, mods));
                 live = false;
@@ -126,6 +138,8 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
         live = true;
     }
     if live {
+        #[cfg(windows)]
+        crate::recorder::windows::listen(ctx, id);
         let frame = ctx.cumulative_frame_nr();
         ctx.data_mut(|d| d.insert_temp(capture_id(), Armed { id, frame }));
         ui.memory_mut(|m| {
@@ -177,6 +191,15 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
         label
     ));
     value
+}
+
+pub(super) fn global_field(
+    ui: &mut Ui,
+    label: &str,
+    accept: impl Fn(u8, u8) -> bool,
+) -> Option<(u8, u8)> {
+    let folded = |m: u8| (m & 15) | (m >> 4);
+    field(ui, label, |k, m| accept(k, folded(m))).map(|(k, m)| (k, folded(m)))
 }
 
 pub(super) fn assignment(ui: &mut Ui, action: &mut Binding, supported: impl Fn(u8) -> bool) {
@@ -323,6 +346,27 @@ mod tests {
             );
         }
         assert!(listening(ctx));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn recording_field_uses_physical_numpad_and_sided_modifiers_once() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN;
+        for (scan, expected) in [(0x51, 91), (0x04, 32), (0x14d, 79), (0x4d, 94)] {
+            let ctx = Context::default();
+            let mut input = crate::recorder::windows::Input::default();
+            arm(&ctx);
+            input.finish(&ctx, false);
+            assert!(input.message(WM_SYSKEYDOWN, 0, 0x138 << 16));
+            assert!(input.message(WM_SYSKEYDOWN, 0, scan << 16));
+            input.begin(&ctx);
+            assert_eq!(
+                frame(&ctx, vec![key(Key::Num3, Modifiers::ALT)], true),
+                Some((expected, 64))
+            );
+            input.finish(&ctx, false);
+            assert!(!input.message(WM_SYSKEYDOWN, 0, scan << 16));
+            assert!(!listening(&ctx));
+        }
     }
     #[test]
     fn focused_combination_is_one_shot_and_respects_the_device_filter() {

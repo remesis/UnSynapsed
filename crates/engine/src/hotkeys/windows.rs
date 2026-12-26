@@ -2,7 +2,7 @@ use super::*;
 use anyhow::{Context as _, Result};
 use std::{ptr::null_mut, thread};
 use windows_sys::Win32::{
-    System::Threading::GetCurrentThreadId,
+    System::{SystemInformation::GetTickCount, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -11,11 +11,19 @@ fn vk(k: u8) -> u32 {
         4..=29 => u32::from(k - 4 + b'A'),
         30..=38 => u32::from(k - 30 + b'1'),
         39 => u32::from(b'0'),
-        58..=68 => u32::from(VK_F1) + u32::from(k - 58),
-        104..=115 => u32::from(VK_F13) + u32::from(k - 104),
-        _ => 0,
+        _ => crate::controls::shortcut_function_vk(k).unwrap_or(0),
     }
 }
+// MSG.time and GetTickCount use 32-bit milliseconds since boot. Include
+// time spent in the native queue in the same deadline as the UI queue.
+fn posted_at(now: Instant, ticks: u32, posted: u32) -> Option<Instant> {
+    let age = Duration::from_millis(u64::from(ticks.wrapping_sub(posted)));
+    if age >= TRIGGER_LIFETIME {
+        return None;
+    }
+    now.checked_sub(age)
+}
+
 pub(crate) struct Owner {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
@@ -55,8 +63,10 @@ impl Owner {
                         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                             if msg.message == WM_HOTKEY
                                 && let Some(&key) = keys.get(msg.wParam.wrapping_sub(1))
+                                && let Some(at) =
+                                    posted_at(Instant::now(), GetTickCount(), msg.time)
                             {
-                                events.notify(key);
+                                events.notify_at(key, at);
                             }
                         }
                     }
@@ -88,6 +98,42 @@ impl Drop for Owner {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn registration_and_release_check_the_same_function_key() {
+        for usage in (58..=68).chain(104..=115) {
+            assert_eq!(Some(super::vk(usage)), crate::controls::virtual_key(usage));
+        }
+        assert_eq!(super::vk(69), 0); // F12 stays unavailable for registration.
+    }
+
+    #[test]
+    fn shortcut_lifetime_includes_windows_queue_time_and_tick_wrap() {
+        use super::*;
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(posted_at(now, 300, 51), Some(now - ms(249)));
+        assert_eq!(posted_at(now, 300, 50), None);
+        assert_eq!(posted_at(now, 0, u32::MAX), Some(now - ms(1)));
+        assert_eq!(posted_at(now, 5, 6), None);
+        let at = posted_at(now, 1000, 800).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut registry = Registry {
+            input: Some(rx),
+            ..Default::default()
+        };
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        tx.send(Press {
+            key,
+            at: at - ms(100),
+            window: Some(1),
+        })
+        .unwrap();
+        assert!(registry.poll_press().is_none());
+    }
+
     #[test]
     fn coverage() {
         for usage in 0..=u8::MAX {

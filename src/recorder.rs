@@ -1,6 +1,8 @@
 //! Focused editor events and explicitly selected game controls. Never install
 //! a keyboard hook or write unfinished recordings to disk.
 pub(crate) mod game;
+#[cfg(windows)]
+pub(crate) mod windows;
 use crate::bindings::{Step, key_id};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
@@ -109,6 +111,48 @@ pub(crate) fn modifier_bits(m: Modifiers) -> u8 {
         | (u8::from(m.mac_cmd) << 3)
 }
 
+enum Input {
+    Key { code: u8, pressed: bool, mods: u8 },
+    Modifiers(u8),
+    Pointer(Event),
+}
+
+fn editor_events(events: Vec<Event>) -> Vec<Input> {
+    let mut out = Vec::with_capacity(events.len());
+    for event in events {
+        match event {
+            Event::Key {
+                key,
+                physical_key,
+                pressed,
+                modifiers,
+                repeat: false,
+            } => {
+                let mods = modifier_bits(modifiers);
+                if let Some(code) = usage(physical_key.unwrap_or(key)) {
+                    out.push(Input::Key {
+                        code,
+                        pressed,
+                        mods,
+                    });
+                } else {
+                    out.push(Input::Modifiers(mods));
+                }
+            }
+            Event::ModifiersChanged(m) | Event::Key { modifiers: m, .. } => {
+                out.push(Input::Modifiers(modifier_bits(m)))
+            }
+            Event::PointerButton { modifiers: m, .. } | Event::MouseWheel { modifiers: m, .. } => {
+                out.push(Input::Modifiers(modifier_bits(m)));
+                out.push(Input::Pointer(event));
+            }
+            Event::PointerMoved(_) => out.push(Input::Pointer(event)),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct Recorder {
     shortcut: Option<crate::hotkeys::Chord>,
@@ -148,7 +192,7 @@ impl Recorder {
     // trailing modifier presses that haven't contributed to a recorded action.
     fn finish_shortcut(&mut self, steps: &mut Vec<Step>, mods: u8) -> bool {
         while steps.len() > self.take_start {
-            let Some(&Step::Down(code @ 224..=227)) = steps.last() else {
+            let Some(&Step::Down(code @ 224..=231)) = steps.last() else {
                 break;
             };
             if mods & (1 << (code - 224)) == 0 {
@@ -215,10 +259,12 @@ impl Recorder {
         }
         true
     }
-    fn modifiers(&mut self, mods: Modifiers, steps: &mut Vec<Step>) -> bool {
-        let mask = modifier_bits(mods);
-        self.ignore_mods &= mask;
-        (0..4).all(|i| self.key(224 + i, (mask & !self.ignore_mods) & (1 << i) != 0, steps))
+    fn modifiers(&mut self, mask: u8, steps: &mut Vec<Step>) -> bool {
+        // The recording hotkey is side-independent. Preserve the exact side
+        // for every other modifier in the recorded timeline.
+        self.ignore_mods &= mask | (mask >> 4);
+        let ignored = self.ignore_mods | (self.ignore_mods << 4);
+        (0..8).all(|i| self.key(224 + i, (mask & !ignored) & (1 << i) != 0, steps))
     }
     pub(crate) fn stop(&mut self, steps: &mut Vec<Step>) -> bool {
         while let Some(&k) = self.down.last() {
@@ -284,47 +330,46 @@ impl Recorder {
         if !focus || steps.len() >= LIMIT || events.contains(&Event::WindowFocused(false)) {
             return self.stop(steps);
         }
+        let fallback = |events| (editor_events(events), modifier_bits(mods));
+        #[cfg(windows)]
+        let (events, mods) = match windows::recording(ctx) {
+            Some(batch) if batch.overflow => return self.stop(steps),
+            Some(batch) => batch.interleave(events),
+            None => fallback(events),
+        };
+        #[cfg(not(windows))]
+        let (events, mods) = fallback(events);
         for e in events {
-            // Process earlier events before Escape. Modifier changes may occur
-            // entirely between two frames, so use each event's own snapshot.
-            match &e {
-                Event::Key {
-                    key,
-                    physical_key,
-                    modifiers,
-                    pressed: true,
-                    repeat: false,
-                } if self.shortcut.is_some_and(|hotkey| {
-                    usage(physical_key.unwrap_or(*key)) == Some(hotkey.usage)
-                        && modifier_bits(*modifiers) == hotkey.mods
-                }) =>
-                {
-                    return self.finish_shortcut(steps, modifier_bits(*modifiers));
-                }
-                Event::Key {
-                    key: Key::Escape,
-                    pressed: true,
-                    ..
-                } => return self.stop(steps),
-                Event::ModifiersChanged(modifiers)
-                | Event::Key { modifiers, .. }
-                | Event::PointerButton { modifiers, .. }
-                | Event::MouseWheel { modifiers, .. }
-                    if !self.modifiers(*modifiers, steps) =>
-                {
-                    return self.stop(steps);
-                }
-                _ => {}
-            }
-            let accepted = match e {
-                Event::Key {
-                    key,
-                    physical_key,
+            let e = match e {
+                Input::Key {
+                    code,
                     pressed,
-                    repeat: false,
-                    ..
-                } => usage(physical_key.unwrap_or(key))
-                    .is_none_or(|code| self.key(code, pressed, steps)),
+                    mods,
+                } => {
+                    if pressed
+                        && self.shortcut.is_some_and(|hotkey| {
+                            code == hotkey.usage && ((mods & 15) | (mods >> 4)) == hotkey.mods
+                        })
+                    {
+                        return self.finish_shortcut(steps, mods);
+                    }
+                    if (code == 41 && pressed)
+                        || !self.modifiers(mods, steps)
+                        || !self.key(code, pressed, steps)
+                    {
+                        return self.stop(steps);
+                    }
+                    continue;
+                }
+                Input::Modifiers(mask) => {
+                    if !self.modifiers(mask, steps) {
+                        return self.stop(steps);
+                    }
+                    continue;
+                }
+                Input::Pointer(e) => e,
+            };
+            let accepted = match e {
                 Event::PointerMoved(pos) => {
                     self.moved(steps, tracking, area, pos, ctx.pixels_per_point())
                 }
@@ -479,8 +524,8 @@ mod tests {
         let chord = crate::hotkeys::Chord { usage: 59, mods: 1 };
         let mut steps = vec![Delay(44)];
         let mut rec = Recorder::new(0).with_shortcut(Some(chord), steps.len(), true);
-        assert!(rec.modifiers(Modifiers::CTRL, &mut steps));
-        assert!(rec.modifiers(Modifiers::NONE, &mut steps));
+        assert!(rec.modifiers(1, &mut steps));
+        assert!(rec.modifiers(0, &mut steps));
         assert!(frame(
             &mut rec,
             &mut steps,
@@ -491,7 +536,7 @@ mod tests {
             1.
         ));
         rec.now_ms = 1170;
-        assert!(rec.modifiers(Modifiers::CTRL, &mut steps));
+        assert!(rec.modifiers(1, &mut steps));
         assert_eq!(steps.last(), Some(&Down(224)));
         assert!(!frame(
             &mut rec,

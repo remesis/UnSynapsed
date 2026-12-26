@@ -186,6 +186,26 @@ impl Drawer<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LocalMouse {
+    Button6,
+    Scroll(bool),
+}
+impl LocalMouse {
+    pub(super) fn action(self, model: u16) -> shortcuts::Destination {
+        match self {
+            Self::Button6 => shortcuts::Destination::MouseButton6 { model },
+            Self::Scroll(right) => shortcuts::Destination::HorizontalScroll { model, right },
+        }
+    }
+}
+pub(super) fn scroll_label(right: bool) -> String {
+    trf!(
+        "{0} (local)",
+        tr(if right { "Scroll right" } else { "Scroll left" })
+    )
+}
+
 /// Return a request for the reviewed desktop action without encoding a
 /// speculative mouse function in the hardware binding.
 pub(super) fn mouse_output(
@@ -193,9 +213,9 @@ pub(super) fn mouse_output(
     b: &mut Binding,
     kinds: &[ActionKind],
     can_trigger: bool,
-) -> bool {
+) -> Option<LocalMouse> {
     use ActionKind::*;
-    let mut button6 = false;
+    let mut request = None;
     let basic = matches!(b.kind, Mouse | TurboMouse);
     let name = if basic {
         label(MICE, b.value)
@@ -215,13 +235,26 @@ pub(super) fn mouse_output(
                     b.value = v;
                 }
             }
-            if can_trigger && crate::catalog::onboard::local::desktop::Session::supports_button6() {
-                button6 = ui
-                    .selectable_label(false, tr("Mouse Button 6 (local)"))
-                    .on_hover_text(tr(
-                        "Uses a free function key with all modifiers. Keep UnSynapsed running.",
-                    ))
-                    .clicked();
+            if can_trigger {
+                for right in [false, true] {
+                    if ui
+                        .selectable_label(false, scroll_label(right))
+                        .on_hover_text(tr("Keep UnSynapsed running to use this shortcut."))
+                        .clicked()
+                    {
+                        request = Some(LocalMouse::Scroll(right));
+                    }
+                }
+                if crate::catalog::onboard::local::desktop::Session::supports_button6()
+                    && ui
+                        .selectable_label(false, tr("Mouse Button 6 (local)"))
+                        .on_hover_text(tr(
+                            "Uses a free function key with all modifiers. Keep UnSynapsed running.",
+                        ))
+                        .clicked()
+                {
+                    request = Some(LocalMouse::Button6);
+                }
             }
             for kind in [DoubleClick, WheelMode] {
                 if kinds.contains(&kind)
@@ -236,7 +269,7 @@ pub(super) fn mouse_output(
     if matches!(b.kind, Mouse | TurboMouse) && kinds.contains(&TurboMouse) {
         toggle_turbo(ui, b, Mouse, TurboMouse);
     }
-    button6
+    request
 }
 pub(super) fn toggle_turbo(ui: &mut Ui, b: &mut Binding, plain: ActionKind, repeat: ActionKind) {
     let mut turbo = b.kind == repeat;

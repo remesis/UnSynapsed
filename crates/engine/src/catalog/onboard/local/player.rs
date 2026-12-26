@@ -770,6 +770,16 @@ fn random_delay(min: u32, max: u32) -> Result<Duration> {
 }
 
 impl<S: Sink> Player<S> {
+    // Finish the worker before returning even when it stopped mid-tick.
+    // Drop remains a last resort for unwinding. A failed release must
+    // never be converted into a normal focus or cancellation result.
+    fn run_checked<T>(mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let result = run(&mut self);
+        self.release_all()
+            .context("Could not release all keys or buttons after playback.")?;
+        result
+    }
+
     pub(super) fn release_all(&mut self) -> Result<()> {
         // The last owner releases shared keys. Continue even when sending
         // one release fails, so a failing button cannot strand a modifier.

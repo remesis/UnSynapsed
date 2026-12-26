@@ -87,20 +87,34 @@ impl State {
             .then(|| self.inline.macro_draft(binding))?
     }
 }
+impl Destination {
+    // Use a dedicated function key when the physical press and release
+    // matter. Never automatically put another action on a modified variant.
+    fn plain_trigger(&self) -> bool {
+        matches!(
+            self,
+            Destination::Text(_)
+                | Destination::Keymap {
+                    action: MapAction::Hold(_),
+                    ..
+                }
+                | Destination::Combined(_)
+                | Destination::HorizontalScroll { .. }
+                | Destination::MouseButton6 { .. }
+                | Destination::Macro { .. }
+                | Destination::Sensitivity {
+                    action: Adjustment::Clutch(_),
+                    ..
+                }
+        )
+    }
+}
+
 pub(super) fn next_chord(
     links: &[Link],
     library: &Library,
     unavailable: &BTreeSet<Chord>,
     held: bool,
-) -> Option<Chord> {
-    choose_chord(links, library, unavailable, held, false)
-}
-fn choose_chord(
-    links: &[Link],
-    library: &Library,
-    unavailable: &BTreeSet<Chord>,
-    held: bool,
-    reserve_all: bool,
 ) -> Option<Chord> {
     let mut used = BTreeSet::new();
     for b in library.profiles.iter().flat_map(|p| p.maps.values()).chain(
@@ -114,9 +128,11 @@ fn choose_chord(
         if matches!(b.kind, ActionKind::Shortcut | ActionKind::TurboKey)
             && let Ok(usage) = u8::try_from(b.value)
         {
+            // USB bindings keep left and right modifiers separate. Global
+            // shortcuts match either side of each modifier.
             used.insert(Chord {
                 usage,
-                mods: b.mods,
+                mods: (b.mods & 15) | (b.mods >> 4),
             });
         }
     }
@@ -136,11 +152,37 @@ fn choose_chord(
         .find(|key| {
             !unavailable.contains(key)
                 && !used.contains(key)
-                && (!reserve_all || !used.iter().chain(unavailable).any(|k| k.usage == key.usage))
-                && !links.iter().any(|l| l.conflicts(*key, reserve_all))
+                && (!held || !used.iter().chain(unavailable).any(|k| k.usage == key.usage))
+                && !links
+                    .iter()
+                    .any(|l| l.conflicts(*key, held || l.action.plain_trigger()))
                 && !reserved.contains(&key.usage)
                 && crate::catalog::onboard::local::supports_key(key.usage)
         })
+}
+
+// A direct key follows the physical button's hold and release. Offer
+// this as an explicit edit only for a single tap. Never simplify a sequence,
+// change its timing, or choose another registered shortcut as the output.
+fn single_key(steps: &[Step], method: Playback, links: &[Link]) -> Option<Binding> {
+    let (&key, &up) = match steps {
+        [Step::Down(k), Step::Up(u)] | [Step::Down(k), Step::Delay(_), Step::Up(u)] => (k, u),
+        _ => return None,
+    };
+    if method != Playback::Once
+        || key != up
+        || !matches!(key, 4..=40 | 42..=56 | 58..=69 | 73..=82 | 84..=99 | 104..=115)
+        || links.iter().any(|l| l.chord.usage == key)
+    {
+        return None;
+    }
+    Some(
+        Chord {
+            usage: key,
+            mods: 0,
+        }
+        .binding(),
+    )
 }
 
 fn mouse6_conflict(links: &[Link], binding: &Binding, target: Option<u16>) -> Option<Chord> {
@@ -167,23 +209,9 @@ fn reserved_message(key: Chord) -> String {
 
 impl App {
     fn free_chord(&self, action: &Destination) -> Option<Chord> {
-        let held = matches!(
-            action,
-            Destination::Text(_)
-                | Destination::Keymap {
-                    action: MapAction::Hold(_),
-                    ..
-                }
-                | Destination::Combined(_)
-                | Destination::MouseButton6 { .. }
-                | Destination::Macro { .. }
-                | Destination::Sensitivity {
-                    action: Adjustment::Clutch(_),
-                    ..
-                }
-        );
+        let held = action.plain_trigger();
         let mut unavailable = self.shortcuts.unavailable.clone();
-        if matches!(action, Destination::MouseButton6 { .. }) {
+        if held {
             // Hardware can contain key assignments absent from the local library.
             for b in self
                 .snap
@@ -214,13 +242,7 @@ impl App {
                 }
             }
         }
-        choose_chord(
-            self.global_links(),
-            &self.library,
-            &unavailable,
-            held,
-            matches!(action, Destination::MouseButton6 { .. }),
-        )
+        next_chord(self.global_links(), &self.library, &unavailable, held)
     }
     pub(in crate::ui) fn reset_assignment_link(&mut self) {
         self.shortcuts.inline = Inline::default();
@@ -276,6 +298,7 @@ impl App {
             Destination::GlobalBrightness(action) => brightness::label(*action).into(),
             Destination::Combined(c) => combined::title(c),
             Destination::MouseButton6 { .. } => tr("Mouse Button 6").into(),
+            Destination::HorizontalScroll { right, .. } => assignment::scroll_label(*right),
             Destination::Sensitivity { model, action } => sensitivity::label(*model, *action),
             Destination::Backlight { model, action } => {
                 format!("{} · {}", games::device_name(*model), tr(action.name()))
@@ -385,6 +408,34 @@ impl App {
             match panel {
                 Extra::DesktopMacro => {
                     chosen = self.desktop_macro_picker(ui);
+                    if !local
+                        && chosen.is_none()
+                        && self.trigger_can_hold()
+                        && (self.page != Screen::Product || self.catalog_key_allowed())
+                        && let Some(name) = self.shortcuts.inline.sequence.as_deref()
+                        && self.revisions().contains_key(name)
+                        && let Some(seq) = self.library.macros.iter().find(|s| s.name == name)
+                        && let Some(single) = single_key(
+                            &seq.steps,
+                            self.shortcuts.inline.method,
+                            self.global_links(),
+                        )
+                    {
+                        let key = crate::bindings::key_name(single.value as u8);
+                        ui.separator();
+                        caption(
+                            ui,
+                            tr(
+                                "For a single key, hold the button to hold the key. This replaces the macro assignment and its timing on Save.",
+                            ),
+                        );
+                        if ui
+                            .button(trf!("Use keyboard function · {0}", key))
+                            .clicked()
+                        {
+                            binding = Some(single);
+                        }
+                    }
                 }
                 Extra::Profiles => {
                     let targets = self
@@ -827,7 +878,15 @@ impl App {
             .collect::<Vec<_>>();
         playback::check(name, &self.library.macros, revision, &triggers)
     }
+    fn trigger_can_hold(&self) -> bool {
+        if self.page == Screen::Product {
+            self.catalog_trigger_can_hold()
+        } else {
+            !matches!(self.selected, 9 | 10)
+        }
+    }
     fn desktop_macro_picker(&mut self, ui: &mut Ui) -> Option<Destination> {
+        macro_notice(ui);
         caption(
             ui,
             tr(
@@ -873,11 +932,7 @@ impl App {
         };
         if let Some(seq) = self.library.macros.iter().find(|s| s.name == name) {
             use crate::bindings::parts::{Layout, layout};
-            let can_hold = if self.page == Screen::Product {
-                self.catalog_trigger_can_hold()
-            } else {
-                !matches!(self.selected, 9 | 10)
-            };
+            let can_hold = self.trigger_can_hold();
             let method = &mut self.shortcuts.inline.method;
             match layout(&seq.steps) {
                 Ok(Layout::Sequence) => {
@@ -1092,6 +1147,47 @@ pub(super) fn with_lighting(
 mod tests {
     use super::*;
     #[test]
+    fn one_key_alternative_never_flattens_a_macro_or_triggers_another_shortcut() {
+        use Step::*;
+        let tap = [Down(91), Delay(20), Up(91)];
+        let before = tap.clone();
+        let key = single_key(&tap, Playback::Once, &[]).unwrap();
+        assert_eq!(key.encode().unwrap(), [2, 2, 0, 91, 0, 0, 0]);
+        assert_eq!(tap, before);
+        for method in [
+            Playback::Held,
+            Playback::Toggle,
+            Playback::Multiple(2),
+            Playback::Queue,
+        ] {
+            assert!(single_key(&tap, method, &[]).is_none());
+        }
+        for steps in [
+            vec![Down(4), Up(5)],
+            vec![Down(4), Up(4), Down(5), Up(5)],
+            vec![Down(226), Down(4), Up(4), Up(226)],
+            vec![Down(226), Up(226)],
+            vec![Down(4), RandomDelay(20, 30), Up(4)],
+            vec![Text("a".into())],
+        ] {
+            assert!(single_key(&steps, Playback::Once, &[]).is_none());
+        }
+        let trigger = Link {
+            enabled: true,
+            chord: Chord {
+                usage: 104,
+                mods: 0,
+            },
+            action: Destination::Macro {
+                name: "test".into(),
+                revision: [5; 32],
+                method: Playback::Once,
+            },
+        };
+        assert!(single_key(&[Down(104), Up(104)], Playback::Once, &[trigger]).is_none());
+    }
+
+    #[test]
     fn button6_reuse_needs_the_same_device_and_a_plain_hardware_key() {
         let chord = Chord {
             usage: 104,
@@ -1128,6 +1224,50 @@ mod tests {
     }
 
     #[test]
+    fn local_scroll_review_needs_a_free_function_key_and_matching_device() {
+        let mut app = App::workspace(&Context::default());
+        for right in [false, true] {
+            let action = assignment::LocalMouse::Scroll(right).action(0x8f);
+            let proposed = app.propose(action.clone()).unwrap();
+            let link = app.shortcuts.inline.link.as_ref().unwrap().clone();
+            assert_eq!(link.action, action);
+            assert_eq!(proposed.kind, ActionKind::Shortcut);
+            assert_eq!(proposed.mods, 0);
+            assert!((104..=115).contains(&proposed.value));
+            assert_eq!(link.chord.binding(), proposed);
+            assert!(Link::valid(std::slice::from_ref(&link)));
+            assert!(Link::mouse_triggers(std::slice::from_ref(&link)).is_empty());
+            assert!(App::dispatch_ready(&action, true, false));
+            assert!(!action.must_wait(true, false, false));
+            assert!(!Link::valid(&[Link {
+                chord: Chord {
+                    mods: 1,
+                    ..link.chord
+                },
+                ..link.clone()
+            }]));
+            assert!(!Link::valid(&[Link {
+                chord: Chord {
+                    usage: 4,
+                    ..link.chord
+                },
+                ..link.clone()
+            }]));
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                link.action.portal_kind(),
+                Some(crate::hotkeys::wayland::Kind::Macro)
+            );
+            assert!(!app.shortcut_model_online(0x8f));
+            app.hardware.connected.push(0x90);
+            assert!(app.shortcut_model_online(0x8f));
+            app.hardware.connected.clear();
+            app.reset_assignment_link();
+            assert!(app.global_links().is_empty());
+        }
+    }
+
+    #[test]
     fn button6_reserves_a_whole_unused_key_only_after_review() {
         let mut app = App::workspace(&Context::default());
         let action = Destination::MouseButton6 { model: 0xd3 };
@@ -1156,7 +1296,7 @@ mod tests {
             chord: other.chord,
             ..link.clone()
         }]));
-        let next = choose_chord(&[other], &app.library, &BTreeSet::new(), true, true).unwrap();
+        let next = next_chord(&[other], &app.library, &BTreeSet::new(), true).unwrap();
         assert_ne!(next.usage, link.chord.usage);
         assert_ne!(
             next_chord(links, &app.library, &BTreeSet::new(), false)
@@ -1283,6 +1423,84 @@ mod tests {
             .extend((104..=115).map(|usage| Chord { usage, mods: 0 }));
         assert_eq!(app.free_chord(&target), None);
     }
+    #[test]
+    fn suggested_triggers_avoid_live_keys_and_other_actions_on_their_modifier_variants() {
+        let mut app = App::workspace(&Context::default());
+        let action = Destination::Macro {
+            name: "Example".into(),
+            revision: [7; 32],
+            method: Playback::Once,
+        };
+        let first = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        app.snap
+            .bindings
+            .insert(4, first.binding().encode().unwrap());
+        // The other assignment is not in our local profiles.
+        assert_eq!(app.free_chord(&action).unwrap().usage, 105);
+        app.shortcuts.unavailable.insert(Chord {
+            usage: 105,
+            mods: 2,
+        });
+        assert_eq!(app.free_chord(&action).unwrap().usage, 106);
+        let modified = Link {
+            enabled: true,
+            chord: Chord {
+                usage: 104,
+                mods: 2,
+            },
+            action: Destination::Cycle {
+                model: WIRED,
+                backward: false,
+            },
+        };
+        assert_eq!(
+            next_chord(&[modified], &app.library, &BTreeSet::new(), true)
+                .unwrap()
+                .usage,
+            105
+        );
+        // Filling the plain range may offer modified shortcuts, but never
+        // the variants of a key already used to start a local macro.
+        let plain = (104..=115).map(|usage| Chord { usage, mods: 0 }).collect();
+        let assigned = Link {
+            enabled: true,
+            chord: first,
+            action,
+        };
+        assert_eq!(
+            next_chord(&[assigned], &app.library, &plain, false)
+                .unwrap()
+                .usage,
+            105
+        );
+    }
+
+    #[test]
+    fn suggested_chords_recognize_right_hand_modifiers_without_changing_bindings() {
+        let mut library = Library::default();
+        let mut profile = crate::model::Profile::default();
+        let mut binding = Chord {
+            usage: 104,
+            mods: 0,
+        }
+        .binding();
+        binding.mods = 0x30;
+        profile.maps.insert(4, binding);
+        library.profiles.push(profile);
+        let all_plain = (104..=115).map(|usage| Chord { usage, mods: 0 }).collect();
+        assert_eq!(
+            next_chord(&[], &library, &all_plain, false),
+            Some(Chord {
+                usage: 105,
+                mods: 3
+            })
+        );
+        assert_eq!(library.profiles[0].maps[&4].mods, 0x30);
+    }
+
     #[test]
     fn automatic_chords_skip_existing_chords_and_macro_actions() {
         let mut library = Library::default();
