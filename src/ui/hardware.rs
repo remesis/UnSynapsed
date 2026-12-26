@@ -25,6 +25,9 @@ use crate::product::{Preference, StageOptions, preference_key};
 #[derive(Default)]
 pub(super) struct Browser {
     pub lighting_disabled: bool,
+    // Keep existing numbered editors on a scan failure, but do not treat
+    // the last successful list as evidence of an unambiguous arrival.
+    pub inventory_failed: bool,
     pub units: Vec<crate::catalog::units::Unit>,
     pub arrivals: std::collections::BTreeMap<u16, crate::catalog::units::Unit>,
     #[cfg(target_os = "linux")]
@@ -228,6 +231,7 @@ impl Browser {
         result: Result<crate::worker::Inventory, String>,
         explicit: bool,
     ) {
+        self.inventory_failed = result.is_err();
         match result {
             Ok(mut data) => {
                 let previous = self.editor_route().map(|r| r.id);

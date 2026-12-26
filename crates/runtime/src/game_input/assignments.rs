@@ -783,6 +783,54 @@ mod tests {
             button_lease: None,
         })
     }
+    #[test]
+    fn a_workspace_switch_preserves_physical_leases_but_releases_a_mixed_plan() -> Result<()> {
+        let mut link = simulated_link("player")?;
+        link.active = Some((
+            Target {
+                window: 71,
+                app: "player".into(),
+            },
+            None,
+        ));
+        let (_, buttons) = link.local_buttons().unwrap().focus.unwrap();
+        let crate::catalog::sensitivity::Trigger::Focus(_, dpi) =
+            link.local_sensitivity(None).unwrap().trigger
+        else {
+            panic!()
+        };
+        assert!(!link.config.needs_filter());
+        assert!(link.suspend_desktop()? && link.active());
+        assert!(buttons.upgrade().is_some() && dpi.upgrade().is_some());
+        // Do not run the hardware subset of a combined approval after
+        // another workspace has taken over its keyboard.
+        link.config.pairs.push([4, 7]);
+        let reviewed = link.config.clone();
+        assert!(link.suspend_desktop()? && !link.active());
+        assert!(buttons.upgrade().is_none() && dpi.upgrade().is_none());
+        assert_eq!(link.config, reviewed);
+        Ok(())
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_workspace_switch_reports_a_failed_release_and_revokes_leases() -> Result<()> {
+        let mut link = simulated_link("player")?;
+        link.config.pairs.push([4, 7]);
+        link.active = Some((
+            Target {
+                window: 72,
+                app: "player".into(),
+            },
+            Some(super::super::windows::Guard::failed_release()),
+        ));
+        let (_, buttons) = link.local_buttons().unwrap().focus.unwrap();
+        assert_eq!(
+            link.suspend_desktop().unwrap_err().to_string(),
+            "Failed release"
+        );
+        assert!(buttons.upgrade().is_none() && !link.active());
+        Ok(())
+    }
     #[cfg(windows)]
     #[test]
     fn a_failed_linked_release_revokes_all_leases_before_the_next_game() -> Result<()> {

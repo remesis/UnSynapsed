@@ -470,6 +470,12 @@ impl App {
             .find(|l| l.enabled && blocked(l.chord.usage))
             .map(|l| l.chord.label())
     }
+    pub(super) fn enabled_shortcut_keys(&self) -> BTreeSet<u8> {
+        self.global_links()
+            .iter()
+            .filter_map(|link| link.enabled.then_some(link.chord.usage))
+            .collect()
+    }
     pub(super) fn assigned_shortcut(&self, k: Chord) -> bool {
         self.global_links()
             .iter()

@@ -673,6 +673,10 @@ New installations store profiles and drafts in `UnSynapsed/library.json` under t
 
 When matching devices first get separate editors, each starts with a copy of the main library. Changes to profiles and macros then stay with that copy. Onboard slot records and local playback permissions start fresh. The remaining device keeps its copy when you unplug the other one. The numbered Linux Raptor cards use the existing shared profile library.
 
+**Desktop mappings can affect every keyboard or mouse that sends the same key or button.** With two numbered copies, select the card or tray entry for the library you want to use. Switching libraries stops the previous desktop mappings and releases held inputs. Stop any recording before you switch. Hardware profiles keep working independently.
+
+If only one previously numbered USB device returns, an approved Linked Games mapping can resume automatically when its device, program and settings still match and there is no competing input or shortcut. If several devices could match, select the intended library yourself.
+
 Back up the entire `UnSynapsed` folder, including `devices/`. Each separate library uses a folder derived from the product ID and a hash of the operating system’s connection identity. The number on the tab can change between launches.
 
 To recover macro drafts, drop a saved library JSON file onto the macro editor. Macros with the same name and different actions get a numbered suffix. Import never writes to hardware. Keep device dumps and personal macros private.

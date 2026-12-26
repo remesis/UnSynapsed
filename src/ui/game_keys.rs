@@ -2,12 +2,14 @@
 //! Linked Games can remember explicitly reviewed mappings. Device tests are temporary.
 pub(super) mod labels;
 mod linked;
+mod workspaces;
 use super::*;
 use crate::{
     catalog::{PRODUCTS, Product},
     game_input::{Config, Session},
 };
 use std::time::{Duration, Instant};
+pub(super) use workspaces::DesktopAccess;
 
 pub(super) const LEGACY_MACRO_HINT: &str = "M1–M5 normally send F13–F17 during playback. Those keys on other keyboards may trigger the same actions. Some Fn shortcuts may change while the program has focus.";
 
@@ -21,6 +23,7 @@ fn keypad_travel_warning(ui: &mut Ui) {
 
 #[derive(Default)]
 pub(super) struct State {
+    access: DesktopAccess,
     selected: Option<String>,
     armed: Option<Session>,
     linked: Vec<Session>,
@@ -37,14 +40,16 @@ impl App {
         self.game_keys
             .armed
             .iter()
+            .filter(|s| self.game_keys.access.permits(&s.config, false))
             .chain(self.game_keys.linked.iter().filter(|s| {
-                s.active()
-                    || (!self.linked_inputs_paused()
-                        && self
-                            .games
-                            .focus
-                            .as_deref()
-                            .is_some_and(|p| crate::programs::same_path(p, &s.path)))
+                self.owns_link(s)
+                    && (s.active()
+                        || (!self.linked_inputs_paused()
+                            && self
+                                .games
+                                .focus
+                                .as_deref()
+                                .is_some_and(|p| crate::programs::same_path(p, &s.path))))
             }))
             .any(|s| s.pid == pid || s.config.includes(pid))
             || self.game_keys.tester.as_ref().is_some_and(|t| t.pid == pid)
@@ -93,6 +98,9 @@ impl App {
         };
         if !self.applicable(s) {
             self.stop_local_keys();
+            return;
+        }
+        if !self.game_keys.access.permits(&s.config, false) {
             return;
         }
         let (pid, name) = (s.pid, s.profile.clone());

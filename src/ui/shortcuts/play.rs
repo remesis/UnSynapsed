@@ -144,7 +144,7 @@ impl State {
         self.queue.0.clear();
     }
 
-    pub(super) fn playback_failed(&mut self, error: impl ToString) {
+    pub(in crate::ui) fn playback_failed(&mut self, error: impl ToString) {
         self.stop_error.get_or_insert_with(|| error.to_string());
     }
 
@@ -180,7 +180,7 @@ impl App {
     // A worker can fail before cancellation gets to join it. Treat that
     // just like a failed stop, including failed releases. A second press
     // must not replace the failed result or start another desktop action.
-    pub(super) fn halt_on_failure(&mut self) -> bool {
+    pub(in crate::ui) fn halt_on_failure(&mut self) -> bool {
         if self.shortcuts.stop_error.is_none() {
             return false;
         }

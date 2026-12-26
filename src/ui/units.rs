@@ -1,6 +1,7 @@
 //! One window and tray. Each duplicate USB device gets its own editor,
 //! worker queue, readback cache and local playback state. There is no mutable
 //! process-wide "currently selected" hardware target.
+use super::game_keys::DesktopAccess;
 use super::*;
 use crate::catalog::{
     PRODUCTS,
@@ -35,6 +36,7 @@ impl Card {
 #[derive(Default)]
 pub(super) struct Navigation {
     pub current: Option<(Unit, usize)>,
+    pub(super) desktop_unavailable: bool,
     pub primary: Vec<u16>,
     #[cfg(target_os = "macos")]
     pub menu_temperatures: bool,
@@ -90,6 +92,8 @@ impl App {
             return;
         }
         if self.game_keys.blocks.is_some()
+            || self.recorder.is_some()
+            || self.editor.game_take.is_some()
             || self.routing_audio()
             || self.freyja.active()
             || self.mixer.session.is_some()
@@ -139,6 +143,7 @@ impl App {
 
     fn secondary(ctx: &Context, artwork: art::Artwork, unit: Unit, number: usize) -> Box<Self> {
         let mut a = Box::new(Self::with_art(ctx, artwork));
+        a.game_keys = game_keys::State::hidden();
         a.devices.current = Some((unit, number));
         a.set_library(Library::load(route(a.pid).model));
         a.desk.dock = a.live_profile(Target::Dock);
@@ -169,6 +174,9 @@ pub(crate) struct Window {
     peers: BTreeMap<Unit, Box<App>>,
     numbers: BTreeMap<Unit, usize>,
     active: Option<Unit>,
+    // A numbered library may be the only input device at startup. Never
+    // pick a winner among twins or override an explicit workspace choice.
+    allow_retained: bool,
 }
 
 impl Window {
@@ -184,6 +192,7 @@ impl Window {
             peers: Default::default(),
             numbers: Default::default(),
             active: None,
+            allow_retained: true,
         }
     }
     fn foreground<T>(&mut self, f: impl FnOnce(&mut App) -> T) -> T {
@@ -277,7 +286,9 @@ impl Window {
             }
             Destination::Primary(pid) => (None, pid),
         };
-        self.focus_workspace(next);
+        if !self.focus_workspace(next) {
+            return;
+        }
         self.foreground(|app| {
             if let Some(pid) = pid {
                 app.open_product(pid)
@@ -286,17 +297,104 @@ impl Window {
             }
         });
     }
-    fn focus_workspace(&mut self, next: Option<Unit>) {
-        if next != self.active {
-            self.foreground(|app| app.shortcuts.suspend());
-            if let Some(old) = self.active {
-                self.main.swap_window(self.peers.get_mut(&old).unwrap());
-            }
-            if let Some(unit) = next {
-                self.main.swap_window(self.peers.get_mut(&unit).unwrap());
-            }
-            self.active = next;
+    fn sync_desktop_access(&mut self) -> bool {
+        self.sync_desktop_access_with(App::set_desktop_access)
+    }
+    fn sync_desktop_access_with(
+        &mut self,
+        set: impl Fn(&mut App, DesktopAccess) -> anyhow::Result<()>,
+    ) -> bool {
+        if self.active.is_some() {
+            return true;
         }
+        let retained = match self.main.hardware.units.as_slice() {
+            [u] if self.allow_retained
+                && !self.main.devices.desktop_unavailable
+                && !self.main.hardware.inventory_failed
+                && !u.bluetooth
+                && self.peers.get(u).is_some_and(|app| {
+                    app.hardware.connected.contains(&u.pid)
+                        && app.hardware.arrivals.get(&u.pid) == Some(u)
+                })
+                && self.main.can_delegate_keys() =>
+            {
+                Some(*u)
+            }
+            _ => None,
+        };
+        let mut error = None;
+        // Release the old owner before authorizing any other workspace,
+        // including when a replacement USB arrival uses the same port.
+        for (&unit, app) in &mut self.peers {
+            if Some(unit) != retained
+                && let Err(e) = Scope::Device(unit).run(|| set(app, DesktopAccess::Hidden))
+            {
+                error.get_or_insert(e);
+            }
+        }
+        if let Some(unit) = retained.filter(|_| error.is_none()) {
+            let reserved = self.main.enabled_shortcut_keys();
+            let result = self
+                .primary
+                .run(|| set(&mut self.main, DesktopAccess::Hidden))
+                .and_then(|()| {
+                    Scope::Device(unit).run(|| {
+                        set(
+                            self.peers.get_mut(&unit).unwrap(),
+                            DesktopAccess::Retained(reserved),
+                        )
+                    })
+                });
+            error = result.err();
+        }
+        if let Some(e) = error {
+            self.allow_retained = false;
+            // Drop queued actions from before the failed release. Do not
+            // select another owner or let the tray start work this tick.
+            self.main.shortcuts.suspend();
+            self.main
+                .shortcuts
+                .playback_failed(format!("Local key playback stopped. {e:#}"));
+            self.main.halt_on_failure();
+            return false;
+        }
+        if retained.is_none() {
+            self.main.game_keys.select_workspace();
+        }
+        true
+    }
+    fn focus_workspace(&mut self, next: Option<Unit>) -> bool {
+        if next == self.active {
+            return true;
+        }
+        self.allow_retained = false;
+        if !self.sync_desktop_access() {
+            return false;
+        }
+        let released = self.foreground(|app| {
+            let result = app.set_desktop_access(DesktopAccess::Hidden);
+            app.shortcuts.suspend();
+            let failed = app.halt_on_failure();
+            if let Err(e) = result {
+                app.info(format!("Local key playback stopped. {e:#}"));
+            } else if !failed {
+                return true;
+            }
+            app.game_keys.select_workspace();
+            false
+        });
+        if !released {
+            return false;
+        }
+        if let Some(old) = self.active {
+            self.main.swap_window(self.peers.get_mut(&old).unwrap());
+        }
+        if let Some(unit) = next {
+            self.main.swap_window(self.peers.get_mut(&unit).unwrap());
+        }
+        self.active = next;
+        self.foreground(|app| app.game_keys.select_workspace());
+        true
     }
     fn tray_choice(&mut self, item: crate::tray::Item) {
         if item.unit.is_some_and(|unit| {
@@ -317,7 +415,9 @@ impl Window {
             }) {
                 return;
             }
-            self.focus_workspace(item.unit);
+            if !self.focus_workspace(item.unit) {
+                return;
+            }
         }
         self.foreground(|app| app.choose_tray_item(item));
     }
@@ -351,6 +451,12 @@ impl Window {
     }
     // The Wayland tray can own this session without a native window or GL frame.
     pub(crate) fn tick(&mut self, ctx: &Context) -> bool {
+        // Revoke a retained mapping before recording or dispatching any
+        // newly enabled shortcuts. Recheck after inventory before peers run.
+        if !self.sync_desktop_access() {
+            ctx.request_repaint();
+            return self.main.closing;
+        }
         let (closing, waiting) = self.foreground(|a| {
             a.tick(ctx);
             (a.closing, a.exit_after_io)
@@ -358,6 +464,10 @@ impl Window {
         if !closing && !waiting {
             if self.active.is_some() {
                 self.primary.run(|| self.main.background(ctx));
+            }
+            if !self.sync_desktop_access() {
+                ctx.request_repaint();
+                return closing;
             }
             self.synchronize(ctx);
             self.tray_choices();
@@ -469,6 +579,7 @@ impl eframe::App for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod desktop_inputs;
 
     #[cfg(windows)]
     #[test]

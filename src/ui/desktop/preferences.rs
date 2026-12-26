@@ -533,6 +533,9 @@ impl App {
     }
 
     pub(in crate::ui) fn init_desktop(&mut self, startup: DesktopStartup) -> bool {
+        // A failed read cannot prove whether the main library reserved a
+        // shortcut or paused automatic mappings in a retained workspace.
+        self.devices.desktop_unavailable = startup.0.is_err();
         match startup.0 {
             Ok(data) => {
                 if self.devices.current.is_none() {
