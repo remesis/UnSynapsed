@@ -55,7 +55,7 @@ pub enum Job {
     InputMode(input_mode::Command),
     Turns(Vec<crate::catalog::turn::Rule>),
     AudioGames(bool),
-    HeadsetPresence(crate::catalog::units::Unit),
+    WirelessPresence(crate::catalog::units::Unit),
     RestoreSettings(Box<crate::catalog::restore::Request>),
     GamePresets(crate::catalog::game_audio::Request),
     InspectDock(u16),
@@ -227,7 +227,7 @@ fn bound_macros(
 pub enum Reply {
     #[cfg(target_os = "linux")]
     Raptor(Result<crate::catalog::display::Target, String>),
-    HeadsetPresence(crate::catalog::units::Unit, Result<bool, String>),
+    WirelessPresence(crate::catalog::units::Unit, Result<bool, String>),
     // A later lighting or game restore can fail after polling succeeded.
     // Return only the rule activated by this request, even when two
     // profiles on the same slot use identical rates.
@@ -1165,7 +1165,7 @@ fn reject_for_pairing(job: Job) -> Reply {
 // waiting for a read/review must release their pending state on rejection.
 fn aborted(job: Job, reason: String) -> Reply {
     match job {
-        Job::HeadsetPresence(unit) => Reply::HeadsetPresence(unit, Err(reason)),
+        Job::WirelessPresence(unit) => Reply::WirelessPresence(unit, Err(reason)),
         Job::RestoreSettings(r) => Reply::SettingsRestored(r.unit, Err(reason), None),
         Job::GamePresets(_) => Reply::Error(reason),
         Job::Pod(..) => Reply::Pod(Err(reason)),
@@ -1909,15 +1909,21 @@ impl Session {
                     .map_err(|e| format!("Read system lighting again. {e:#}"));
                 return Ok(Reply::Controls(pid, result));
             }
-            Job::HeadsetPresence(unit) => {
+            Job::WirelessPresence(unit) => {
                 let result = if self.arrivals.get(&unit.pid) == Some(&unit) {
                     crate::catalog::units::Scope::Device(unit)
-                        .run(|| crate::catalog::audio_presence::online(unit.pid))
+                        .run(|| {
+                            if crate::catalog::audio_presence::supported(unit.pid) {
+                                crate::catalog::audio_presence::online(unit.pid)
+                            } else {
+                                crate::catalog::restore::wireless::online(unit.pid)
+                            }
+                        })
                         .map_err(|e| format!("{e:#}"))
                 } else {
-                    Err("Headset connection changed".into())
+                    Err("Device connection changed".into())
                 };
-                return Ok(Reply::HeadsetPresence(unit, result));
+                return Ok(Reply::WirelessPresence(unit, result));
             }
             Job::RestoreSettings(request) => {
                 let unit = request.unit;

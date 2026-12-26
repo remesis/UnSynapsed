@@ -1092,7 +1092,7 @@ impl App {
                         self.hardware.message = status;
                     }
                 }
-                Reply::HeadsetPresence(unit, result) => self.reconnect.presence(unit, result),
+                Reply::WirelessPresence(unit, result) => self.reconnect.presence(unit, result),
                 Reply::SettingsRestored(unit, result, _) => self.settings_restored(unit, result),
                 Reply::Products(result, explicit) => {
                     if let Ok(scan) = &result {

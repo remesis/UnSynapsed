@@ -290,6 +290,42 @@ fn two_computers_keep_their_confirmed_edits_to_the_same_named_slot() -> Result<(
 }
 
 #[test]
+fn dedicated_dock_battery_recovers_the_live_effect_without_the_mouse_profile() -> Result<()> {
+    let mut link = unsynapsed_engine::simulation::mock_with_inventory();
+    let mut app = workspace(1, link.snapshot(false)?);
+    let before = app.snap.editor(Target::Dock);
+    let mut after = before.clone();
+    after.lights.get_mut(&DOCK_ZONE).unwrap().effect = 7;
+    let edit = Edit {
+        rate_due: None,
+        pid: DOCK,
+        target: app.edit_target(Target::Dock),
+        area: Section::Lights,
+        before,
+        after,
+    };
+    let mut book = Book::new();
+    let pending = app.mouse_edit(&edit.job(&app.snap)?).unwrap();
+    pending.owner.record(&mut book, pending.edits);
+    let book: Book = serde_json::from_slice(&serde_json::to_vec(&book)?)?;
+    let fresh = workspace(2, link.snapshot(false)?);
+    let dock = fresh.owner_of(Target::Dock).unwrap();
+    let resumed = fresh.restored_edit(&dock, Section::Lights, &book).unwrap();
+    assert_eq!(resumed.after.lights[&DOCK_ZONE].effect, 7);
+    assert_eq!(
+        resumed.after.lights[&DOCK_ZONE].level,
+        resumed.before.lights[&DOCK_ZONE].level
+    );
+    let mouse = fresh.owner_of(Target::Mouse).unwrap();
+    assert!(
+        fresh
+            .restored_edit(&mouse, Section::Lights, &book)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn two_pcs_can_restore_different_brightness_without_overwriting_color_or_other_zones() -> Result<()>
 {
     let mut link = unsynapsed_engine::simulation::mock_with_inventory();

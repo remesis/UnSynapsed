@@ -627,7 +627,7 @@ impl App {
             primary(ui, tr("Play effect"), ready)
         };
         if start {
-            self.run_port_lighting(target, program);
+            self.start_dock_battery(pid, program);
         }
     }
     // Hydrate the main cards before drawing them, even though the profile
@@ -651,9 +651,11 @@ impl App {
         available.effects &= effects;
         let mut edited = SavedLighting::default();
         edited.include(&form.draft);
+        let battery_running = self.playing_dock_battery(pid)
+            && battery_effect(pid, form.saved.get(&self::effects("Quick Effect")));
         let source = &mut self.product.saved_lighting;
         source.brightness &= available.brightness;
-        source.effects &= available.effects;
+        source.effects = available.effects && (source.effects || battery_running);
         form.show_device(
             &live,
             SavedLighting {

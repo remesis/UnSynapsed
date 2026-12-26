@@ -1,5 +1,6 @@
 //! Live scene ownership for the room, device pages and linked games.
 use super::*;
+mod battery;
 mod selection;
 use crate::catalog::{
     PRODUCTS,
@@ -58,6 +59,7 @@ enum Pending {
 }
 #[derive(Default)]
 pub(super) struct State {
+    battery: battery::Resume,
     panels: BTreeMap<u16, Result<Panel, String>>,
     probing: Option<(u16, Unit)>,
     token: u64,
@@ -119,6 +121,7 @@ impl State {
         }
     }
     pub(super) fn disconnected(&mut self, pid: u16) {
+        self.battery.disconnected(pid);
         self.panels.remove(&pid);
         if let Some(p) = PRODUCTS.get(&pid) {
             self.forget(Output::Product(p.model), pid);
@@ -192,10 +195,15 @@ impl App {
             Screen::GamerRoom | Screen::Shortcuts | Screen::Games | Screen::LinkedDevices
         ) || self.desk.games_open;
         for &pid in &self.hardware.connected {
-            if self.studio.panels.contains_key(&pid)
-                || !scenes::candidate(pid)
-                || !self.hardware.allows_lighting(pid)
-            {
+            let resume = self.battery_due(pid);
+            if self.studio.panels.contains_key(&pid) {
+                if let Some((unit, name)) = resume {
+                    self.resume_battery(unit, name);
+                    return;
+                }
+                continue;
+            }
+            if !scenes::candidate(pid) || !self.hardware.allows_lighting(pid) {
                 continue;
             }
             let output = Output::Product(PRODUCTS[&pid].model);
@@ -204,6 +212,7 @@ impl App {
                 && (crate::studio::quick::handles(pid) || scenes::dock::supported(pid));
             if !editing
                 && !accessory
+                && resume.is_none()
                 && !self.game_links().values().any(|r| {
                     !r.removed
                         && (r.scenes.contains_key(&output)
@@ -431,6 +440,7 @@ impl App {
         if self.pending.is_some() || self.studio.pending.is_some() {
             return;
         }
+        self.stop_battery_resume(id, only);
         self.send(Job::StopScene(id, only));
         if self.pending.is_some() {
             self.studio.pending = Some(Pending::Stop(id, only));
@@ -440,6 +450,7 @@ impl App {
         let Some(op) = self.studio.pending.take() else {
             return;
         };
+        self.battery_result(matches!(&op, Pending::Start(..)) && result.is_ok());
         match op {
             Pending::Start(token, run) if result.is_ok() => {
                 self.notify_scene(&run.title);
