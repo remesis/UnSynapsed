@@ -127,21 +127,39 @@ impl<P: FilterPort> Table<P> {
     }
 
     fn release(&mut self) -> Result<()> {
-        if self.enabled {
-            self.port.enable(false)?;
-            self.enabled = false;
+        // There is no readback for the enable bit. Even if its acknowledgement
+        // is lost, remove only verified rows and never repeat the write in Drop.
+        let disabled = if std::mem::take(&mut self.enabled) {
+            self.port.enable(false)
+        } else {
+            Ok(())
+        };
+        let cleared = self.clear_entries();
+        self.ours.clear();
+        match (disabled, cleared) {
+            (Ok(()), result) => result,
+            (Err(e), Ok(())) => Err(e.into()),
+            (Err(e), Err(cleanup)) => Err(anyhow::Error::msg(format!("{e}\n{cleanup:#}"))),
         }
-        if !self.ours.is_empty() {
-            let count = self.matching_prefix()?;
-            for entry in self.ours[..count].iter().rev() {
-                self.port.remove(entry)?;
+    }
+
+    fn clear_entries(&self) -> Result<()> {
+        if self.ours.is_empty() {
+            return Ok(());
+        }
+        for index in (0..self.matching_prefix()?).rev() {
+            // Continue after a lost acknowledgement only if the exact expected
+            // prefix remains. Never retry the same removal on an uncertain table.
+            if let Err(e) = self.port.remove(&self.ours[index])
+                && self.matching_prefix()? != index
+            {
+                return Err(e.into());
             }
-            ensure!(
-                self.port.entry(0)?.is_none(),
-                "Input registrations were not cleared"
-            );
-            self.ours.clear();
         }
+        ensure!(
+            self.port.entry(0)?.is_none(),
+            "Input registrations were not cleared"
+        );
         Ok(())
     }
 }
