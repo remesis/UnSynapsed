@@ -999,6 +999,10 @@ impl App {
                     tr(
                         "Open Customize for the ten dynamic keys or Display for the key icons and trackpad LCD.",
                     )
+                } else if pid == crate::catalog::emote::PID {
+                    tr("Microphone display")
+                } else if crate::catalog::levels::standalone(pid) {
+                    tr("System audio")
                 } else if p.has_hardware() {
                     tr("Pairing is available on this connection. Other options are stored locally.")
                 } else {
@@ -1089,7 +1093,7 @@ impl App {
         let views = crate::catalog::camera::Views::get(pid, profiles.preferences.get(&name));
         let curves = crate::catalog::dsp::Presets::get(pid, profiles.preferences.get(&name));
         let mut settings = editor_settings(profiles, p);
-        if p.family == "Camera" {
+        if crate::catalog::camera::known(pid) {
             let pic = if self.hardware.readings.is_empty() {
                 crate::catalog::camera::Picture::draft(pid).map(Value::Picture)
             } else {
@@ -1377,7 +1381,7 @@ impl App {
                     ui.separator();
                 }
                 let menu = filter.is_some()
-                    && !c.live_only()
+                    && !c.live_only_for(pid)
                     && !c.read_only()
                     && !matches!(*c, Control::MicEq | Control::PlaybackEq)
                     && result.is_ok()
@@ -1626,7 +1630,7 @@ impl App {
                     && c.saved_polling().is_some_and(|(_,saved)| *edit != Value::Polling(saved)));
                 let metadata = options_changed(ui, &old_options, &options);
                 let commit = ready && can_save && (committed || metadata || choice == Choice::Save);
-                let live_only = c.live_only();
+                let live_only = c.live_only_for(pid);
                 // Keep the same profile for these controls on the device
                 // page and in Devices & Modules.
                 if !c.read_only() && !live_only && commit {
@@ -2113,7 +2117,7 @@ impl App {
     /// A live-only control has no draft profile. Cancel must return to
     /// the exact reading, even when the widget is a two-way toggle.
     pub(super) fn cancel_live_change(&mut self, c: Change) {
-        if c.control.live_only()
+        if c.control.live_only_for(c.pid)
             && self.hardware.selected == Some(c.pid)
             && let Some((_, Ok(value), draft)) = self
                 .hardware
@@ -2493,6 +2497,7 @@ fn profile_menu(
 
 fn has_controls(p: &crate::catalog::Product) -> bool {
     p.has_hardware()
+        || crate::catalog::levels::standalone(p.pid)
         || (p.variant == "Other" && crate::game_keys::assignments::supported(p) && p.can_assign())
 }
 

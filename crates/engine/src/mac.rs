@@ -295,6 +295,9 @@ fn open_matching(
             }
             let index = usb_interface(d);
             if index >= 0 {
+                if pid == crate::catalog::emote::PID {
+                    return crate::catalog::emote::interface(interface, index);
+                }
                 return index == interface || (pid == 0xd03 && interface == -1);
             }
             fallback.is_some_and(|(page, usage)| {

@@ -29,6 +29,9 @@ impl Session {
     /// Drop stale frames and dimming rules without writing a restoration
     /// over a new controller. Preserve every unrelated device.
     pub(super) fn retain_lighting(&mut self, ids: &[u16]) {
+        if !ids.contains(&crate::catalog::emote::PID) {
+            self.emote = Default::default();
+        }
         self.backlight.retain(ids);
         self.global.retain(ids);
         self.panels.retain(ids);

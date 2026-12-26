@@ -544,7 +544,10 @@ impl Product {
         }
     }
     pub fn has_hardware(&self) -> bool {
-        !self.controls.is_empty() || self.can_write() || onboard::bluetooth(self.pid)
+        !self.controls.is_empty()
+            || self.can_write()
+            || onboard::bluetooth(self.pid)
+            || self.pid == emote::PID
     }
     /// Direct editor and onboard commands. Separate sessions own the
     /// lifetime and restoration of fan programs and accessory mode changes.
@@ -559,7 +562,9 @@ impl Product {
             || crate::pairing::RECEIVERS.iter().any(|r| r.0 == self.pid)
     }
     pub fn separate_actions(&self) -> &'static [&'static str] {
-        if switchblade::supported(self.pid) {
+        if self.pid == emote::PID {
+            &["Microphone display"]
+        } else if switchblade::supported(self.pid) {
             &["Show key icons", "Show trackpad image"]
         } else if speakers::v2::lighting(self.pid) {
             &["Stream left and right speaker lighting (no color readback)"]
@@ -574,6 +579,9 @@ impl Product {
         }
     }
     pub fn support(&self) -> String {
+        if self.pid == emote::PID {
+            return "Microphone display".into();
+        }
         if switchblade::supported(self.pid) {
             return "10 dynamic keys · Local assignments and macros · Key icons (115×115) · Trackpad LCD (800×480)".into();
         }
@@ -611,6 +619,9 @@ impl Product {
         if self.dedicated() {
             return "Dedicated editor".into();
         }
+        if self.controls.is_empty() && levels::standalone(self.pid) {
+            return levels::SYSTEM_AUDIO.into();
+        }
         if self.controls.is_empty() {
             return if self.layout().buttons.is_empty() {
                 "Identification only"
@@ -630,6 +641,9 @@ impl Product {
                 }
             })
             .collect::<Vec<_>>();
+        if levels::standalone(self.pid) {
+            labels.push(levels::SYSTEM_AUDIO.into());
+        }
         if crate::product::legacy_keyboard_layout(self.model).is_some() {
             labels.push("Local key remapping".into());
             if self.layout().buttons.iter().any(|b| b.id == "DKM_M_01") {
@@ -870,12 +884,16 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                     controls.extend(nxp::controls(pid))
                 }
                 "microphone"
-                    if matches!(family, "Audio" | "Microphone")
-                        && variant == "Main"
-                        && microphone::known(pid) =>
+                    if microphone::known(pid)
+                        && model == pid
+                        && interface.is_none()
+                        && match microphone::usb_family(pid) {
+                            Some(expected) => variant == "Other" && family == expected,
+                            None => variant == "Main" && matches!(family, "Audio" | "Microphone"),
+                        } =>
                 {
                     if microphone::supported(pid) {
-                        controls.extend(microphone::controls());
+                        controls.extend(microphone::fields(pid));
                     }
                 }
                 "fiver" if pid == 0xf51 && family == "eGPU" && interface == Some(0) => controls
@@ -1249,6 +1267,11 @@ pub fn can_resize_stages(pid: u16) -> bool {
 }
 
 impl Control {
+    pub fn live_only_for(self, pid: u16) -> bool {
+        self.live_only()
+            || (matches!(self, Self::MicrophoneMute | Self::MicrophoneVolume)
+                && microphone::usb_family(pid).is_some())
+    }
     pub fn live_only(self) -> bool {
         matches!(self,Self::Gamepad(s) if s.switches_usb())
             || self == Self::Ports
@@ -1424,9 +1447,6 @@ impl Control {
             })
         {
             return "Enhancement";
-        }
-        if matches!(self, Self::MicrophoneMute | Self::MicrophoneVolume) && pid == 0xf1b {
-            return "Sound";
         }
         if matches!(self, Self::Haptics | Self::HapticZone(_))
             && matches!(pid, 0xf66 | 0xf6d | 0x567 | 0x568 | 0x59f)
@@ -6131,7 +6151,7 @@ mod tests {
                 continue;
             }
             if microphone::supported(p.pid) {
-                assert_eq!(p.controls, microphone::controls());
+                assert!(p.controls.iter().copied().eq(microphone::fields(p.pid)));
                 continue;
             }
             if matches!(p.pid, 0xf45 | 0xf6d | 0xf51) {

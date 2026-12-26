@@ -123,7 +123,7 @@ fn name(buf: &[u8]) -> &[u8] {
     buf.split(|b| *b == 0).next().unwrap_or_default()
 }
 
-fn selected(ids: &[Id], what: Control) -> Option<Id> {
+fn selected(pid: u16, ids: &[Id], what: Control) -> Option<Id> {
     let mut matching = ids.iter().filter(|id| {
         // SNDRV_CTL_ELEM_IFACE_MIXER. Do not guess a source when the card
         // exposes independent microphones or multiple capture paths.
@@ -136,10 +136,13 @@ fn selected(ids: &[Id], what: Control) -> Option<Id> {
             Control::MicrophoneVolume => b"Capture Volume",
             _ => return false,
         };
-        matches!(
-            n.strip_suffix(suffix),
-            Some(b"" | b"Mic " | b"Headset Mic " | b"Microphone ")
-        )
+        match n.strip_suffix(suffix) {
+            Some(b"" | b"Mic " | b"Headset Mic " | b"Microphone ") => true,
+            // ALSA names the USB Audio 0402 input terminal "Headset".
+            // Only these adapters use that terminal for their microphone.
+            Some(b"Headset ") => matches!(pid, 0x050f | 0x0514 | 0x0a02),
+            _ => false,
+        }
     });
     let id = *matching.next()?;
     (matching.next().is_none() && id.index == 0 && id.device == 0 && id.subdevice == 0)
@@ -187,8 +190,8 @@ impl Field {
             mute,
         })
     }
-    fn from_card(file: &File, ids: &[Id], what: Control) -> Result<Self> {
-        let id = selected(ids, what).context("No writable USB microphone control")?;
+    fn from_card(pid: u16, file: &File, ids: &[Id], what: Control) -> Result<Self> {
+        let id = selected(pid, ids, what).context("No writable USB microphone control")?;
         // SAFETY: the UAPI requires zero-filled output fields. Info contains integers only.
         let mut meta: Info = unsafe { std::mem::zeroed() };
         meta.id = id;
@@ -308,9 +311,8 @@ pub(super) fn open(pid: u16) -> Result<impl Endpoint> {
         "No active microphone on the selected USB adapter"
     );
     let ids = ids(&file)?;
-    let fields = super::controls()
-        .into_iter()
-        .filter_map(|c| Some((c, Field::from_card(&file, &ids, c).ok()?)))
+    let fields = super::fields(pid)
+        .filter_map(|c| Some((c, Field::from_card(pid, &file, &ids, c).ok()?)))
         .collect();
     let mic = Microphone {
         unit,
@@ -341,7 +343,7 @@ impl Microphone {
         let f = self.original(c)?;
         self.verify()?;
         ensure!(
-            Field::from_card(&self.file, &ids(&self.file)?, c)? == f,
+            Field::from_card(self.unit.pid, &self.file, &ids(&self.file)?, c)? == f,
             "Microphone changed. Read again"
         );
         Ok(f)
@@ -411,13 +413,15 @@ mod tests {
         assert_eq!(select_card(0x529, inventory.into_iter()).unwrap(), 9);
         assert!(select_card(0x542, inventory.into_iter()).is_err());
         assert!(select_card(0x543, inventory.into_iter()).is_err());
-        for pid in [0x529, 0x52d, 0x542, 0x543, 0x58c, 0xf1b] {
+        for pid in [
+            0x524, 0x529, 0x52d, 0x531, 0x536, 0x542, 0x543, 0x58c, 0xe01,
+        ] {
             assert!(super::super::supported(pid));
-            for control in super::super::controls() {
+            for control in super::super::fields(pid) {
                 assert!(PRODUCTS[&pid].controls.contains(&control));
             }
         }
-        for pid in [0x52c, 0x546, 0x0] {
+        for pid in [0x52c, 0x546, 0xf1b, 0x0] {
             assert!(!super::super::supported(pid));
         }
         for label in [
@@ -429,14 +433,23 @@ mod tests {
             "Auto Gain Control",
             "Capture Switch",
         ] {
-            assert!(selected(&[control(label, 2).id], Volume).is_none());
+            assert!(selected(0x529, &[control(label, 2).id], Volume).is_none());
         }
         let mut one = control("Mic Capture Volume", 2);
         let two = control("Capture Volume", 2).id;
-        assert!(selected(&[one.id, two], Volume).is_none());
-        assert!(selected(&[one.id], Volume).is_some());
+        assert!(selected(0x529, &[one.id, two], Volume).is_none());
+        assert!(selected(0xe01, &[one.id], Volume).is_some());
+        let headset = control("Headset Capture Volume", 2).id;
+        let switch = control("Headset Capture Switch", 1).id;
+        for pid in [0x50f, 0x514, 0xa02] {
+            assert!(selected(pid, &[headset, switch], Volume).is_some());
+            assert!(selected(pid, &[headset, switch], Mute).is_some());
+            assert!(selected(pid, &[headset, one.id], Volume).is_none());
+            assert!(selected(pid, &[control("Headset Playback Volume", 2).id], Volume).is_none());
+        }
+        assert!(selected(0xe01, &[headset], Volume).is_none());
         one.id.iface = 3;
-        assert!(selected(&[one.id], Volume).is_none());
+        assert!(selected(0x529, &[one.id], Volume).is_none());
         for flag in [0, 1, 2, 3 | 256, 3 | 512, 3 | (1 << 29)] {
             one.access = flag;
             assert!(Field::parse(&one, Volume).is_none());
@@ -445,7 +458,7 @@ mod tests {
     #[test]
     fn capture_switch_is_active_high_and_never_guesses_a_mixed_state() {
         let meta = control("Headset Mic Capture Switch", 1);
-        assert!(selected(&[meta.id], Mute).is_some());
+        assert!(selected(0x529, &[meta.id], Mute).is_some());
         let f = Field::parse(&meta, Mute).unwrap();
         for (raw, muted) in [(1, false), (0, true)] {
             assert_eq!(f.encode(Reading::Mute(muted)).unwrap(), raw);

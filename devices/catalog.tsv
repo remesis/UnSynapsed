@@ -8,6 +8,7 @@
 000A	000A	Other	Mouse	-	0	-	-	-	-	-	Mamba (original, wired)
 000C	000C	Other	Mouse	-	0	-	-	-	-	-	Lachesis (4000 DPI)
 000D	000D	Other	Mouse	-	0	-	-	-	-	-	Diamondback 3G
+000E	000E	Other	Audio	-	0	-	-	-	-	-	Megalodon
 000F	000F	Other	Receiver	-	0	-	-	-	-	-	Mamba Charging Dock (original)
 0012	0012	Other	Mouse	-	0	-	-	-	-	-	Salmosa
 0013	0013	Other	Mouse	-	0	-	-	-	-	-	Orochi 2011
@@ -16,6 +17,7 @@
 0017	0017	Other	Mouse	-	0	-	-	-	-	-	Imperator (5600 DPI)
 0019	0019	Other	Keyboard	-	0	-	-	-	-	-	Marauder
 001A	001A	Other	Mouse	-	0	-	-	-	-	-	Spectre
+001B	001B	Other	Audio	-	0	-	-	-	-	microphone	Banshee
 001C	001C	Other	Mouse	-	0	-	-	-	-	-	Abyssus 3500
 001E	001E	Other	Mouse	-	0	-	-	-	-	-	Lachesis (5600 DPI)
 001F	001F	Other	Mouse	0	0	-	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Naga Epic
@@ -28,6 +30,7 @@
 0029	0029	Other	Mouse	-	0	-	-	-	-	-	DeathAdder 3.5G Black
 002A	002A	Other	Mouse	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Mouse
 002B	002B	Other	Keyboard	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Keyboard
+002C	002C	Other	Audio	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Headset
 002E	002E	Other	Mouse	0	0	-	FF	-	-	-	Naga 2012
 002F	002F	Other	Mouse	0	0	-	FF	-	-	-	Imperator 2012
 0031	0031	Other	Receiver	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Mouse Dock
@@ -388,38 +391,61 @@
 0316	0316	Main	Iot strip	-	0	-	-	-	-	-	Aether Monitor Light Bar
 0317	0317	Main	Iot strip	-	0	-	-	-	-	-	Aether Standing Light Bars
 0501	0501	Other	Audio	3	0	-	-	-	-	kraken	Kraken Classic
+0502	0502	Other	Audio	-	0	-	-	-	-	microphone	Kraken USB
+0503	0503	Other	Microphone	-	0	-	-	-	-	microphone	Seiren
 0504	0504	Other	Audio	3	0	-	-	-	-	kraken	Kraken 7.1 Chroma
 0506	0506	Other	Audio	3	0	-	-	-	-	kraken	Kraken 7.1
+0507	0507	Other	Audio	-	0	-	-	-	-	-	Kraken USB Crossfire
+0508	0508	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Pro
+050D	050D	Other	Audio	-	0	-	-	-	-	-	Kraken 7.1 Special Edition
+050F	050F	Other	Audio	-	0	-	-	-	-	microphone	ManO'War 7.1
 0510	0510	Other	Audio	3	0	-	-	-	-	kraken	Kraken 7.1 V2
+0511	0511	Other	Microphone	-	0	-	-	-	-	microphone	Seiren X
+0512	0512	Other	Audio	-	0	-	-	-	-	microphone	USB Audio Enhancer
+0514	0514	Other	Audio	-	0	-	-	-	-	microphone	Electra V2 USB
+0516	0516	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Elite
 0517	0517	Main	Speaker	1	0	-	-	-	1F	-	Nommo Chroma
 0518	0518	Main	Speaker	1	0	-	-	-	1F	-	Nommo Pro
+0519	0519	Other	Audio	-	0	-	-	-	-	-	Kraken ANC V2
 051A	051A	Main	Audio	5	0	-	-	-	-	sound	Nari Ultimate
+051B	051B	Other	Audio	-	0	-	-	-	-	-	Nari Ultimate (USB cable)
 051C	051C	Main	Audio	5	0	-	-	-	-	sound	Nari
+051D	051D	Other	Audio	-	0	-	-	-	-	-	Nari (USB cable)
 051E	051E	Main	Audio	3	0	-	-	-	-	sound	Nari Essential
+051F	051F	Other	Audio	-	0	-	-	-	-	-	Nari Essential (USB cable)
 0520	0520	Main	Audio	5	0	-	-	-	-	kraken	Kraken Tournament Edition 2019 (USB Audio Controller)
 0521	0521	Main	Audio	3	0	-	-	-	-	sound	Kraken Kitty Edition
+0522	0522	Other	Audio earphones	-	0	-	-	-	-	-	Hammerhead USB-C ANC
+0524	0524	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Emote (USB Audio)
 0526	0526	Main	Audio	3	0	-	-	-	-	sound	Kraken X USB
 0527	0527	Main	Audio	3	0	-	-	-	-	kraken	Kraken Ultimate
 0528	0528	Main	Audio	3	0	-	-	-	-	sound	BlackShark V2 Pro
 0529	0529	Main	Audio	-	0	-	-	-	-	microphone	USB Sound Card
 052C	052D	Receiver	Audio	-	0	-	-	-	-	nxp	Kraken V3 Pro
 052D	052D	Main	Audio	-	0	-	-	-	-	nxp	Kraken V3 Pro
+052E	052E	Other	Audio	-	0	-	-	-	-	-	BlackShark V2 Pro (USB cable)
 0530	0530	Main	Audio	-	0	-	-	-	-	kitty-ble	Kraken BT Kitty Edition
+0531	0531	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Mini
 0532	0532	Main	Speaker	2	0	E1F00	-	-	1F	-	Leviathan V2
 0533	0533	Main	Audio	3	0	-	-	-	-	sound	Kraken V3 HyperSense
 0534	0534	Main	Audio	-	0	-	-	-	-	kitty-ble	Kraken BT - Hello Kitty and Friends Edition
+0536	0536	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X
 0537	0537	Main	Audio	3	0	-	-	-	-	sound	Kraken V3 X
 0539	0539	Main	Audio	3	0	-	-	-	-	sound	Barracuda Pro
 053A	0539	Receiver	Audio	-	0	-	-	-	-	-	Barracuda Pro
 053B	053B	Main	Audio	3	0	-	-	-	-	sound	Barracuda
 053C	053B	Receiver	Audio	-	0	-	-	-	-	-	Barracuda
+053D	053D	Other	Audio	-	0	-	-	-	-	microphone	USB Audio
 053E	053E	Main	Mixer	6	0	-	-	-	-	mixer	Audio Mixer
 0542	0542	Main	Microphone	-	0	-	-	-	-	microphone	Seiren V2 Pro
 0543	0543	Main	Microphone	-	0	-	-	-	-	microphone	Seiren V2 X
+0544	0544	Other	Audio	-	0	-	-	-	-	microphone	Kaira Pro 2.4
 0548	0548	Main	Speaker	4	0	-	-	-	1F	-	Leviathan V2 Pro
 0549	0549	Main	Audio	3	0	-	-	-	-	sound	Kraken V3
 054A	054A	Main	Speaker	0	0	-	-	-	1F	-	Leviathan V2 X
 054C	0532	BLE	Speaker	-	0	-	-	-	-	-	Leviathan V2
+054E	054E	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X
+0552	0552	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X 2.4
 0554	0554	Main	Audio	3	0	-	-	-	-	sound	Kraken Kitty V2 Pro
 0555	0555	Main	Audio	3	0	-	-	-	-	sound	BlackShark V2 Pro
 0558	0548	BLE	Speaker	-	0	-	-	-	-	-	Leviathan V2 Pro
@@ -477,10 +503,12 @@
 05B6	05B6	Main	Audio	0	0	E1F00	-	-	-	-	Kraken Kitty V3
 05B9	05B9	Main	Audio earphones	3	0	E1F00	-	-	-	-	Hammerhead V3 Chroma
 0904	0904	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
+0A02	0A02	Other	Audio	-	0	-	-	-	-	microphone	ManO'War
 0A21	0A21	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
 0A22	0A22	Main	Mouse	0	16000	00	00	00	1F	stages=00,timers=00,threshold=00	Turret Mouse Gears Of War 5 Edition
 0A23	0A23	Main	Keyboard	2	0	-	-	00	1F	timers=1F	Turret Keyboard Gears Of War 5 Edition
 0A24	0A24	Main	Keyboard	2	0	E3F05	-	-	1F	game	BlackWidow V3 Tenkeyless
+0A3A	0A3A	Other	Earbuds	-	0	-	-	-	-	microphone	Hammerhead HyperSpeed 2.4
 0A3F	0A4C	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Pro Xbox
 0A43	0A45	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Tournament Edition Xbox
 0A45	0A45	Main	Gamepad	1	0	-	-	-	-	gamepad	Wolverine V3 Tournament Edition Xbox
@@ -529,6 +557,7 @@
 0D03	0D03	Main	Game capture card	-	0	-	-	-	-	sound	Ripsaw HD
 0D06	0D06	Main	Stream controller	-	0	-	-	-	-	stream	Stream Controller
 0D09	0D09	Main	Stream controller	-	0	-	-	-	-	stream	Stream Controller X
+0E01	0E01	Other	Camera	-	0	-	-	-	-	microphone	Stargazer (Microphone)
 0E03	0E03	Main	Camera	-	0	-	-	-	-	camera	Kiyo
 0E05	0E05	Main	Camera	-	0	-	-	-	-	camera	Kiyo Pro
 0E06	0E06	Main	Camera	-	0	-	-	-	-	camera	Kiyo X
@@ -536,6 +565,7 @@
 0E0A	0E0A	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2 Pro
 0E0B	0E0B	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2
 0E0C	0E0C	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2 X
+0F03	0F03	Other	Audio	-	0	-	-	-	-	-	Tiamat 7.1 V2
 0F07	0F07	Other	Accessory	0	0	SFF05	-	-	-	-	Chroma Mug Holder
 0F08	0F08	Main	Accessory	0	0	-	-	-	1F	-	Base Station Chroma
 0F09	0F09	Main	Accessory	2	0	-	-	-	1F	-	Chroma HDK
@@ -545,7 +575,7 @@
 0F17	0F17	Main	Case	2	0	-	-	-	1F	-	Tomahawk Chassis
 0F19	0F19	Other	Accessory	-	0	-	-	-	-	-	Kraken Kitty Edition
 0F1A	0F1A	Main	eGPU	2	0	-	-	-	1F	-	Core X Chroma
-0F1B	0F1B	Main	Microphone	-	0	-	-	-	-	microphone	Seiren Emote
+0F1B	0F1B	Main	Microphone	-	0	-	-	-	-	-	Seiren Emote (Display)
 0F1D	0F1D	Main	Accessory	0	0	-	-	-	1F	-	Bungee V3 Chroma
 0F1F	0F1F	Main	Argb controller	0	0	-	-	-	3F	argb	Chroma Addressable RGB Controller
 0F20	0F20	Main	Accessory	0	0	-	-	-	1F	-	Base Station V2 Chroma
@@ -597,6 +627,7 @@
 1405	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
 1406	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
 1407	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
+1507	1507	Other	Earbuds	-	0	-	-	-	-	microphone	Hammerhead Pro HyperSpeed 2.4
 B005	B005	Main	Mouse	3	33000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	Viper V4 HyperSpeed
 B006	B005	BLE	Mouse	-	0	-	-	-	-	-	Viper V4 HyperSpeed
 B007	B007	Main	Mouse	3	33000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 HyperSpeed

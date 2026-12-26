@@ -65,6 +65,8 @@ Gamer Room can play a saved key selection on another regional edition of the sam
 
 ## Headsets and speakers
 
+For older USB headsets and microphones, see [USB audio connections](usb-audio.md) to find the right adapter, system mixer and microphone controls. The Seiren Emote uses `0524` for audio and `0F1B` for its display.
+
 - **Kraken V4 Pro.** Use the USB cable (`1532:0567`) to change settings while wired. To use the OLED hub (`1532:0568`), unplug the headset’s data cable, wake the headset and check the wireless link. The hub can still respond to dial and display commands when the headset is offline. The battery reading comes from the headset.
   - Selecting a preset in **Sound** checks all ten bands and sends the curve if the old bands are still active. UnSynapsed keeps your Custom curve in the local profile. Linked Games switches presets without uploading bands. If only the name changes, select the preset in **Sound** to apply its curve.
   - Under **Mic**, choose **Custom** to edit the ten bands on the headset. To hear the separate **Mic Enhancements**, turn on an effect and adjust its level in **Mic Preview**. Lower sidetone if you also hear your unprocessed voice. On Linux, stop the preview and [select UnSynapsed Mic](#linux-audio-for-other-apps) to send these effects to a voice app.

@@ -6,8 +6,8 @@ use hidapi::{BusType, DeviceInfo, HidError};
 
 fn audio_interface(p: &Product) -> Option<i32> {
     match p.family {
-        // The Emote's display uses HID even when its volume is OS-managed.
-        "Microphone" if p.pid == emote::PID => Some(5),
+        // Only the display PID needs HID access. The audio adapter is 0524.
+        "Microphone" if p.pid == emote::PID => Some(emote::INTERFACE),
         "Audio" | "Audio earphones" | "Earbuds" | "Speaker" | "Mixer" | "Microphone" => p.interface,
         _ => None,
     }

@@ -27,7 +27,8 @@ impl Plan {
 }
 pub fn supported(pid: u16) -> bool {
     PRODUCTS.get(&pid).is_some_and(|p| {
-        matches!(p.family, "Audio" | "Earbuds" | "Audio earphones")
+        p.variant != "Other"
+            && matches!(p.family, "Audio" | "Earbuds" | "Audio earphones")
             && !matches!(p.model, 1389 | 1459 | 1465 | 2644 | 4130)
             && (binding(p, Flow::Capture)
                 .is_some_and(|b| b.tab == "Mic" && b.group == "Microphone")

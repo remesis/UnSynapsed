@@ -790,6 +790,10 @@ impl App {
         self.disconnect_linked_inputs(pid);
         self.resume.disconnect(pid);
         self.mixer.clear(pid);
+        self.hardware.mixer.disconnected(pid);
+        if pid == crate::catalog::emote::PID {
+            self.emote_running = false;
+        }
         #[cfg(target_os = "linux")]
         for session in self.app_audio.values().filter(|s| s.route.pid == pid) {
             session.stop();

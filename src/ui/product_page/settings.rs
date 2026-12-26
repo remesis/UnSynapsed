@@ -1464,7 +1464,7 @@ impl App {
                 ui.set_width(full);
                 ui.spacing_mut().item_spacing.x = 10.;
                 #[cfg(any(windows, target_os = "linux"))]
-                if p.family == "Camera" && self.hardware.connected.contains(&p.pid) && !self.product.preview {
+                if crate::catalog::camera::known(p.pid) && self.hardware.connected.contains(&p.pid) && !self.product.preview {
                     self.product.video.show(ui, p.pid);
                 }
                 let tutorial = p.controls.contains(&crate::catalog::Control::Dynamic)

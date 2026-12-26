@@ -183,7 +183,9 @@ pub(super) fn controls(pid: u16) -> Vec<Control> {
     properties(pid).map(Control::Camera).collect()
 }
 
-pub(super) fn known(pid: u16) -> bool {
+/// Only these camera PIDs expose video. The Stargazer's Razer USB ID
+/// belongs to the microphone array.
+pub fn known(pid: u16) -> bool {
     matches!(pid, 0x0e03 | 0x0e05 | 0x0e06 | 0x0e08 | 0x0e0a..=0x0e0c)
 }
 

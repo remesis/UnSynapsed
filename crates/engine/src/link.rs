@@ -82,10 +82,13 @@ fn control_collection(
     {
         return index == interface && index == r.interface && usage == r.usage;
     }
-    let emote = pid == crate::catalog::emote::PID;
-    (!emote || usage == (12, 1))
-        && (index == interface
-            || ((cfg!(target_os = "linux") || emote) && index < 0 && fallback == Some(usage)))
+    if pid == crate::catalog::emote::PID {
+        return usage == (12, 1)
+            && fallback == Some(usage)
+            && (crate::catalog::emote::interface(interface, index)
+                || (interface == crate::catalog::emote::INTERFACE && index == -1));
+    }
+    index == interface || (cfg!(target_os = "linux") && index < 0 && fallback == Some(usage))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -613,6 +616,30 @@ pub fn inventory() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn emote_only_uses_the_display_consumer_collection() {
+        use crate::catalog::emote::{INTERFACE, PID};
+        let accepts =
+            |index, usage| control_collection(PID, INTERFACE, Some((12, 1)), index, usage);
+        for index in [-1, 0, 5] {
+            assert!(accepts(index, (12, 1)));
+            for wrong in [(1, 2), (1, 6), (0xff00, 1), (12, 2)] {
+                assert!(!accepts(index, wrong));
+            }
+        }
+        for index in [-2, 1, 2, 3, 4, 6] {
+            assert!(!accepts(index, (12, 1)));
+        }
+        assert!(!control_collection(PID, INTERFACE, None, 0, (12, 1)));
+        assert!(!control_collection(
+            0x524,
+            INTERFACE,
+            Some((12, 1)),
+            5,
+            (12, 1)
+        ));
+    }
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn dedicated_reports_exclude_pointer_keyboard_and_virtual_collections() {

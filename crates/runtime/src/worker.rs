@@ -399,6 +399,8 @@ impl Job {
             Self::Assign(s, _) => Some(s.pid),
             Self::RestoreKeys(pid, ..) => Some(*pid),
             Self::Change(c) | Self::ManualRate(c, _) => Some(c.pid),
+            Self::SystemAudio(r) => Some(r.pid),
+            Self::Emote(Some(_)) => Some(crate::catalog::emote::PID),
             Self::Fans(r) => Some(r.pid),
             Self::QuickLighting(p) => Some(p.pid),
             Self::LightingRule(r) => Some(r.pid),
@@ -1398,6 +1400,8 @@ impl Session {
             #[cfg(windows)]
             Job::InputSupport(pid) => self.arrival(*pid).is_none(),
             Job::Fans(r) if r.start.is_some() => self.arrival(r.pid).is_none(),
+            Job::SystemAudio(r) => self.arrival(r.pid).is_none(),
+            Job::Emote(Some(_)) => self.arrival(crate::catalog::emote::PID).is_none(),
             Job::Sensitivity(r) => !matches!(r.trigger, sensitivity::Trigger::Focus(..)),
             Job::Scene(group, arrivals) => self.scene_arrivals_match(group, arrivals),
             Job::GamePresets(presets) => presets
@@ -2967,6 +2971,40 @@ mod delivery_tests {
             Reply::LiveButtons(Err(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn emote_and_system_audio_jobs_keep_the_original_usb_arrival() {
+        use crate::catalog::{emote, levels, units::Unit};
+        for (pid, job) in [
+            (emote::PID, Job::Emote(Some(emote::Animation::default()))),
+            (
+                0x524,
+                Job::SystemAudio(levels::Request {
+                    pid: 0x524,
+                    flow: levels::Flow::Playback,
+                    edit: None,
+                }),
+            ),
+        ] {
+            assert_eq!(job.profile_pid(), Some(pid));
+            let old = Unit::new(pid, b"same port", 1);
+            let new = Unit::new(pid, b"same port", 2);
+            let mut state = Session::default();
+            let mut request = Request {
+                id: RequestId(1),
+                job,
+                arrival: Some(old),
+            };
+            assert!(!state.current_request(&request));
+            state.arrivals.insert(pid, old);
+            assert!(state.current_request(&request));
+            state.arrivals.insert(pid, new);
+            assert!(!state.current_request(&request));
+            request.arrival = None;
+            assert!(!state.current_request(&request));
+        }
+        assert_eq!(Job::Emote(None).profile_pid(), None);
     }
 
     #[test]

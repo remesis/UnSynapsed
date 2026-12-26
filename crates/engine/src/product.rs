@@ -204,6 +204,11 @@ impl Product {
         LAYOUTS.get(&model).unwrap_or(&EMPTY)
     }
     pub fn tabs(&self) -> Vec<&'static str> {
+        // The Emote's original layout describes the whole kit. The volume
+        // controls live on a separate USB Audio adapter (0524).
+        if self.pid == crate::catalog::emote::PID {
+            return vec!["Lighting", "Overview"];
+        }
         // Layouts also document informational pages from the source software.
         // Retain their order, but only expose sections with a working editor.
         let mut tabs = vec![];
@@ -211,7 +216,6 @@ impl Product {
         for t in &self.layout().tabs {
             let usable = (self.pid == crate::pairing::DOCK_PRO && t == "Customize")
                 || (self.pid == 0x301 && t == "Home")
-                || (self.pid == crate::catalog::emote::PID && t == "Lighting")
                 || (crate::catalog::room_lights::supported(self.pid)
                     && (t == "Lighting"
                         || (self.pid == crate::catalog::room_lights::STRIP && t == "Customized")))
@@ -241,6 +245,9 @@ impl Product {
             if !tabs.contains(&c.tab_for(self.pid)) {
                 tabs.push(c.tab_for(self.pid));
             }
+        }
+        if crate::catalog::levels::standalone(self.pid) {
+            tabs.push(crate::catalog::levels::SYSTEM_AUDIO);
         }
         tabs.push("Overview");
         tabs

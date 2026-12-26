@@ -72,6 +72,7 @@ pub(super) fn assignment_text(a: &Assignment, p: &Product) -> String {
 // together so the ordinary card renderer is never used as an empty fallback.
 enum DevicePanel {
     Emote,
+    SystemAudio,
     Switchblade,
     Hue,
     Dock,
@@ -91,6 +92,9 @@ impl DevicePanel {
         };
         Some(match section {
             "Lighting" if p.pid == crate::catalog::emote::PID => Self::Emote,
+            crate::catalog::levels::SYSTEM_AUDIO if crate::catalog::levels::standalone(p.pid) => {
+                Self::SystemAudio
+            }
             "Display" if crate::catalog::switchblade::supported(p.pid) => Self::Switchblade,
             "Home" if p.pid == 0x301 => Self::Hue,
             "Customize" if p.pid == crate::pairing::DOCK_PRO => Self::Dock,
@@ -114,6 +118,7 @@ impl DevicePanel {
     fn render(self, app: &mut App, ui: &mut Ui, p: &Product) {
         match self {
             Self::Emote => app.display_emote(ui, p),
+            Self::SystemAudio => app.system_audio_panel(ui, p),
             Self::Switchblade => app.switchblade_display(ui, p),
             Self::Hue => app.hue_page(ui),
             Self::Dock => app.dock_pairing_page(ui, p),

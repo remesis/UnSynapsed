@@ -23,6 +23,9 @@ pub(super) struct Shown {
     pub enabled: bool,
 }
 impl State {
+    pub fn disconnected(&mut self, pid: u16) {
+        self.0.retain(|&(id, _), _| id != pid);
+    }
     #[cfg(target_os = "linux")]
     pub fn mic_still_selected(&self, route: crate::catalog::levels::surround::Route) -> bool {
         let Some(panel) = self.0.get(&(route.pid, Flow::Capture)) else {
@@ -95,7 +98,9 @@ impl State {
         let channels = match result {
             Ok(rows) => rows,
             Err(message) => {
-                if pid == crate::catalog::kraken::INLINE && flow == Flow::Playback {
+                if crate::catalog::levels::standalone(pid)
+                    || (pid == crate::catalog::kraken::INLINE && flow == Flow::Playback)
+                {
                     caption(ui, notice(message));
                 } else {
                     caption(
@@ -397,6 +402,49 @@ impl MicSource {
     }
 }
 impl App {
+    // These adapters have no model settings to save. Keep both faders on
+    // the chosen physical endpoint, never on the system default or a profile.
+    pub(super) fn system_audio_panel(&mut self, ui: &mut Ui, p: &crate::catalog::Product) {
+        use crate::catalog::levels::{SYSTEM_AUDIO, binding};
+        let live = self.hardware.selected == Some(p.pid)
+            && self.hardware.connected.contains(&p.pid)
+            && !self.catalog_preview(p.pid);
+        if !live {
+            self.hardware.mixer.disconnected(p.pid);
+        }
+        scroll_page(ui, ("system-audio", p.pid), |ui| {
+            ui.add_space(20.);
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(ui.available_width().min(560.));
+                for flow in [Flow::Playback, Flow::Capture] {
+                    let Some(b) = binding(p, flow).filter(|b| b.tab == SYSTEM_AUDIO) else {
+                        continue;
+                    };
+                    ui.push_id(flow, |ui| {
+                        card(ui, |ui| {
+                            heading(ui, tr(flow.label()));
+                            if !live {
+                                caption(ui, tr("Connect the device to start mixing."));
+                                return;
+                            }
+                            let ready = self.confirmation.is_none()
+                                && self.pending.is_none()
+                                && ui.is_enabled();
+                            let shown =
+                                self.hardware
+                                    .mixer
+                                    .show(ui, p.pid, b, ready, (None, None), false);
+                            if ready && let Some(request) = shown.request {
+                                self.send(Job::SystemAudio(request));
+                            }
+                        });
+                    });
+                    ui.add_space(14.);
+                }
+            });
+        });
+    }
+
     pub(super) fn speaker_microphone(&mut self, ui: &mut Ui, pid: u16) {
         let connected = self.hardware.connected.contains(&pid);
         if let Some(request) =
@@ -444,6 +492,49 @@ mod tests {
         assert!(!state.mic_still_selected(route));
         state.received(pid, Flow::Capture, Err("disconnected".into()));
         assert!(!state.mic_still_selected(route));
+    }
+
+    #[test]
+    fn unplugging_a_mixer_drops_both_channel_selections_and_ignores_late_reads() {
+        let mut state = State::default();
+        for pid in [0x0e, 0x524] {
+            for flow in [Flow::Playback, Flow::Capture] {
+                state.0.entry((pid, flow)).or_default().selected = Some("same port".into());
+            }
+        }
+        state.disconnected(0x524);
+        for flow in [Flow::Playback, Flow::Capture] {
+            state.received(0x524, flow, Err("late".into()));
+            assert!(!state.0.contains_key(&(0x524, flow)));
+            assert_eq!(
+                state.0[&(0x0e, flow)].selected.as_deref(),
+                Some("same port")
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_audio_preview_never_requests_levels_or_creates_a_profile() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let before = app.library.clone();
+        for pid in [0x0e, 0x524, 0x544, 0xa02] {
+            let p = &PRODUCTS[&pid];
+            app.hardware.selected = Some(pid);
+            for width in [340., 660.] {
+                crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                    ui.set_width(width);
+                    app.system_audio_panel(ui, p);
+                    assert!(
+                        ui.min_rect().width() <= width + 1.,
+                        "{pid:04X} {:?} in {width}",
+                        ui.min_rect()
+                    );
+                });
+                assert!(app.pending.is_none() && app.hardware.mixer.0.is_empty());
+            }
+        }
+        assert!(app.library == before);
     }
 
     #[test]

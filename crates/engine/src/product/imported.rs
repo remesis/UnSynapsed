@@ -387,7 +387,7 @@ impl Product {
                     }
                     sound::Setting::Light | sound::Setting::Cosplay => return None,
                 },
-                Control::MicrophoneVolume => {
+                Control::MicrophoneVolume if !control.live_only_for(self.pid) => {
                     let level = number("Microphone", "Microphone Volume")?;
                     (level <= 100).then_some(Value::MicrophoneVolume(level))?
                 }
