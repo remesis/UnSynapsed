@@ -254,7 +254,9 @@ On supported keyboards, look for **Snap Tap** in **Customize** or **Actuation**.
 
 Synapse can stay closed. Import and back up anything you want to keep before uninstalling it. Onboard profiles, stored macros and ordinary device settings work independently of the optional input filter.
 
-On affected devices, connect by USB or receiver and open **Customize → Local playback → Check Windows support**. This checks the device’s driver information without opening the controls or changing the device. A keypad can have separate results for its keys and wheel. Use **Test replacement** to confirm that the selected controls suppress their original actions.
+On Windows, select the device and open **Customize**. Choose **Check Windows support** in the **Local playback** row above the device diagram. You can run it before saving an assignment or while playback is active. If the button is disabled, connect the device by USB or its original receiver and wait for any pending operation to finish.
+
+The check reads driver information without opening the controls or changing the device. A keypad can report separate results for **Keypad and thumbstick** and **Wheel**. To test a saved replacement, expand **Local playback** below the diagram. If automatic playback is on, choose **Stop playback** first. Choose **Test inputs**, select the controls and choose **Test replacement**.
 
 Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. **UnSynapsed Controls** is a development driver. There is no signed driver download. The app does not install drivers.
 
