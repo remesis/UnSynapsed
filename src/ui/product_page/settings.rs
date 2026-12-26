@@ -1405,23 +1405,7 @@ impl App {
             return;
         }
         #[cfg(windows)]
-        if section == "Lighting"
-            && self.hardware.owners.get(&p.pid)
-                == Some(&crate::catalog::dynamic_lighting::Owner::Windows)
-        {
-            ui.add_space(18.);
-            card(ui, |ui| {
-                heading(ui, tr("Windows Dynamic Lighting"));
-                caption(
-                    ui,
-                    tr(
-                        "Windows is selected for this device. Choose UnSynapsed under Device lighting to edit its effects here.",
-                    ),
-                );
-                if command(ui, tr("Open device lighting settings")).clicked() {
-                    self.go(Screen::Settings);
-                }
-            });
+        if section == "Lighting" && self.device_lighting_owner(ui, p.pid) {
             return;
         }
         if section == crate::catalog::Control::Dynamic.tab_for(p.pid)

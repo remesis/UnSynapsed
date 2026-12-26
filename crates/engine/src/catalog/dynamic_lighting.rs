@@ -20,6 +20,9 @@ const MODELS: &[u16] = &[
 pub enum Owner {
     App,
     Windows,
+    /// A previously verified controller couldn't be checked. Hold off
+    /// on all further edits until an independent read resolves it.
+    Unverified,
 }
 
 pub(super) fn address(pid: u16) -> Option<u8> {
@@ -49,6 +52,11 @@ fn read(l: &mut Link, tx: u8) -> Result<Owner> {
 }
 
 fn change(l: &mut Link, expected: Owner, mut stop: impl FnMut() -> Result<()>) -> Result<Owner> {
+    let next = match expected {
+        Owner::App => Owner::Windows,
+        Owner::Windows => Owner::App,
+        Owner::Unverified => anyhow::bail!("Refresh the device before switching lighting control."),
+    };
     let tx = address(l.pid).context("This connection cannot switch lighting control")?;
     ensure!(
         l.io.paired_receiver().is_none(),
@@ -65,11 +73,6 @@ fn change(l: &mut Link, expected: Owner, mut stop: impl FnMut() -> Result<()>) -
             "Lighting control changed while stopping effects. Refresh and try again."
         );
     }
-    let next = if expected == Owner::App {
-        Owner::Windows
-    } else {
-        Owner::App
-    };
     let sent = l.request(tx, 15, 0x10, 1, &[u8::from(next == Owner::App)]);
     // A transport timeout may follow an accepted command. Never repeat the
     // write or invert an unknown result. Only an independent read confirms it.
@@ -134,6 +137,19 @@ pub fn supported() -> bool {
 pub type Owners = BTreeMap<u16, Owner>;
 
 #[cfg(windows)]
+pub fn blocked(owners: &Owners, pid: u16) -> Option<&'static str> {
+    match owners.get(&pid) {
+        None | Some(Owner::App) => None,
+        Some(Owner::Windows) => Some(
+            "Windows Dynamic Lighting is selected. Switch to UnSynapsed in Settings → UnSynapsed → Device lighting.",
+        ),
+        Some(Owner::Unverified) => {
+            Some("Could not verify the lighting controller. Refresh the device.")
+        }
+    }
+}
+
+#[cfg(windows)]
 fn lamps() -> Result<Vec<u16>> {
     let api = hidapi::HidApi::new()?;
     Ok(api
@@ -149,17 +165,21 @@ fn lamps() -> Result<Vec<u16>> {
 }
 
 #[cfg(windows)]
-pub fn scan(usb: &[u16]) -> Owners {
+pub fn scan(usb: &[u16], arrivals: &BTreeMap<u16, crate::catalog::units::Unit>) -> Owners {
+    use crate::catalog::units::Scope;
     let mut out = Owners::default();
-    if !supported() || !usb.iter().any(|&pid| address(pid).is_some()) {
+    if crate::TEST_SUPPORT || !supported() || !usb.iter().any(|&pid| address(pid).is_some()) {
         return out;
     }
     let Ok(devices) = lamps() else { return out };
     for &pid in usb {
         let Some(tx) = address(pid) else { continue };
-        if devices.iter().filter(|&&id| id == pid).count() == 1
-            && let Ok(mut link) = PRODUCTS[&pid].open_controls()
-            && let Ok(owner) = read(&mut link, tx)
+        if let Some(&unit) = arrivals.get(&pid)
+            && !unit.bluetooth
+            && unit.pid == pid
+            && devices.iter().filter(|&&id| id == pid).count() == 1
+            && let Ok(owner) =
+                Scope::Device(unit).run(|| read(&mut PRODUCTS[&pid].open_controls()?, tx))
         {
             out.insert(pid, owner);
         }
@@ -170,7 +190,10 @@ pub fn scan(usb: &[u16]) -> Owners {
 #[cfg(windows)]
 pub fn switch(pid: u16, expected: Owner, stop: impl FnMut() -> Result<()>) -> Result<Owner> {
     ensure!(
-        supported()
+        !crate::TEST_SUPPORT
+            && crate::catalog::units::selected().is_some_and(|u| u.pid == pid && !u.bluetooth)
+            && expected != Owner::Unverified
+            && supported()
             && address(pid).is_some()
             && lamps()?.iter().filter(|&&id| id == pid).count() == 1,
         "Reconnect one compatible USB device, then refresh."
@@ -241,6 +264,8 @@ mod tests {
     #[test]
     fn handoff_stops_effects_then_resamples_and_checks_independent_readback() {
         use Owner::*;
+        let (result, writes) = run(Unverified, &[], true);
+        assert!(result.is_err() && writes.is_empty());
         let (result, writes) = run(App, &[1, 1, 0], true);
         assert_eq!(result.unwrap(), Windows);
         assert_eq!(writes, [0]);
@@ -259,5 +284,10 @@ mod tests {
         let (result, writes) = run(App, &[1, 1, 1], true);
         assert!(result.is_err());
         assert_eq!(writes, [0]);
+        for (expected, replies, written) in [(App, &[1, 1, 2][..], 0), (Windows, &[0, 2], 1)] {
+            let (result, writes) = run(expected, replies, true);
+            assert!(result.unwrap_err().to_string().contains("Could not verify"));
+            assert_eq!(writes, [written]);
+        }
     }
 }

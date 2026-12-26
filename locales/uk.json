@@ -9950,6 +9950,7 @@
   "Wake the device near the receiver. Press a button to make it discoverable…": "Виведіть пристрій зі сну поруч із приймачем. Натисніть кнопку, щоб його можна було виявити…",
   "Wake the mouse and refresh the device list.": "Виведіть мишу з режиму сну й оновіть список пристроїв.",
   "Wake the paired device and refresh.": "Виведіть сполучений пристрій із режиму сну й оновіть дані.",
+  "Wallpaper Engine’s iCUE & Chroma SDK plugin needs vendor software. To avoid conflicts, turn off Manage device lighting here.": "Для плагіна iCUE & Chroma SDK у Wallpaper Engine потрібне програмне забезпечення виробника. Щоб уникнути конфліктів, вимкніть тут «Керувати підсвічуванням пристроїв».",
   "Warm": "Теплий",
   "Warmth": "Теплота світла",
   "Watermark": "Водяний знак",

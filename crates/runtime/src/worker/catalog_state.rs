@@ -36,6 +36,9 @@ impl Devices {
     pub(super) fn forget_power_lighting(&mut self) {
         self.power.clear();
     }
+    pub(super) fn retain_power_lighting(&mut self, ids: &[u16]) {
+        self.power.retain(|pid, _| ids.contains(pid));
+    }
     pub fn get(&mut self, pid: u16) -> &mut Editor {
         if pid == crate::catalog::hanbo::PID
             || system::dual_power(pid)

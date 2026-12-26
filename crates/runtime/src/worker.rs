@@ -374,7 +374,7 @@ impl Job {
             Self::Sensitivity(r) => Some(r.sensor.pid),
             Self::Panel(pid) => Some(*pid),
             #[cfg(windows)]
-            Self::InputSupport(pid) => Some(*pid),
+            Self::InputSupport(pid) | Self::LightingOwner(pid, _) => Some(*pid),
             Self::Edit(pid, ..) | Self::Tracking(pid, ..) => Some(*pid),
             Self::Assign(s, _) => Some(s.pid),
             Self::RestoreKeys(pid, ..) => Some(*pid),
@@ -1301,6 +1301,15 @@ impl Session {
             .copied()
     }
     fn on_arrival(&self, job: &Job, unit: crate::catalog::units::Unit) -> bool {
+        #[cfg(windows)]
+        if let Job::LightingOwner(pid, _) = job
+            && (unit.bluetooth
+                || unit.pid != *pid
+                || !self.usb.contains(pid)
+                || self.radios.contains_key(pid))
+        {
+            return false;
+        }
         if let Job::ActivateButtons(request) = job
             && (unit.bluetooth
                 || unit != request.unit()
@@ -1319,6 +1328,8 @@ impl Session {
         match &request.job {
             Job::LiveButtons(r) => r.focus.is_none(),
             Job::ActivateButtons(_) => false,
+            #[cfg(windows)]
+            Job::LightingOwner(..) => false,
             #[cfg(windows)]
             Job::InputSupport(pid) => self.arrival(*pid).is_none(),
             Job::Fans(r) if r.start.is_some() => self.arrival(r.pid).is_none(),
@@ -1451,17 +1462,12 @@ impl Session {
             self.forget_slot();
         }
         self.extra.forget_removed(&retained);
-        self.backlight.retain(&retained);
-        self.global.retain(&retained);
         // Do not restore a prior frame over another lighting controller.
         #[cfg(windows)]
         let light_ids = self.scan_lighting_owners(&usb, &retained);
         #[cfg(not(windows))]
         let light_ids = &retained;
-        self.panels.retain(light_ids.as_slice());
-        self.games.retain(light_ids.as_slice());
-        self.headset_lights.retain(light_ids.as_slice());
-        self.adaptive.retain(light_ids.as_slice());
+        self.retain_lighting(light_ids.as_slice());
         if self
             .browser
             .as_ref()

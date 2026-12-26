@@ -401,7 +401,11 @@ impl App {
                     .max_height((ctx.content_rect().height() - 210.).max(120.))
                     .id_salt(("slots", dialog.review.is_some()))
                     .show(ui, |ui| {
-                        dialog.contents(ui, p, &self.library, self.hardware.lighting_disabled)
+                        let warning = self.hardware.lighting_save_warning(
+                            p.pid,
+                            tr("This profile includes lighting. Enable Manage device lighting in Settings to save it to the device."),
+                        );
+                        dialog.contents(ui, p, &self.library, warning)
                     })
                     .inner;
             }
@@ -433,7 +437,7 @@ impl Dialog {
         ui: &mut Ui,
         p: &Product,
         lib: &Library,
-        lighting_disabled: bool,
+        lighting_warning: Option<&'static str>,
     ) -> Option<Request> {
         if !self.message.is_empty() {
             ui.label(notice(&self.message));
@@ -448,9 +452,9 @@ impl Dialog {
                     "The local profile changed. Go back and review it again.",
                 ));
             }
-            let blocked = lighting_disabled && review.settings.has_lighting();
-            if blocked {
-                ui.label(tr("This profile includes lighting. Enable Manage device lighting in Settings to save it to the device."));
+            let warning = lighting_warning.filter(|_| review.settings.has_lighting());
+            if let Some(warning) = warning {
+                ui.label(warning);
             }
             let store = ui
                 .horizontal_wrapped(|ui| {
@@ -460,7 +464,7 @@ impl Dialog {
                     } else {
                         tr("Save to device")
                     };
-                    ui.add_enabled(unchanged && !blocked, Button::new(label))
+                    ui.add_enabled(unchanged && warning.is_none(), Button::new(label))
                         .clicked()
                 })
                 .inner;

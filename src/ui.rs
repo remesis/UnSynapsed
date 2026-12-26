@@ -886,7 +886,12 @@ impl App {
                             "UnSynapsed can control this device’s lighting again.".into()
                         };
                     }
-                    Err(error) => self.msg = error,
+                    Err(error) => {
+                        if let Some(owner) = self.hardware.owners.get_mut(&pid) {
+                            *owner = crate::catalog::dynamic_lighting::Owner::Unverified;
+                        }
+                        self.msg = error;
+                    }
                 },
                 Reply::Acknowledged => {}
                 Reply::Firmware(target, version) => {

@@ -204,10 +204,24 @@ impl Browser {
             return false;
         }
         #[cfg(windows)]
-        if self.owners.get(&pid) == Some(&crate::catalog::dynamic_lighting::Owner::Windows) {
+        if crate::catalog::dynamic_lighting::blocked(&self.owners, pid).is_some() {
             return false;
         }
         self.connected.contains(&pid)
+    }
+    pub(super) fn lighting_save_warning(
+        &self,
+        _pid: u16,
+        paused: &'static str,
+    ) -> Option<&'static str> {
+        if self.lighting_disabled {
+            return Some(paused);
+        }
+        #[cfg(windows)]
+        if let Some(reason) = crate::catalog::dynamic_lighting::blocked(&self.owners, _pid) {
+            return Some(tr(reason));
+        }
+        None
     }
     pub(super) fn refresh(
         &mut self,

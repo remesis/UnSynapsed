@@ -567,6 +567,22 @@ Support depends on a live lighting route for each device. Keyboard, mouse, heads
 
 Games that require Razer’s native SDK libraries or its secure WebSocket service need a different integration. This build handles local HTTP REST clients in the app itself. It does not install a driver or library for game lighting.
 
+### Windows Dynamic Lighting
+
+1. In UnSynapsed, enable **Settings → UnSynapsed → Device lighting → Manage device lighting**. Connect the device directly over USB or its own compatible receiver and choose **Refresh**. Match the device name, connection and USB product ID.
+2. On the device’s **Lighting** page or under **Device lighting**, choose **Dynamic Lighting**. UnSynapsed stops that device’s live effects and dimming rules and checks that the device released control. Other devices can stay with UnSynapsed.
+3. Select **Windows Dynamic Lighting settings**. In Windows 11, enable **Use Dynamic Lighting on my devices** and choose your effects. [Microsoft’s guide](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/lighting-dynamic-lamparray) explains how foreground apps and background controllers share control.
+
+Choose **UnSynapsed** to edit effects in the app again. If the controller could not be verified, reconnect and choose **Refresh** before retrying. While Windows controls the device, UnSynapsed also pauses Chroma game lighting and blocks saves that would replace its lighting. You can still save profiles without lighting changes.
+
+The switch appears only on supported Windows builds when the connection exposes a USB HID LampArray and a verified, reversible controller setting. Support can differ between a cable and a receiver. Bluetooth, paired receiver children and devices with no verified handoff do not get a switch. The portable executable does not register itself as a Windows background lighting controller.
+
+### Wallpaper Engine
+
+[Wallpaper Engine’s iCUE & Chroma SDK plugin](https://help.wallpaperengine.io/en/functionality/rgb.html) uses the vendor software. For its synchronized Corsair and Razer effects, keep iCUE and the required Razer Chroma Connect setup. Turn off **Settings → UnSynapsed → Device lighting → Manage device lighting** to avoid competing for control. **Allow Chroma game lighting** covers local REST clients and cannot replace that plugin’s SDKs.
+
+On a supported Chroma ARGB controller, **Lighting → Ambient** can instead follow the average color of a visible area of the primary Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
+
 ### Desktop preferences
 
 To use another RGB app, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**. This stops effects, lighting rules and lighting shortcuts across devices without switching off LEDs or restoring earlier colors. If you want the previous effect back, stop the live scene first. The choice survives restarts. Wi-Fi lights and Philips Hue remain independent.
