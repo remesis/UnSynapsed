@@ -992,10 +992,11 @@ impl App {
         {
             Ok(()) => {
                 let previous = &self.desk.prefs.data;
-                if previous.global != data.global
-                    || previous.stand != data.stand
-                    || previous.games != data.games
-                {
+                let links_changed = previous.global != data.global;
+                if links_changed {
+                    self.shortcuts.links_changed(&previous.global, &data.global);
+                }
+                if links_changed || previous.stand != data.stand || previous.games != data.games {
                     self.shortcuts.revoke_launches();
                 }
                 self.desk.hide_notices = data.hide_notices;

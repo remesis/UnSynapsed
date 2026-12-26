@@ -397,6 +397,9 @@ impl Session {
             trigger.mods == 0 && trigger.valid(),
             "Choose a free function key for macro playback."
         );
+        // A listener can end between polling a press (or a completed
+        // queue item) and dispatch. Never start an uninterruptible toggle.
+        ensure!(registry.registered(trigger), crate::hotkeys::ACCESS_ENDED);
         Self::start_with(Some((trigger, registry)), call, writer, next, wake)
     }
     /// A headset sensor sends a single action, with no keyboard trigger to poll.
@@ -728,6 +731,41 @@ fn paste_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_lost_registration_stops_dispatch_before_any_foreground_lookup() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let registry = crate::hotkeys::Registry::default();
+        for method in [
+            Playback::Once,
+            Playback::Held,
+            Playback::Toggle,
+            Playback::Queue,
+        ] {
+            let result = Session::start(
+                key,
+                &registry,
+                Shortcut {
+                    method,
+                    target: None,
+                    name: "tap",
+                    library: &[],
+                    approved: [1; 32],
+                    triggers: &[key],
+                },
+                &Writer::default(),
+                0,
+                &crate::wake::Wake::default(),
+            );
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                crate::hotkeys::ACCESS_ENDED
+            );
+        }
+    }
+
     #[test]
     fn a_different_window_of_the_same_program_cannot_join_a_queue() {
         let window = |id| {

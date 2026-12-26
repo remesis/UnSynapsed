@@ -1,6 +1,6 @@
 //! Carbon reports the registered shortcut ID on both edges. Keep this
 //! bookkeeping independent of the event loop so it needs no keyboard access.
-use super::{Chord, TRIGGER_LIFETIME};
+use super::Chord;
 use std::{
     cell::Cell,
     sync::atomic::{AtomicU32, Ordering},
@@ -49,7 +49,7 @@ impl Shortcut {
         // GetEventTime and GetCurrentEventTime are in seconds since startup.
         // Retain the original age through focus lookup and the UI queue.
         let age = Duration::try_from_secs_f64(current - event).ok()?;
-        if event <= 0. || age >= TRIGGER_LIFETIME {
+        if event <= 0. {
             return None;
         }
         now.checked_sub(age)
@@ -75,7 +75,7 @@ mod tests {
     }
 
     #[test]
-    fn carbon_preserves_fast_taps_but_rejects_repeats_and_delayed_presses() {
+    fn carbon_preserves_fast_taps_and_delayed_stops_but_rejects_repeats() {
         let key = shortcut(3);
         let now = Instant::now();
         assert_eq!(
@@ -89,7 +89,11 @@ mod tests {
             now.checked_sub(Duration::from_millis(122))
         );
         assert_eq!(key.activate(false, 2.004, 3., now), None);
-        assert_eq!(key.activate(true, 2.75, 3., now), None);
+        // This cannot start playback, but might be a delayed stop.
+        assert_eq!(
+            key.activate(true, 2.75, 3., now),
+            now.checked_sub(Duration::from_millis(250))
+        );
         assert_eq!(key.activate(true, 3., 3., now), None);
         assert_eq!(key.activate(false, 3., 3., now), None);
         assert_eq!(key.activate(true, 3., 3., now), Some(now));

@@ -216,6 +216,7 @@ pub(super) struct State {
     launching: launch::Running,
     clipboard: Option<arboard::Clipboard>,
     playing: Option<playback::Session>,
+    toggle_at: Option<std::time::Instant>,
     last_macro: Option<play::Report>,
     macro_attempt: u64,
     stop_error: Option<String>,
@@ -857,6 +858,9 @@ impl App {
                     },
                     expected,
                 );
+                if method == Playback::Toggle && self.shortcuts.playing.is_some() {
+                    self.shortcuts.toggle_at = Some(at);
+                }
                 return;
             }
         };
@@ -874,7 +878,7 @@ impl App {
             self.shortcuts.suspend();
             return;
         }
-        if self.recorder.is_some() {
+        if self.recorder.is_some() || self.editor.game_take.is_some() {
             self.shortcuts.cancel_playback();
             self.shortcuts.cancel_button6();
         }
@@ -894,10 +898,6 @@ impl App {
         if own_window {
             self.shortcuts.cancel_playback();
         }
-        self.poll_button6(ctx);
-        if self.shortcuts.stop_error.is_none() {
-            self.poll_shortcut_playback(ctx);
-        }
         if self.halt_on_failure() {
             return;
         }
@@ -907,12 +907,21 @@ impl App {
             self.shortcuts
                 .registry
                 .set(&self.wake, BTreeSet::from([take.key]));
-            if let Some(press) = self.shortcuts.registry.poll_press()
-                && press.key == take.key
-            {
+            if let Some(event) = self.shortcuts.registry.poll_or_stop(take.stop_trigger()) {
                 // A stale start is ignored. An active recorder must still
-                // stop on this key even if its original window closed.
-                take.trigger(press.target());
+                // stop if the original window closed or input overflowed.
+                match event {
+                    crate::hotkeys::Dispatch::Press(press) if press.key == take.key => {
+                        // A stop never needs a slow foreground lookup.
+                        if take.active() {
+                            take.trigger(None);
+                        } else {
+                            take.trigger(press.target().map(|target| (target, press.at)));
+                        }
+                    }
+                    crate::hotkeys::Dispatch::Stop => take.trigger(None),
+                    _ => return,
+                }
                 ctx.request_repaint();
             }
             return;
@@ -953,7 +962,11 @@ impl App {
         self.shortcuts
             .registry
             .set_with_mouse(&self.wake, keys, mouse);
+        // A listener rebuild can lose a previously registered key. Check
+        // the new registrations before advancing a queue or device step.
+        self.poll_button6(ctx);
         let blocked = capturing
+            || self.shortcuts.registry.overflowed()
             || self.macro_update_open()
             || self.welcome.is_some()
             || self.import_modal()
@@ -967,7 +980,15 @@ impl App {
             || (self.page == Screen::Product && self.product.assigning())
             || (self.page == Screen::Shortcuts && self.shortcuts.editing.is_some());
         if blocked {
+            // We discard presses while an editor or confirmation is open.
+            // A toggle must not outlive its user's ability to stop it.
             self.shortcuts.revoke_launches();
+            self.shortcuts.cancel_playback();
+        } else if self.shortcuts.stop_error.is_none() {
+            self.poll_shortcut_playback(ctx);
+        }
+        if self.halt_on_failure() {
+            return;
         }
         self.poll_speakers(ctx, blocked || own_window);
         self.poll_stand(ctx, blocked || own_window);
@@ -1004,9 +1025,20 @@ impl App {
         // Drain a small burst of wheel detents per frame without holding
         // up rendering. Other commands still run at most once per frame.
         let mut wheel_budget = 8;
+        let toggle = self
+            .shortcuts
+            .playing
+            .as_ref()
+            .filter(|s| s.method == Playback::Toggle)
+            .and_then(|s| s.trigger.zip(self.shortcuts.toggle_at));
         while self.shortcuts.stop_error.is_none()
-            && let Some(press) = self.shortcuts.registry.poll_press()
+            && let Some(event) = self.shortcuts.registry.poll_or_stop(toggle)
         {
+            let crate::hotkeys::Dispatch::Press(press) = event else {
+                self.shortcuts.cancel_playback();
+                ctx.request_repaint();
+                break;
+            };
             let (key, at) = (press.key, press.at);
             if let Some(link) = self
                 .global_links()

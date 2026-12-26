@@ -24,11 +24,10 @@ fn vk(k: u8) -> u32 {
 // MSG.time and GetTickCount use 32-bit milliseconds since boot. Include
 // time spent in the native queue in the same deadline as the UI queue.
 fn posted_at(now: Instant, ticks: u32, posted: u32) -> Option<Instant> {
-    let age = Duration::from_millis(u64::from(ticks.wrapping_sub(posted)));
-    if age >= TRIGGER_LIFETIME {
-        return None;
-    }
-    now.checked_sub(age)
+    // Retain delayed stops. The registry applies the freshness deadline to
+    // starts. Reject future times, including across the 32-bit tick wrap.
+    let age = ticks.wrapping_sub(posted) as i32;
+    now.checked_sub(Duration::from_millis(u64::try_from(age).ok()?))
 }
 
 fn modifiers(m: u8) -> u32 {
@@ -167,7 +166,8 @@ mod tests {
         let now = Instant::now();
         let ms = Duration::from_millis;
         assert_eq!(posted_at(now, 300, 51), Some(now - ms(249)));
-        assert_eq!(posted_at(now, 300, 50), None);
+        assert_eq!(posted_at(now, 300, 50), Some(now - ms(250)));
+        assert_eq!(posted_at(now, u32::MAX, 0), None);
         assert_eq!(posted_at(now, 0, u32::MAX), Some(now - ms(1)));
         assert_eq!(posted_at(now, 5, 6), None);
         let at = posted_at(now, 1000, 800).unwrap();
@@ -187,6 +187,12 @@ mod tests {
         })
         .unwrap();
         assert!(registry.poll_press().is_none());
+        let delayed = posted_at(now, 1000, 500).unwrap();
+        tx.send(Press::new(key, delayed)).unwrap();
+        assert!(matches!(
+            registry.poll_or_stop(Some((key, now - ms(900)))),
+            Some(Dispatch::Stop)
+        ));
     }
 
     #[test]

@@ -279,7 +279,7 @@ Check the game's rules before assigning a macro, including one stored on a devic
 
 To diagnose a desktop shortcut, try a harmless key in a text editor and then check **App Shortcuts**. On Windows, try the assigned button on its own first. Holding Shift, Ctrl, Alt or Win changes the registered shortcut Windows looks for. Look for a new attempt number beside the shortcut. If the number stays the same, check that the shortcut is enabled and registered. The latest result goes away when you edit the library or exit. A completed playback means UnSynapsed finished its steps. It cannot confirm that the other app acted on them. The app keeps no playback log.
 
-During desktop macro playback, pressing another ordinary macro shortcut stops playback. It does not start a second macro. Choose **Queue** to play compatible shortcuts in order in the same window.
+During desktop macro playback, pressing another ordinary macro shortcut stops playback. It does not start a second macro. Choose **Queue** to play compatible shortcuts in order. Windows, macOS and X11 keep queued playback in the original window. On Wayland the desktop portal sends output to the focused window, so keep the intended app in focus until playback ends. Changing the active shortcut or losing its registration stops the macro and clears pending requests. If too many presses arrive at once, playback stops instead of repeating a burst later. Release the shortcut and press it again to start fresh.
 
 If a game rejects the input, use the game's own binding options. Do not disable game protections or install unofficial drivers.
 
