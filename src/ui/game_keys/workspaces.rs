@@ -131,17 +131,28 @@ mod tests {
         std::fs::write(&path, [])?;
         let mut app = App::workspace(&Context::default());
         app.test_desktop(&dir);
-        let pid = 0x021b;
-        let mut config = Config::default();
-        config.pairs.push([4, 7]);
-        app.game_keys.armed = Some(Session::new(
+        let pid = 0x0203;
+        let mut set = crate::product::Profiles::default();
+        set.entries.get_mut(&set.selected).unwrap()[0].insert(
+            "KEY_A".into(),
+            crate::product::Assignment {
+                binding: crate::bindings::Binding::new(crate::bindings::ActionKind::Disabled),
+                name: None,
+            },
+        );
+        // Construct an idle session without probing X11 or installing a filter.
+        // This test exercises workspace ownership, not platform eligibility.
+        let config = Config::linked(&PRODUCTS[&pid], &set, &[], Default::default())?;
+        let mut session = Session::new(
             pid,
-            "Default".into(),
+            set.selected,
             "player.exe".into(),
             path,
             config,
             &app.worker,
-        )?);
+        )?;
+        session.config.pairs.push([4, 7]);
+        app.game_keys.armed = Some(session);
         assert!(app.foreground_inputs(pid));
         app.set_desktop_access(DesktopAccess::Hidden)?;
         assert!(!app.foreground_inputs(pid));
