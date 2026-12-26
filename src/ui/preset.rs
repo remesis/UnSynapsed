@@ -478,15 +478,28 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
 
 fn palette_button(ui: &mut Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
     let before = *rgb;
-    ui.color_edit_button_srgb(rgb);
-    editable_menu(ui, "▾", |ui| {
+    let picker = ui.color_edit_button_srgb(rgb);
+    let [r, g, b] = *rgb;
+    let hex = format!("#{r:02X}{g:02X}{b:02X}");
+    // The bundled fonts don't all include a drop-down arrow. Make the
+    // value itself the keyboard-accessible menu for swatches and hex input.
+    let palette = editable_menu(ui, &hex, |ui| {
         if let Some(next) = colors::swatches(ui, Some(*rgb), label) {
             *rgb = next;
             ui.close();
         }
     });
-    let [r, g, b] = *rgb;
-    caption(ui, format!("#{r:02X}{g:02X}{b:02X}"));
+    for (response, popup) in [
+        (picker, accesskit::HasPopup::Dialog),
+        (palette, accesskit::HasPopup::Menu),
+    ] {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_label(tr(label));
+            node.set_value(hex.as_str());
+            node.set_has_popup(popup);
+        });
+        response.on_hover_text(tr("Choose a color."));
+    }
     *rgb != before
 }
 

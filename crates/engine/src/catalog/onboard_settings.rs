@@ -771,6 +771,7 @@ mod tests {
     struct Reply(&'static [u8], [u8; 90]);
     impl crate::link::Transport for Reply {
         fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+            assert_eq!(&packet[5..8], &[80, 15, 0x82]);
             let mut reply = *packet;
             reply[0] = 2;
             reply[5] = self.0.len() as u8;
@@ -846,6 +847,29 @@ mod tests {
         // Other shapes, and other keypads, stay untouched.
         assert_eq!(report(0x22b, &[0, 5, 1])?, [0, 5, 1]);
         assert_eq!(report(0x244, &[0, 5, 3])?, [0, 5, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn tartarus_v2_does_not_repair_wrong_routes_or_incomplete_palettes() -> Result<()> {
+        use crate::catalog::presets;
+        for (tx, reply) in [(0x3f, &[0, 5, 3]), (0x1f, &[1, 5, 3]), (0x1f, &[0, 4, 3])] {
+            let mut link = Link {
+                pid: 0x022b,
+                io: Box::new(Reply(reply, [0; 90])),
+            };
+            assert_eq!(effect_report(&mut link, tx, reply[0], reply[1])?, *reply);
+        }
+        for reply in [
+            &[0, 5, 2, 0, 0, 2, 1, 2, 3][..],
+            &[0, 5, 7, 0, 1, 1, 0, 1],
+            &[0, 5, 7, 0, 1, 3, 1, 2, 3],
+            &[0, 5, 4, 1],
+        ] {
+            let bytes = report(0x022b, reply)?;
+            assert_eq!(bytes, reply);
+            assert!(presets::decode(&bytes, 0x1ff, 0, 5).is_err());
+        }
         Ok(())
     }
 
