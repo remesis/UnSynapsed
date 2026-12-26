@@ -299,6 +299,13 @@ fn open_matching(
                 return false;
             }
             let index = usb_interface(d);
+            if pid == crate::catalog::case_lighting::KIT {
+                return crate::catalog::case_lighting::collection(
+                    interface,
+                    index,
+                    (prop(d, c"PrimaryUsagePage"), prop(d, c"PrimaryUsage")),
+                );
+            }
             if index >= 0 {
                 if pid == crate::catalog::emote::PID {
                     return crate::catalog::emote::interface(interface, index);

@@ -17,6 +17,7 @@ pub mod ble;
 pub mod buttons;
 pub mod calibration;
 pub mod camera;
+pub(crate) mod case_lighting;
 pub mod components;
 #[cfg(test)]
 mod device_files;
@@ -2354,6 +2355,9 @@ pub(crate) fn region_records(data: &[u8]) -> Result<&[u8]> {
     Ok(&data[..end])
 }
 fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
+    if l.pid == case_lighting::KIT {
+        return Ok(vec![case_lighting::region(l, tx)?]);
+    }
     let data = l.request(tx, 15, 0x80, 80, &[])?;
     let data = region_records(&data)?;
     let mut found = vec![];
@@ -2397,12 +2401,21 @@ fn effect_control(l: &mut Link, tx: u8, zone: u8) -> Result<Control> {
         );
         return quick_lighting::fixed_effect(l.pid, c).context("Unknown lighting zone");
     }
+    if l.pid == case_lighting::KIT {
+        ensure!(
+            tx == case_lighting::TX && zone == case_lighting::BACKLIGHT,
+            "Unknown lighting zone"
+        );
+    }
     let ids = l.request(tx, 15, 0x81, 80, &[zone])?;
     ensure!(ids.len() >= 2 && ids[0] == zone, "Invalid effect list");
-    let mask = ids[1..]
+    let mut mask = ids[1..]
         .iter()
         .filter(|&&id| matches!(id, 0..=9 | 12))
         .fold(0, |m, id| m | (1 << id));
+    if l.pid == case_lighting::KIT {
+        mask &= case_lighting::EFFECTS;
+    }
     ensure!(mask & !(1 << 8) != 0, "No supported quick effects");
     Ok(Control::Effect { tx, zone, mask })
 }
@@ -3977,6 +3990,10 @@ mod tests {
             // fixed-color editions cannot display or replace safely.
             sim.values
                 .insert((15, 2, 0, 4), vec![0, 4, 1, 0, 0, 1, 0, 255, 0]);
+        }
+        if pid == case_lighting::KIT {
+            // One backlight spanning both strips, with no other ports.
+            sim.values.insert((15, 0, 0, 0), vec![5, 10, 3, 16, 2]);
         }
         Link {
             pid,
@@ -5776,7 +5793,7 @@ mod tests {
         for pid in [
             0xa7, 0x67, 0x84, 0x257, 0x287, 0xc00, 0x25c, 0xc01, 0x99, 0x91, 0x9f, 0xb3, 0x26b,
             0xf1f, 0x2e0, 0x20f, 0xbf, 0x22b, 0x208, 0xa4, 0xe2, 0xea, 0x2eb, 0x2c2, 0x27b, 0xb00b,
-            0xf2c, 0xf64,
+            0xf2c, 0xf64, 0xf0e,
         ] {
             let p = &PRODUCTS[&pid];
             let mut l = fake(pid);

@@ -82,6 +82,13 @@ fn control_collection(
     {
         return index == interface && index == r.interface && usage == r.usage;
     }
+    if pid == crate::catalog::case_lighting::KIT {
+        return crate::catalog::case_lighting::collection(
+            interface,
+            index,
+            (usage.0.into(), usage.1.into()),
+        );
+    }
     if pid == crate::catalog::emote::PID {
         return usage == (12, 1)
             && fallback == Some(usage)

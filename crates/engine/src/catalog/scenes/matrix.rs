@@ -2,6 +2,7 @@
 //! effect on a saved profile. It requires the live all-regions selector,
 //! ownership of every region, and a validated device-specific layout.
 use super::*;
+use crate::catalog::case_lighting as kit;
 use crate::studio::{
     Timeline,
     layout::{self, Cell, Layout},
@@ -76,6 +77,18 @@ fn verify(
     zones: &BTreeMap<u8, Region>,
     layout: &Layout,
 ) -> Result<(), FrameIssue> {
+    if l.pid == kit::KIT {
+        let zone = zones.get(&kit::BACKLIGHT).ok_or(FrameIssue::OtherRegions)?;
+        if zones.len() != 1 || (layout.rows, layout.cols) != kit::SIZE {
+            return Err(FrameIssue::OtherRegions);
+        }
+        let live = kit::region(l, tx).map_err(|_| FrameIssue::Unverified)?;
+        let effects = effect_control(l, tx, kit::BACKLIGHT).map_err(|_| FrameIssue::Unverified)?;
+        if live != zone.level() || effects != zone.color() {
+            return Err(FrameIssue::Unverified);
+        }
+        return Ok(());
+    }
     let raw = l
         .request(tx, 15, 0x80, 80, &[])
         .map_err(|_| FrameIssue::Unverified)?;
@@ -229,8 +242,14 @@ impl Stream {
         }
         Ok(image)
     }
-    fn activate(&self, l: &mut Link, key: &Profile, zones: &mut BTreeMap<u8, Zone>) -> Result<()> {
-        if zones.values().all(|z| z.last.color == CUSTOM) {
+    fn activate(
+        &self,
+        l: &mut Link,
+        key: &Profile,
+        zones: &mut BTreeMap<u8, Zone>,
+        staged: Option<&[u8]>,
+    ) -> Result<()> {
+        if staged.is_none() && zones.values().all(|z| z.last.color == CUSTOM) {
             return Ok(());
         }
         key.check(l, true)?;
@@ -242,7 +261,12 @@ impl Stream {
         }
         // Effect 8 selects streaming on all regions. Account for a lost
         // acknowledgement or a partial transition one region at a time.
-        let ack = l.request(self.tx, 15, 2, 6, &[0, 0, 8, 0, 0, 0]);
+        let ack = if let Some(image) = staged {
+            kit::stage(l, self.tx, image)?;
+            l.request(self.tx, 15, 2, 12, &[0, 0, 8])
+        } else {
+            l.request(self.tx, 15, 2, 6, &[0, 0, 8, 0, 0, 0])
+        };
         let mut all = true;
         for z in zones.values_mut() {
             if z.region.read(l).is_ok_and(|actual| {
@@ -261,6 +285,10 @@ impl Stream {
             ack?;
             bail!("This device did not confirm Studio mode on every zone.");
         }
+        // The custom mode echo alone cannot acknowledge a new staged image.
+        if staged.is_some() {
+            ack?;
+        }
         Ok(())
     }
     pub(super) fn update(
@@ -272,7 +300,9 @@ impl Stream {
         level: Option<Levels>,
         full: bool,
     ) -> Result<()> {
+        let staged = (l.pid == kit::KIT).then_some(image.as_slice());
         let refresh = full
+            || (staged.is_some() && self.last != image)
             || self
                 .refresh
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
@@ -288,7 +318,9 @@ impl Stream {
                 "Lighting layout changed"
             );
         }
-        self.activate(l, key, zones)?;
+        if staged.is_none() || refresh {
+            self.activate(l, key, zones, staged)?;
+        }
         for z in zones.values_mut() {
             let level = match &level {
                 Some(level) => level.for_port(z.saved.level)?,
@@ -304,6 +336,13 @@ impl Stream {
                     },
                 )?;
             }
+        }
+        if staged.is_some() {
+            if refresh {
+                self.last = image;
+                self.refresh = Some(Instant::now());
+            }
+            return Ok(());
         }
         if let Some((p, device)) = &self.ports {
             if refresh || self.last != image {
@@ -333,6 +372,8 @@ impl Stream {
     }
 }
 
+#[cfg(test)]
+mod case_kit;
 #[cfg(test)]
 mod tests {
     use super::*;

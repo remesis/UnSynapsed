@@ -582,7 +582,9 @@
 0F07	0F07	Other	Accessory	0	0	SFF05	-	-	-	-	Chroma Mug Holder
 0F08	0F08	Main	Accessory	0	0	-	-	-	1F	-	Base Station Chroma
 0F09	0F09	Main	Accessory	2	0	-	-	-	1F	-	Chroma HDK
+0F0C	0F0C	Other	Case	-	0	-	-	-	-	-	NZXT S340 Elite
 0F0D	0F0D	Main	Accessory	0	0	-	-	-	1F	-	Laptop Stand Chroma
+0F0E	0F0E	Other	Case	2	0	-	-	-	3F	-	Chroma PC Case Lighting Kit
 0F12	0F12	Main	Monitor	0	0	-	-	-	1F	-	Raptor 27
 0F13	0F13	Main	Case	2	0	-	-	-	1F	-	Lian Li O11 Dynamic
 0F17	0F17	Main	Case	2	0	-	-	-	1F	-	Tomahawk Chassis
