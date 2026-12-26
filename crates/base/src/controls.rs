@@ -5,7 +5,17 @@ use anyhow::{Context, Result, ensure};
 
 pub fn pressed(usage: u8) -> Result<bool> {
     ensure!(matches!(usage,58..=68|104..=115), "Select a function key.");
-    read(&[usage], false).map(|state| state.keys & 1 != 0)
+    #[cfg(target_os = "macos")]
+    // A local hold follows the physical function key. Session-level output
+    // from a macro must neither extend the hold nor end it early.
+    let state = mac_state(
+        &[usage],
+        false,
+        objc2_core_graphics::CGEventSourceStateID::HIDSystemState,
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    let state = read(&[usage], false)?;
+    Ok(state.keys & 1 != 0)
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -134,33 +144,39 @@ pub fn read(keys: &[u8], pointer: bool) -> Result<State> {
 
 #[cfg(target_os = "macos")]
 pub fn read(keys: &[u8], pointer: bool) -> Result<State> {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
-        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
-        fn CGPreflightListenEventAccess() -> bool;
-    }
+    // In particular the guard before typing text must see all modifiers
+    // currently active in the session, including software modifiers.
+    mac_state(
+        keys,
+        pointer,
+        objc2_core_graphics::CGEventSourceStateID::CombinedSessionState,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn mac_state(
+    keys: &[u8],
+    pointer: bool,
+    source: objc2_core_graphics::CGEventSourceStateID,
+) -> Result<State> {
+    use objc2_core_graphics::{CGEventSource, CGMouseButton, CGPreflightListenEventAccess};
     ensure!(keys.len() <= 16, "Choose up to sixteen controls.");
+    ensure!(
+        CGPreflightListenEventAccess(),
+        "Allow Input Monitoring to use game controls."
+    );
     let mut state = State::default();
-    // SAFETY: only constant public button IDs and mapped virtual keys are
-    // passed. Never change permissions or prompt the user in the background.
-    unsafe {
-        ensure!(
-            CGPreflightListenEventAccess(),
-            "Allow Input Monitoring to use game controls."
-        );
-        for (i, &usage) in keys.iter().enumerate() {
-            let code = keycodes::code(usage).context("This key has no macOS equivalent.")?;
-            if CGEventSourceKeyState(0, code) {
-                state.keys |= 1 << i;
-            }
+    for (i, &usage) in keys.iter().enumerate() {
+        let code = keycodes::code(usage).context("This key has no macOS equivalent.")?;
+        if CGEventSource::key_state(source, code) {
+            state.keys |= 1 << i;
         }
-        if pointer {
-            state.cancel = CGEventSourceKeyState(0, 53);
-            for i in 0..5 {
-                if CGEventSourceButtonState(0, i) {
-                    state.buttons |= 1 << i;
-                }
+    }
+    if pointer {
+        state.cancel = CGEventSource::key_state(source, 53);
+        for i in 0..5 {
+            if CGEventSource::button_state(source, CGMouseButton(i)) {
+                state.buttons |= 1 << i;
             }
         }
     }

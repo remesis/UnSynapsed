@@ -161,3 +161,16 @@ pub fn codes(usage: u8) -> [u16; 3] {
         _ => [UNAVAILABLE; 3],
     }
 }
+
+#[test]
+fn macos_extended_function_keys_follow_hitoolbox_events_h() {
+    // kVK_F13 through kVK_F20. Carbon and Quartz both use these virtual
+    // keys. Don't turn F21–24 on a saved USB profile into unrelated keys.
+    let expected = [0x69, 0x6b, 0x71, 0x6a, 0x40, 0x4f, 0x50, 0x5a];
+    for (usage, key) in (0x68..=0x6f).zip(expected) {
+        assert_eq!(codes(usage)[2], key);
+    }
+    for usage in 0x70..=0x73 {
+        assert_eq!(codes(usage)[2], UNAVAILABLE);
+    }
+}

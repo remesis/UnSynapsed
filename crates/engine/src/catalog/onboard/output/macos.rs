@@ -1,25 +1,14 @@
-use super::{code, media_code, quartz_button, quartz_click_flags, quartz_flags, scroll_step};
+use super::{
+    code, media_code, quartz_button, quartz_click_flags, quartz_flags, quartz_modifier, scroll_step,
+};
 use anyhow::{Context, Result, ensure};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType,
-    CGMainDisplayID, CGMouseButton, CGScrollEventUnit,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID,
+    CGEventTapLocation, CGEventType, CGMainDisplayID, CGMouseButton, CGPreflightPostEventAccess,
+    CGScrollEventUnit,
 };
 use std::time::{Duration, Instant};
-use std::{ffi::c_void, ptr::null};
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGPreflightPostEventAccess() -> bool;
-    fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *const c_void;
-    fn CGEventSourceFlagsState(state: i32) -> u64;
-    fn CGEventSetFlags(event: *const c_void, flags: u64);
-    fn CGEventPost(tap: u32, event: *const c_void);
-}
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFRelease(object: *const c_void);
-}
 
 pub struct Output {
     modifiers: u8,
@@ -48,6 +37,16 @@ pub(in crate::catalog::onboard) fn media_events(usage: u16, states: &[bool]) -> 
 }
 
 pub(in crate::catalog::onboard) fn scroll(vertical: i8, horizontal: i8) -> Result<()> {
+    // Forwarding a physical detent carries only the current hardware flags.
+    post_scroll(vertical, horizontal, 0)
+}
+
+fn flags(modifiers: u8) -> u64 {
+    let hardware = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
+    quartz_flags(hardware.0, modifiers)
+}
+
+fn post_scroll(vertical: i8, horizontal: i8, modifiers: u8) -> Result<()> {
     if vertical != 0 || horizontal != 0 {
         let event = CGEvent::new_scroll_wheel_event2(
             None,
@@ -58,6 +57,7 @@ pub(in crate::catalog::onboard) fn scroll(vertical: i8, horizontal: i8) -> Resul
             0,
         )
         .context("Cannot send a scroll event")?;
+        CGEvent::set_flags(Some(&event), CGEventFlags(flags(modifiers)));
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
     }
     Ok(())
@@ -66,10 +66,6 @@ pub(in crate::catalog::onboard) fn scroll(vertical: i8, horizontal: i8) -> Resul
 impl Output {
     pub(in crate::catalog::onboard) fn prime_button6(&mut self, mods: u8) {
         self.button6_mods = mods;
-    }
-    fn flags(&self) -> u64 {
-        // SAFETY: read the current hardware modifier flags at each edge.
-        quartz_flags(unsafe { CGEventSourceFlagsState(1) }, self.modifiers)
     }
     pub fn unicode(text: &str) -> Result<()> {
         // Keep each Unicode scalar intact. Some text fields consume only
@@ -96,9 +92,8 @@ impl Output {
         Ok(())
     }
     pub fn open(_pointer: bool, _absolute: bool) -> Result<Self> {
-        // SAFETY: This checks posting access without opening a permission dialog.
         ensure!(
-            unsafe { CGPreflightPostEventAccess() },
+            CGPreflightPostEventAccess(),
             "To send local shortcuts, request Accessibility in Settings → General."
         );
         Ok(Self {
@@ -132,7 +127,7 @@ impl Output {
         };
         let event = CGEvent::new_mouse_event(None, kind, point, CGMouseButton(button))
             .context("Cannot send cursor position")?;
-        CGEvent::set_flags(Some(&event), CGEventFlags(self.flags()));
+        CGEvent::set_flags(Some(&event), CGEventFlags(flags(self.modifiers)));
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
         Ok(())
     }
@@ -142,7 +137,7 @@ impl Output {
             let (y, x) = scroll_step(button)
                 .filter(|_| pressed)
                 .context("Unsupported mouse event")?;
-            return scroll(y, x);
+            return post_scroll(y, x, self.modifiers);
         };
         let kind = match (number, pressed) {
             (0, true) => CGEventType::LeftMouseDown,
@@ -161,7 +156,12 @@ impl Output {
             CGEventField::MouseEventButtonNumber,
             number.into(),
         );
-        let flags = quartz_click_flags(self.flags(), button, pressed, &mut self.button6_mods);
+        let flags = quartz_click_flags(
+            flags(self.modifiers),
+            button,
+            pressed,
+            &mut self.button6_mods,
+        );
         CGEvent::set_flags(Some(&event), CGEventFlags(flags));
         if button == 1 {
             if pressed {
@@ -196,25 +196,13 @@ impl Output {
 
     pub fn key(&mut self, usage: u8, pressed: bool) -> Result<()> {
         let key = code(usage).context("Unsupported macOS keyboard usage")?;
-        // SAFETY: A null source selects Quartz's default source. The event
-        // has one owned reference and is released immediately after posting.
-        unsafe {
-            let event = CGEventCreateKeyboardEvent(null(), key, pressed);
-            ensure!(!event.is_null(), "macOS could not create a keyboard event");
-            if (0xe0..=0xe7).contains(&usage) {
-                let bit = 1 << (usage - 0xe0);
-                if pressed {
-                    self.modifiers |= bit;
-                } else {
-                    self.modifiers &= !bit;
-                }
-            }
-            // Keep physically held modifiers. Post only to this session so
-            // our synthetic modifiers don't feed back into HID state.
-            CGEventSetFlags(event, self.flags());
-            CGEventPost(1, event);
-            CFRelease(event);
-        }
+        let event = CGEvent::new_keyboard_event(None, key, pressed)
+            .context("macOS could not create a keyboard event")?;
+        // Keep physically held modifiers. Post only to this session so
+        // our synthetic modifiers don't feed back into HID state.
+        quartz_modifier(&mut self.modifiers, usage, pressed);
+        CGEvent::set_flags(Some(&event), CGEventFlags(flags(self.modifiers)));
+        CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
         Ok(())
     }
 }

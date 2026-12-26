@@ -114,6 +114,14 @@ impl Destination {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn skip_unmapped(unavailable: &mut BTreeSet<Chord>, reserved: &BTreeSet<u8>) {
+    // An unusable physical key cannot be recovered by adding modifiers.
+    for &usage in reserved.range(104..=115) {
+        unavailable.extend((0..16).map(|mods| Chord { usage, mods }));
+    }
+}
+
 pub(super) fn next_chord(
     links: &[Link],
     library: &Library,
@@ -218,6 +226,10 @@ impl App {
     fn find_chord(&self, action: &Destination, only: Option<Chord>) -> Option<Chord> {
         let held = action.plain_trigger();
         let mut unavailable = self.shortcuts.unavailable.clone();
+        #[cfg(target_os = "linux")]
+        if let Some(keys) = self.shortcuts.registry.unavailable_wayland_keys() {
+            skip_unmapped(&mut unavailable, keys);
+        }
         // A previously occupied, earlier key can become available during a
         // write. Recheck the chosen trigger, never substitute a different one.
         if let Some(chord) = only {
@@ -749,6 +761,23 @@ impl App {
                     caption(ui, notice(e));
                 } else {
                     ui.colored_label(Color32::LIGHT_RED, notice(e));
+                    if self
+                        .shortcuts
+                        .registry
+                        .unavailable_wayland_keys()
+                        .is_some_and(|keys| keys.contains(&l.chord.usage))
+                    {
+                        // Only an explicit click changes this draft. The new
+                        // shortcut still needs approval and a separate Save.
+                        if let Some(chord) = self.free_chord(&l.action) {
+                            if small(ui, tr("Try another shortcut")).clicked() {
+                                self.shortcuts.inline.link = Some(Link { chord, ..l.clone() });
+                                return Some(chord.binding());
+                            }
+                        } else {
+                            caption(ui, tr("Choose a free key in App Shortcuts first."));
+                        }
+                    }
                     if small(ui, tr("Retry Wayland access")).clicked() {
                         self.shortcuts
                             .registry
@@ -1466,6 +1495,44 @@ mod tests {
             .extend((104..=115).map(|usage| Chord { usage, mods: 0 }));
         assert_eq!(app.free_chord(&target), None);
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_suggestions_exclude_system_keys_even_after_plain_keys_run_out() {
+        let mut app = App::workspace(&Context::default());
+        let action = Destination::Macro {
+            name: "Example".into(),
+            revision: [7; 32],
+            method: Playback::Once,
+        };
+        let original = app.propose(action.clone()).unwrap();
+        let mut reserved: BTreeSet<_> = (104..=114).collect();
+        skip_unmapped(&mut app.shortcuts.unavailable, &reserved);
+        let last = Chord {
+            usage: 115,
+            mods: 0,
+        };
+        assert_eq!(app.free_chord(&action), Some(last));
+        assert_eq!(
+            app.shortcuts.inline.link.as_ref().unwrap().chord.binding(),
+            original
+        );
+        reserved.insert(115);
+        skip_unmapped(&mut app.shortcuts.unavailable, &reserved);
+        assert_eq!(app.free_chord(&action), None);
+        assert_eq!(
+            app.free_chord(&Destination::Cycle {
+                model: WIRED,
+                backward: false
+            }),
+            None
+        );
+        assert_eq!(
+            app.shortcuts.inline.link.as_ref().unwrap().chord.binding(),
+            original
+        );
+        assert!(app.global_links().is_empty());
+    }
+
     #[test]
     fn suggested_triggers_avoid_live_keys_and_other_actions_on_their_modifier_variants() {
         let mut app = App::workspace(&Context::default());

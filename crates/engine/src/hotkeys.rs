@@ -19,6 +19,8 @@ use windows as platform;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(any(target_os = "macos", test))]
+mod carbon;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -58,46 +60,64 @@ impl Chord {
     }
 }
 
-/// A registered shortcut may sit in the UI queue while a different
-/// application takes focus. Never start a Windows macro in that new window.
-/// The transient handle is compared only. We don't read titles or log input.
+/// A registered shortcut can sit in the UI queue while another window
+/// takes focus. Only compare the transient identity of the original window.
+/// We don't read titles or log input.
 #[derive(Clone, Copy)]
 pub struct Press {
     pub key: Chord,
     pub at: Instant,
-    #[cfg(windows)]
     window: Option<u64>,
+    #[cfg(target_os = "macos")]
+    mouse_app: Option<i32>,
 }
 
 impl Press {
     fn new(key: Chord, at: Instant) -> Self {
+        // Resolve the application and window in the same AX query. Never
+        // retry a failed window lookup against a different application.
+        #[cfg(target_os = "macos")]
+        let focus = crate::foreground::macos::shortcut_focus();
         Self {
             key,
             at,
-            #[cfg(windows)]
-            window: {
-                // SAFETY: no parameters. No handle ownership is transferred.
-                let hwnd =
-                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-                (!hwnd.is_null()).then_some(hwnd as usize as u64)
-            },
+            #[cfg(not(target_os = "macos"))]
+            window: crate::foreground::shortcut_window(),
+            #[cfg(target_os = "macos")]
+            window: focus.and_then(crate::foreground::macos::Focus::window),
+            #[cfg(target_os = "macos")]
+            mouse_app: focus.and_then(crate::foreground::macos::Focus::mouse_app),
         }
     }
 
     /// A delayed desktop press cannot arm a recording or type into an
-    /// unrelated foreground window. Only Windows includes an event HWND.
+    /// unrelated foreground window. A slow foreground lookup also counts
+    /// against the same lifetime as a delayed UI frame.
     pub fn target(&self) -> Option<crate::foreground::Target> {
+        self.window?;
         let target = crate::foreground::target()?;
-        #[cfg(windows)]
-        if !self.matches_window(&target) {
-            return None;
-        }
-        Some(target)
+        self.matches_window(&target, Instant::now())
+            .then_some(target)
     }
 
-    #[cfg(windows)]
-    fn matches_window(&self, target: &crate::foreground::Target) -> bool {
-        self.window == Some(target.window)
+    fn matches_window(&self, target: &crate::foreground::Target, now: Instant) -> bool {
+        self.window == Some(target.window) && self.fresh(now)
+    }
+
+    fn fresh(&self, now: Instant) -> bool {
+        now.checked_duration_since(self.at)
+            .is_some_and(|age| age < TRIGGER_LIFETIME)
+    }
+
+    /// Direct mouse output only. A press captured with a window cannot
+    /// downgrade to an application target after the original window closes.
+    #[cfg(target_os = "macos")]
+    pub fn mouse_app(&self) -> Option<i32> {
+        let pid = self.mouse_app?;
+        (self.window.is_none()
+            && crate::foreground::macos::windowless_pid() == Some(pid)
+            && self.fresh(Instant::now()))
+        .then_some(pid)
     }
 }
 
@@ -106,10 +126,6 @@ struct Events {
     tx: mpsc::SyncSender<Press>,
 }
 impl Events {
-    #[cfg(not(windows))]
-    fn notify(&self, key: Chord) {
-        self.notify_at(key, Instant::now());
-    }
     fn notify_at(&self, key: Chord, at: Instant) {
         if self.tx.try_send(Press::new(key, at)).is_ok() {
             self.wake.now();
@@ -179,6 +195,10 @@ impl Registry {
         self.portal.as_ref()?.access(chord)
     }
     #[cfg(target_os = "linux")]
+    pub fn unavailable_wayland_keys(&self) -> Option<&BTreeSet<u8>> {
+        self.portal.as_ref()?.unavailable()
+    }
+    #[cfg(target_os = "linux")]
     pub fn approved(&self, chord: Chord, kind: wayland::Kind) -> bool {
         self.portal.as_ref().is_some_and(|listener| {
             listener.keys.get(&chord) == Some(&kind)
@@ -213,6 +233,11 @@ impl Registry {
             return;
         }
         if self.requested == keys && self.mouse == mouse {
+            #[cfg(target_os = "linux")]
+            if self.keep_x11() {
+                return;
+            }
+            #[cfg(not(target_os = "linux"))]
             return;
         }
         self.owner = None;
@@ -260,16 +285,45 @@ impl Registry {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    fn keep_x11(&mut self) -> bool {
+        match self.owner.as_ref().and_then(linux::Owner::ended) {
+            None => true,
+            // Rebuild the exact passive grabs after a lock mapping change.
+            Some(linux::End::Layout) => false,
+            Some(linux::End::Lost) => {
+                // Fail closed, discard queued presses and wait for explicit
+                // re-enablement instead of retrying a dead connection each frame.
+                self.owner = None;
+                self.input = None;
+                for &key in &self.requested {
+                    self.errors.entry(key).or_insert_with(|| {
+                        "Desktop shortcut access ended. Enable the shortcut again to reconnect."
+                            .into()
+                    });
+                }
+                true
+            }
+        }
+    }
     pub fn poll(&mut self) -> Option<Chord> {
         self.poll_press().map(|press| press.key)
     }
     pub fn registered(&self, key: Chord) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.owner.as_ref().and_then(linux::Owner::ended).is_some() {
+            return false;
+        }
         self.requested.contains(&key) && !self.errors.contains_key(&key)
     }
     pub fn poll_press(&mut self) -> Option<Press> {
         // Key-repeat suppression belongs to the desktop listener, where
         // releases and repeats can be distinguished. Never replay a backlog
         // into a new foreground application after a suspended UI.
+        #[cfg(target_os = "linux")]
+        if self.owner.as_ref().and_then(linux::Owner::ended).is_some() {
+            return None;
+        }
         let rx = self.input.as_ref()?;
         while let Ok(press) = rx.try_recv() {
             if press.at.elapsed() < TRIGGER_LIFETIME {
@@ -289,12 +343,12 @@ mod tests {
         Press {
             key,
             at,
-            #[cfg(windows)]
             window: Some(125),
+            #[cfg(target_os = "macos")]
+            mouse_app: None,
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_desktop_macro_cannot_follow_a_hotkey_into_another_window() {
         let mut p = press(
@@ -308,12 +362,14 @@ mod tests {
             window: 125,
             app: "editor.exe".into(),
         };
-        assert!(p.matches_window(&target));
+        assert!(p.matches_window(&target, p.at));
+        assert!(p.matches_window(&target, p.at + Duration::from_millis(249)));
+        assert!(!p.matches_window(&target, p.at + TRIGGER_LIFETIME));
         // Even another window of the same process must not receive output.
         target.window = 126;
-        assert!(!p.matches_window(&target));
+        assert!(!p.matches_window(&target, p.at));
         p.window = None;
-        assert!(!p.matches_window(&target));
+        assert!(!p.matches_window(&target, p.at));
     }
     #[test]
     fn modifier_variants_only_cover_the_reserved_mouse_key() {

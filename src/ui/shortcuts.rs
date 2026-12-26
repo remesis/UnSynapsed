@@ -772,7 +772,7 @@ impl App {
             }
             MouseButton6 { model } => {
                 if self.button6_available(model) && self.shortcuts.button6.is_none() {
-                    match playback::Session::button6(key, &self.wake) {
+                    match playback::Session::button6(key, &self.wake, expected) {
                         Ok(s) => self.shortcuts.button6 = Some(s),
                         Err(e) => self.info(e.to_string()),
                     }
@@ -997,29 +997,54 @@ impl App {
                 ) {
                     // A registered key can arrive while the UI is busy. Pin
                     // the original window through startup and queue playback.
-                    #[cfg(windows)]
-                    let target = if matches!(
+                    let needs_window = matches!(
                         link.action,
                         Destination::Macro { .. }
                             | Destination::HorizontalScroll { .. }
                             | Destination::Combined(_)
                             | Destination::Text(_)
-                    ) {
-                        let Some(window) = press.target() else {
+                            | Destination::MouseButton6 { .. }
+                    );
+                    let target = if !portal && needs_window {
+                        let target = press.target().map(playback::Target::Window);
+                        #[cfg(target_os = "macos")]
+                        let target = target.or_else(|| {
+                            if link.mouse6() {
+                                press.mouse_app().map(playback::Target::MouseApp)
+                            } else {
+                                None
+                            }
+                        });
+                        let Some(target) = target else {
                             if let Destination::Macro {
                                 revision, method, ..
                             } = &link.action
                             {
                                 self.shortcuts.stop_for_press(key, *revision, *method);
                             }
+                            #[cfg(target_os = "macos")]
+                            if self.shortcuts.stop_error.is_none()
+                                && !unsynapsed_engine::TEST_SUPPORT
+                                && !crate::foreground::macos::trusted()
+                            {
+                                self.info("To send local shortcuts, request Accessibility in Settings → General.");
+                                ctx.request_repaint();
+                            }
                             continue;
                         };
-                        Some(playback::Target::Window(window))
+                        Some(target)
                     } else {
                         None
                     };
-                    #[cfg(not(windows))]
-                    let target = None;
+                    #[cfg(target_os = "linux")]
+                    let target = if portal && matches!(link.action, Destination::Macro { .. }) {
+                        let Some(access) = self.shortcuts.registry.portal(key) else {
+                            continue;
+                        };
+                        Some(playback::Target::Portal(access.for_press(press)))
+                    } else {
+                        target
+                    };
                     if self.shortcuts.stop_error.is_some() {
                         ctx.request_repaint();
                         break;
@@ -1393,6 +1418,15 @@ impl App {
                 if !d.key.valid() {
                     ui.label(tr("Use Ctrl, Alt or Super with letters and numbers."));
                 }
+                #[cfg(target_os = "macos")]
+                let approved = if crate::catalog::onboard::local::supports_key(d.key.usage) {
+                    approved
+                } else {
+                    // A saved shortcut from another desktop can still be
+                    // reviewed and reassigned to a local key.
+                    ui.label(tr("This key has no macOS equivalent."));
+                    false
+                };
                 #[cfg(target_os = "linux")]
                 let approved = approved
                     && (!portal

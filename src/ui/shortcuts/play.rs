@@ -81,6 +81,12 @@ impl Queue {
 }
 
 impl State {
+    fn trigger_available(&self, key: Chord) -> bool {
+        // A lost X11 listener can leave the saved link enabled but unable
+        // to stop an active toggle. Do not continue or advance its queue.
+        !cfg!(target_os = "linux") || self.registry.registered(key)
+    }
+
     // A new attempt must be distinguishable from an earlier successful
     // test of the same shortcut. Refreshes and releases reuse its number.
     pub(super) fn report_attempt(&mut self, report: Report) {
@@ -220,6 +226,7 @@ impl App {
         if self.editor.game_take.is_some() || !self.global_links().iter().any(|l| {
             l.enabled
                 && matches!(l.action, Destination::MouseButton6 { model } if self.button6_available(model))
+                && self.shortcuts.trigger_available(l.chord)
                 && session.trigger.is_some_and(|key| l.conflicts(key, false))
         }) {
             self.shortcuts.button6 = Some(session);
@@ -247,6 +254,7 @@ impl App {
             || links.iter().any(|l| {
                 l.enabled
                     && Some(l.chord) == s.trigger
+                    && self.shortcuts.trigger_available(l.chord)
                     && match &l.action {
                         Destination::Macro {
                             revision, method, ..
@@ -255,7 +263,14 @@ impl App {
                         _ => false,
                     }
             });
-        if !armed || self.shortcuts.queue.0.iter().any(|(_, q)| !q.armed(links)) {
+        if !armed
+            || self
+                .shortcuts
+                .queue
+                .0
+                .iter()
+                .any(|(_, q)| !q.armed(links) || !self.shortcuts.trigger_available(q.key))
+        {
             self.shortcuts.playing = Some(s);
             self.shortcuts.cancel_playback();
             return;

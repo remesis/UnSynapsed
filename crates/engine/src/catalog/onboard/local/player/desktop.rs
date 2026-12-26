@@ -178,7 +178,7 @@ impl Target {
         match self {
             Self::Window(t) => t.focused(),
             #[cfg(target_os = "macos")]
-            Self::MouseApp(pid) => foreground::macos::active_pid() == Some(*pid),
+            Self::MouseApp(pid) => foreground::macos::windowless_pid() == Some(*pid),
             #[cfg(target_os = "linux")]
             Self::Portal(a) => a.active(),
         }
@@ -359,15 +359,26 @@ impl Session {
         crate::controls::pressed(trigger.usage)?;
         desktop_output(&Program::Direct(Key::Mouse(6))).map(drop)
     }
-    pub fn button6(trigger: Chord, wake: &crate::wake::Wake) -> Result<Self> {
+    pub fn button6(
+        trigger: Chord,
+        wake: &crate::wake::Wake,
+        expected: Option<&Target>,
+    ) -> Result<Self> {
         Self::button6_trigger(trigger)?;
         crate::controls::pressed(trigger.usage)?;
-        let target = foreground::target().map(Target::Window);
-        #[cfg(target_os = "macos")]
-        let target = target.or_else(|| foreground::macos::active_pid().map(Target::MouseApp));
+        let target = match expected {
+            #[cfg(target_os = "macos")]
+            Some(Target::MouseApp(_)) => foreground::macos::windowless_pid().map(Target::MouseApp),
+            _ => foreground::target().map(Target::Window),
+        };
+        let target = target.context("Focus the target application first.")?;
+        ensure!(
+            target.accepts(expected),
+            "The queued application's focus changed."
+        );
         Self::spawn(
             Program::Direct(Key::Mouse(6)),
-            target.context("Focus the target application first.")?,
+            target,
             Some(trigger),
             None,
             &Writer::default(),
@@ -425,6 +436,13 @@ impl Session {
             target.accepts(call.target),
             "The queued application's focus changed."
         );
+        #[cfg(target_os = "linux")]
+        let target = match call.target {
+            // The freshly checked grant is still the original session.
+            // Preserve the activation captured before the UI dispatched it.
+            Some(Target::Portal(original)) => Target::Portal(original.clone()),
+            _ => target,
+        };
         let Shortcut {
             method,
             name,
@@ -711,6 +729,19 @@ mod tests {
         assert!(active.accepts(None));
         assert!(active.accepts(Some(&window(42))));
         assert!(!active.accepts(Some(&window(24))));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn direct_mouse_targets_cannot_replace_windows_or_cross_processes() {
+        let app = Target::MouseApp(42);
+        let window = Target::Window(foreground::Target {
+            app: "editor".into(),
+            window: (42 << 32) | 1,
+        });
+        assert!(app.accepts(Some(&Target::MouseApp(42))));
+        assert!(!app.accepts(Some(&Target::MouseApp(43))));
+        assert!(!app.accepts(Some(&window)));
+        assert!(!window.accepts(Some(&app)));
     }
     #[test]
     fn portal_checks_window_dependent_rows_before_playing_any_keys() {
