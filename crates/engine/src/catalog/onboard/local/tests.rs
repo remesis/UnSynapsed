@@ -164,7 +164,8 @@ fn legacy_mouse_dpi_buttons_have_distinct_local_press_and_release_events() -> Re
         let p = &PRODUCTS[&pid];
         let mut lib = Library::default();
         let mut plan = Automatic::default();
-        for (id, key) in [("DKM_M_01", 4), ("DKM_M_02", 5)] {
+        // A linked F13 action and a separate Ctrl+F20 shortcut.
+        for (id, key, mods) in [("DKM_M_01", 104, 0), ("DKM_M_02", 111, 1)] {
             let b = p.layout().buttons.iter().find(|b| b.id == id).unwrap();
             assert!(b.assignment_allowed(p));
             assert!(crate::catalog::buttons::physical(p, id, &b.view).is_none());
@@ -179,6 +180,7 @@ fn legacy_mouse_dpi_buttons_have_distinct_local_press_and_release_events() -> Re
                     Assignment {
                         binding: Binding {
                             value: key,
+                            mods,
                             ..Default::default()
                         },
                         name: None,
@@ -202,7 +204,8 @@ fn legacy_mouse_dpi_buttons_have_distinct_local_press_and_release_events() -> Re
         ];
         let layout = reports::MouseKeys::layout(pid, &desc).unwrap();
         for (a, b) in [(0x20, 0), (0x20, 0x21), (0x21, 0), (0x21, 0), (0, 0)] {
-            let report = [4, a, b, 0, 0, 0, 0, 0];
+            let mut report = [0; if cfg!(windows) { 16 } else { 8 }];
+            report[..3].copy_from_slice(&[4, a, b]);
             dispatch(
                 &rules,
                 &mut gates,
@@ -214,7 +217,14 @@ fn legacy_mouse_dpi_buttons_have_distinct_local_press_and_release_events() -> Re
         }
         assert_eq!(
             *log.0.borrow(),
-            [(4, true), (5, true), (4, false), (5, false)]
+            [
+                (104, true),
+                (224, true),
+                (111, true),
+                (104, false),
+                (111, false),
+                (224, false)
+            ]
         );
     }
     Ok(())

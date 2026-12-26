@@ -95,6 +95,10 @@ impl Transport for Keyboard {
             assert_eq!(&command[5..7], &[2, 0]);
             if self.pid == 0x022b {
                 assert_eq!(command[1], 0x1f);
+            } else if self.pid == 0x005c {
+                assert_eq!(command[1], 0x3f);
+            } else if self.pid == 0x0046 {
+                assert_eq!(command[1], 0xff);
             } else if matches!(self.pid, 0x0228 | 0x0295) {
                 assert_eq!(command[1], 0);
             }
