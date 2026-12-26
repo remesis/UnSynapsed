@@ -59,6 +59,18 @@ The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyb
 
 For **high polling rates**, open the paired mouse’s **Performance** tab. Available rates depend on the mouse, receiver, firmware and whether a keyboard shares the receiver. Some receivers have a live rate and a separate rate for each stored slot. The editor distinguishes the two when the device reports both. The selected rate is a setting. To measure how many motion reports actually reach Windows, see [Diagnostics](#diagnostics).
 
+When a keyboard shares a **Mouse Dock V2 Pro** (`00F1`), the following mice can offer **2,000 Hz** after a successful live polling read and a mouse firmware check. A sleeping keyboard still counts. If either check fails or only a stored rate is available, the limit stays at 1,000 Hz. Wake the mouse and choose **Refresh** to check again.
+
+| Mouse | Minimum mouse firmware |
+|---|---|
+| Basilisk V3 Pro, Basilisk V3 Pro 35K, Basilisk V3 Pro 35K Phantom Green Edition, Cobra HyperSpeed | 3.0.1 |
+| Cobra Pro | 3.0.2 |
+| Basilisk V3 Pro 35K Xbox 25 Anniversary Edition | 1.0.5 |
+| Basilisk V4 Pro | 1.0.12 |
+| Basilisk V4 HyperSpeed | 1.0.16 |
+
+When a Naga V3 Pro shares a Mouse Dock V2 Pro with a keyboard, the receiver may reject high-speed reads. If the pairing and profile stay the same and the mouse confirms a standard rate, **Performance** shows that rate as **Read only**. Polling changes, Smart Polling and the battery cap are unavailable on this connection. You can still edit local profiles. Refresh the device after changing the pairing.
+
 On the Mouse Dock V2 Pro, both readings can show 8,000 Hz after reconnect while Windows receives about 1,000 reports per second. When the active linked slot, receiver and power policy all agree on 8,000 Hz and the mouse is paired alone, UnSynapsed can briefly switch the live rate to 1,000 Hz and back. This leaves the saved slot rate intact. Reselecting 8,000 Hz also requests a check. A routine refresh only reads the rates.
 
 **Low Power Mode** sets the battery percentage at which the mouse starts saving power. On mice with a 5–100% slider, select a live rate of 1,000 Hz or less before adjusting it. UnSynapsed saves the setting to the selected local profile and checks the device after a live change. Synapse can keep its own cached value. Close it before testing and use **Refresh** in UnSynapsed to check the mouse. Sleep time and low-battery lighting are separate settings.
@@ -73,7 +85,7 @@ Use **Dashboard → Add WiFi Device** or **Gamer Room**. Open the dialog explici
 - For **Aether Lamp Pro, Lamp, Light Bulb, Light Strip, Monitor Light Bar and Standing Light Bars**, complete initial Matter commissioning separately. Use **Find lights** once the light has joined your network. UnSynapsed does not implement Matter commissioning or cloud accounts.
 - Controls depend on device replies. They include white and RGB brightness, white panel temperature, power in normal device mode and advertised static, breathing and spectrum effects. Light bars check their supply limits. Key Light Chroma requires the white panel at 15% or below before enabling Chroma. Each write requests a fresh reading for verification.
 
-These paths are experimental. The Windows hardware check read the actual V3 pairing and opened both notification interfaces on a Mouse Dock V2 Pro. The pairing state machine and Wi-Fi controls were tested with synthetic devices. No physical pairing was replaced and no Wi-Fi light was available for a live test.
+These paths are experimental. The Windows hardware check read the actual V3 pairing and opened both notification interfaces on a Mouse Dock V2 Pro. A [macOS test report](https://github.com/remesis/UnSynapsed/issues/39) confirmed mouse and keyboard scans, pairing and removal on that dock with corrected scan and bind addresses. Automated pairing and Wi-Fi tests use synthetic devices.
 
 ### Philips Hue
 

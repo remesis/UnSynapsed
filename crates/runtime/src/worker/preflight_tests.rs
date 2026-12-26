@@ -997,7 +997,7 @@ fn low_battery_session(device: &PollingProfiles) -> Session {
     };
     assert!(matches!(
         session.tick(),
-        Some(Reply::Tick(_, _, Some(125), _))
+        Some(Reply::Tick(_, _, Some(PollingReading::Live(rate)), _)) if rate.hz == 125
     ));
     session
 }
@@ -1432,6 +1432,69 @@ fn header_activates_existing_slot_once_and_rejects_changed_occupants() {
     assert_eq!(active.get(), 2);
     assert!(session.switch_profile(select).is_err());
     assert_eq!(*writes.borrow(), [[5, 4]]);
+}
+
+#[test]
+fn shared_dock_profile_keeps_other_controls_and_never_arms_a_read_only_rate() -> Result<()> {
+    struct Shared(Box<dyn Transport>);
+    impl Transport for Shared {
+        fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+            self.0.send(packet)
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            let mut reply = self.0.recv()?;
+            match reply[6..8] {
+                [0, 0xbf] => {
+                    reply[5] = 7;
+                    reply[8..15].copy_from_slice(&[2, 1, 0, 0xe8, 1, 2, 0x90]);
+                }
+                [0, 0xc0] => reply[0] = 5,
+                [0, 0x8e] => reply[9] = 1,
+                _ => return Ok(reply),
+            }
+            reply[88] = reply[2..88].iter().fold(0, |a, b| a ^ b);
+            Ok(reply)
+        }
+    }
+    let (mut session, writes) =
+        recording_session(two_slot_mouse(Rc::new(std::cell::Cell::new(1)), false));
+    let mut link = session.link.take().unwrap();
+    link.io = Box::new(Shared(link.io));
+    session.link = Some(link);
+    let key = Slot::named(1, "Default");
+    for (hz, smart, warn) in [
+        (1000, false, false),
+        (1000, true, true),
+        (8000, false, true),
+    ] {
+        let rule = Profile {
+            hz,
+            game_hz: 1000,
+            smart,
+            ..Default::default()
+        };
+        session.policy = Some(rule.clone());
+        let result = session.switch_profile(profiles::Switch {
+            pid: DOCK,
+            target: key.clone(),
+            from: Some(key.clone()),
+            mouse: true,
+            resume_only: true,
+            rule: Some(Box::new(rule)),
+        })?;
+        assert_eq!(result.warning.is_some(), warn);
+        assert!(
+            matches!(result.active, profiles::Active::Mouse(s) if s.shared_hz == Some(1000) && !s.profile.smart)
+        );
+        assert!(session.policy.is_none() && session.rate.is_none());
+        session.last_power = None;
+        assert!(matches!(
+            session.tick(),
+            Some(Reply::Tick(_, _, Some(PollingReading::SharedDock(1000)), _))
+        ));
+    }
+    assert!(writes.borrow().is_empty());
+    Ok(())
 }
 
 #[test]

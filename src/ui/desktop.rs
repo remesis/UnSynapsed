@@ -688,8 +688,10 @@ impl App {
         match Screen::dedicated(pid) {
             Some(Screen::Pairing) => self.selected_profile(Target::Dock).map_or_else(
                 || {
-                    if self.online && route(self.pid).paired().is_some() {
+                    if self.online && route(self.pid).pid == pid {
                         tr("On dock")
+                    } else if pid == DOCK && self.hardware.connected.contains(&pid) {
+                        tr("Connected")
                     } else {
                         tr("Offline")
                     }
@@ -1482,6 +1484,24 @@ mod tests {
             app.library.selected.insert(target, name.into());
         }
         app
+    }
+
+    #[test]
+    fn dock_card_distinguishes_receiver_connection_from_dedicated_session() {
+        let ctx = Context::default();
+        let mut app = paired_app(&ctx, &[]);
+        assert_eq!(app.card_status(DOCK), tr("On dock"));
+        app.pid = crate::model::DONGLE;
+        assert_eq!(app.card_status(DOCK), tr("Connected"));
+        assert_eq!(app.card_status(app.pid), tr("On mouse"));
+        app.pid = DOCK;
+        app.online = false;
+        assert_eq!(app.card_status(DOCK), tr("Connected"));
+        app.hardware.connected.clear();
+        assert_eq!(app.card_status(DOCK), tr("Offline"));
+        let mut saved = paired_app(&ctx, &[(Target::Dock, "Desk")]);
+        saved.online = false;
+        assert_eq!(saved.card_status(DOCK), "Desk");
     }
 
     #[test]

@@ -215,7 +215,10 @@ pub fn threshold_polling<'a>(
 ) -> Result<Option<Control>, &'static str> {
     let fast = match receiver {
         Some((rx, shared)) => {
-            super::polling::limit(pid, Some(rx), shared) > 1000
+            (super::polling::limit(pid, Some(rx), shared) > 1000
+                || rx == crate::model::DOCK
+                    && shared
+                    && super::polling::shared_minimum(pid).is_some())
                 && super::polling::paired_mouse(pid, rx, shared, None).is_some()
         }
         None => PRODUCTS.get(&pid).is_some_and(|p| {
@@ -611,7 +614,8 @@ mod tests {
         for (pid, receiver, shared, unshare_on_read, blocked) in [
             (0xaa, None, false, false, false),
             (0xab, None, false, false, false),
-            (0xab, Some(DOCK), true, false, false),
+            (0xa6, Some(DOCK), true, false, false),
+            (0xab, Some(DOCK), true, false, true),
             (0xab, Some(DOCK), true, true, true),
             (0xab, Some(DOCK), false, false, true),
             (0xc1, Some(0xcf), false, false, false),

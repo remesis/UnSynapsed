@@ -11,7 +11,7 @@ use crate::{
     bindings::*,
     device::{
         Area, DeleteTicket, EditTarget, Fields, LocalState, MacroResolution, OnboardRequest,
-        OnboardReview, Polling, Snapshot,
+        OnboardReview, Polling, PollingReading, Snapshot,
     },
     foreground, input_mode,
     link::Link,
@@ -349,7 +349,7 @@ pub enum Reply {
     DeleteReady(Box<DeleteTicket>),
     WriteFailed(String),
     Error(String),
-    Tick(Option<u8>, bool, Option<u16>, String),
+    Tick(Option<u8>, bool, Option<PollingReading>, String),
 }
 /// An operation owns its completion. Unsolicited updates never have an ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2556,15 +2556,15 @@ impl Session {
                 .last_power
                 .is_none_or(|t| t.elapsed() >= POWER_INTERVAL)
             || l.on_dock().is_some_and(|on_pad| on_pad != self.power.1);
-        let mut observed = self.rate;
+        let mut observed = self.rate.map(PollingReading::Live);
         if poll {
             self.last_power = Some(Instant::now());
             let Ok((level, charging)) = l.power() else {
                 return Some(self.mouse_unavailable());
             };
             self.power = (Some(level), charging);
-            observed = l.polling().ok();
-            if self.policy.is_some() && self.rate != observed {
+            observed = l.observe_polling(slot).ok();
+            if self.policy.is_some() && self.rate != observed.and_then(PollingReading::live) {
                 return Some(self.stop_rate(
                     "The polling rate or onboard profile changed or could not be verified.",
                 ));
@@ -2590,7 +2590,7 @@ impl Session {
                 match l.set_rate(before, target) {
                     Ok(rate) => {
                         self.rate = Some(rate);
-                        observed = self.rate;
+                        observed = Some(PollingReading::Live(rate));
                         if !p.smart && !p.eco {
                             self.policy = None;
                         }
@@ -2601,12 +2601,7 @@ impl Session {
         } else if !poll {
             return None;
         }
-        Some(Reply::Tick(
-            battery,
-            charging,
-            observed.map(|r| r.hz),
-            status,
-        ))
+        Some(Reply::Tick(battery, charging, observed, status))
     }
 }
 

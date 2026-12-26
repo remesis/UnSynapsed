@@ -9690,6 +9690,7 @@
   "Up (Y−)": "위 (Y−)",
   "Up + Right holds W + D. Keep UnSynapsed running for local playback.": "위 + 오른쪽을 누르면 W + D가 눌린 상태로 유지됩니다. 로컬 재생을 사용하려면 UnSynapsed를 계속 실행하세요.",
   "Up to 1,000 Hz while two devices are paired to the dock.": "도크에 장치 두 대가 페어링된 경우 최대 1,000 Hz입니다.",
+  "Up to 2,000 Hz while two devices are paired to the dock.": "도크에 장치 두 대가 페어링된 경우 최대 2,000 Hz입니다.",
   "Up to {0} Hz on this connection.": "이 연결에서 최대 {0} Hz까지 지원합니다.",
   "Up to {0} Hz on this connection. Higher rates require a compatible receiver with one device paired.": "이 연결에서는 최대 {0}Hz까지 지원합니다. 더 높은 속도를 사용하려면 장치 한 대만 페어링된 호환 수신기가 필요합니다.",
   "Up to {0} onboard profiles": "온보드 프로필 최대 {0}개",

@@ -9690,6 +9690,7 @@
   "Up (Y−)": "上 (Y−)",
   "Up + Right holds W + D. Keep UnSynapsed running for local playback.": "上 + 右で W + D を押し続けます。ローカル再生には UnSynapsed を起動したままにしてください。",
   "Up to 1,000 Hz while two devices are paired to the dock.": "ドックに 2 台のデバイスがペアリングされている場合は最大 1,000 Hz です。",
+  "Up to 2,000 Hz while two devices are paired to the dock.": "ドックに 2 台のデバイスがペアリングされている場合は最大 2,000 Hz です。",
   "Up to {0} Hz on this connection.": "この接続では最大 {0} Hz。",
   "Up to {0} Hz on this connection. Higher rates require a compatible receiver with one device paired.": "この接続では最大 {0} Hz です。より高いレートには、1 台のデバイスのみとペアリングした対応レシーバーが必要です。",
   "Up to {0} onboard profiles": "最大 {0} 件のオンボードプロファイル",

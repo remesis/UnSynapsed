@@ -9690,6 +9690,7 @@
   "Up (Y−)": "上 (Y−)",
   "Up + Right holds W + D. Keep UnSynapsed running for local playback.": "上 + 右会按住 W + D。使用本地播放时请保持 UnSynapsed 运行。",
   "Up to 1,000 Hz while two devices are paired to the dock.": "扩展坞与两台设备配对时最高为 1,000 Hz。",
+  "Up to 2,000 Hz while two devices are paired to the dock.": "扩展坞与两台设备配对时最高为 2,000 Hz。",
   "Up to {0} Hz on this connection.": "此连接最高支持 {0} Hz。",
   "Up to {0} Hz on this connection. Higher rates require a compatible receiver with one device paired.": "此连接最高支持 {0} Hz。更高的速率需要使用仅配对了一台设备的兼容接收器。",
   "Up to {0} onboard profiles": "最多 {0} 个板载配置文件",

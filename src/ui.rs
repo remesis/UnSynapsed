@@ -765,6 +765,7 @@ impl App {
         self.online = false;
         self.snap.battery = None;
         self.snap.charging = false;
+        self.snap.shared_hz = None;
         self.snap.rules.clear();
         self.writes = Default::default();
         if matches!(
@@ -1112,7 +1113,7 @@ impl App {
                     self.snap.profile.smart = false;
                     self.snap.profile.eco = false;
                     self.snap.cap_threshold = None;
-                    self.snap.hz = None;
+                    self.snap.update_polling(None);
                     self.info(&msg);
                     self.msg = msg;
                 }
@@ -1541,10 +1542,10 @@ impl App {
                     }
                     self.msg = msg;
                 }
-                Reply::Tick(power, charging, hz, status) => {
+                Reply::Tick(power, charging, rate, status) => {
                     self.snap.battery = power;
                     self.snap.charging = charging;
-                    self.snap.hz = hz;
+                    self.snap.update_polling(rate);
                     self.notice = status
                 }
             }

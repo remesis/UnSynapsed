@@ -3,9 +3,7 @@ pub mod commands;
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) mod macos;
 use crate::model::*;
-#[cfg(not(target_os = "macos"))]
-use anyhow::Context;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{thread, time::Duration};
 pub trait Transport {
     fn mixer_effect(
@@ -176,6 +174,17 @@ impl std::fmt::Display for DefaultNameRejected {
     }
 }
 impl std::error::Error for DefaultNameRejected {}
+
+/// Only an explicit refusal of the live high-speed GET permits the separate
+/// read-only shared-dock path. A missed or malformed response does not.
+#[derive(Debug)]
+pub(crate) struct LivePollingUnsupported;
+impl std::fmt::Display for LivePollingUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("00/C0 unsupported")
+    }
+}
+impl std::error::Error for LivePollingUnsupported {}
 impl Link {
     pub fn connect(pid: u16) -> Result<Self> {
         let r = ROUTES
@@ -411,6 +420,13 @@ impl Link {
                         }
                         bail!("05/88 device status 3")
                     }
+                    5 if self.pid == DOCK
+                        && (tx, class, op, len) == (MOUSE, 0, 0xc0, 2)
+                        && args == [0]
+                        && (b[5] == 0 || (b[5] == 2 && b[8] == 0)) =>
+                    {
+                        return Err(LivePollingUnsupported.into());
+                    }
                     5 => bail!("{class:02X}/{op:02X} unsupported"),
                     s => bail!("{class:02X}/{op:02X} device status {s}"),
                 }
@@ -420,13 +436,33 @@ impl Link {
             "No matching reply to {tx:02X} {class:02X}/{op:02X}. Wake the device and close other controllers"
         )
     }
+    /// Check the actual receiver before arming a rule or writing a rate.
+    /// A sleeping second device still occupies a radio slot.
+    pub fn polling_limit(&mut self) -> Result<u16> {
+        if self.pid != DOCK {
+            return Ok(u16::MAX);
+        }
+        let list = commands::PAIRED_DEVICES.read_on(self, BASE, 80, &[])?;
+        ensure!(
+            paired(&list, DONGLE),
+            "Dock has no matching awake mouse. Check pairing and wake the mouse"
+        );
+        Ok(crate::catalog::polling::limit(
+            self.pid,
+            None,
+            !alone(&list, DONGLE),
+        ))
+    }
     pub(crate) fn check_polling_link(&mut self, hz: u16) -> Result<()> {
-        if self.pid == DOCK && hz > 1000 {
-            let list = commands::PAIRED_DEVICES.read_on(self, BASE, 80, &[])?;
-            ensure!(
-                alone(&list, DONGLE),
-                "Rates above 1,000 Hz require the mouse to be the only device paired to this dock"
-            );
+        let limit = self.polling_limit()?;
+        ensure!(
+            hz <= limit,
+            "Rates above 1,000 Hz require the mouse to be the only device paired to this dock"
+        );
+        if self.pid == DOCK && limit == 1000 {
+            // A readable saved bank alone must never authorize a stored
+            // write when selector zero rejects high-speed polling (#40).
+            self.polling().context("Cannot verify polling")?;
         }
         Ok(())
     }

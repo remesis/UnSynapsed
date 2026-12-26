@@ -950,16 +950,19 @@ mod tests {
             notice(format!("The pad now reports {reading}.")),
             trf!("The pad now reports {0}.", state)
         );
-        assert_eq!(
-            notice(
-                "Slot 2 saved rate 8000 Hz. Up to 1,000 Hz while two devices are paired to the dock."
-            ),
-            format!(
-                "{} {}",
-                trf!("Slot {0} saved rate {1} Hz.", 2, 8000),
-                tr("Up to 1,000 Hz while two devices are paired to the dock.")
-            )
-        );
+        for cap in [
+            "Up to 1,000 Hz while two devices are paired to the dock.",
+            "Up to 2,000 Hz while two devices are paired to the dock.",
+        ] {
+            assert_eq!(
+                notice(format!("Slot 2 saved rate 8000 Hz. {cap}")),
+                format!(
+                    "{} {}",
+                    trf!("Slot {0} saved rate {1} Hz.", 2, 8000),
+                    tr(cap)
+                )
+            );
+        }
         assert_eq!(
             notice("Polling change unconfirmed. The rate in profile 2 now reads 8000 Hz"),
             trf!(

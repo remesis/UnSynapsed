@@ -151,14 +151,20 @@ impl Control {
     pub(super) fn set_fast(self, link: &mut Link, slot: u8, hz: u16) -> Result<()> {
         let Self::FastPolling {
             tx,
+            max,
             store_tx,
             query,
-            ..
         } = self
         else {
             bail!("Expected a high-speed polling control")
         };
         query.size(link, slot)?;
+        if hz == 2000 && store_tx == Some(MOUSE) {
+            ensure!(
+                (max == 2000) == (link.io.paired_receiver() == Some((DOCK, true))),
+                "Polling receiver changed. Read controls again"
+            );
+        }
         ensure!(
             self.rates_for(link.pid).contains(&hz) && fits_link(link, hz),
             "This receiver cannot use {hz} Hz"
@@ -214,6 +220,21 @@ fn mouse_rates(pid: u16) -> Option<(u16, [u8; 4])> {
     })
 }
 
+// Synapse DeviceInfo.sharedDockPolling.minimumFirmwareFor2K, keyed by
+// dongleId. Product 226 main.69d16be6.js and 9439.fa700c5f.chunk.js
+// compare currentFWVersion (the mouse, not the dock) on a shared 00F1.
+// The Naga V3 Pro uses its own route and can reject 00:C0 when shared.
+pub(super) fn shared_minimum(pid: u16) -> Option<[u8; 4]> {
+    Some(match pid {
+        0xab | 0xcd | 0xd7 | 0xdb => [3, 0, 1, 0], // 170, 204, 214, 218
+        0xb0 => [3, 0, 2, 0],                      // 175
+        0xe3 => [1, 0, 12, 0],                     // 226
+        0xea => [1, 0, 16, 0],                     // 235
+        0xb00b => [1, 0, 5, 0],                    // 45066
+        _ => return None,
+    })
+}
+
 // These mouse receivers have isDongleHyperpollingDevice enabled in
 // products 158, 192 and 194. Their high-speed list starts at a 4 kHz cap.
 // 00C3 is the factory HyperPolling edition, distinct from 00B7 via 00B3.
@@ -246,7 +267,14 @@ pub fn paired_mouse(
     }
     let (base, required) = mouse_rates(pid)?;
     let max = if shared {
-        1000
+        if receiver == DOCK
+            && let Some(minimum) = shared_minimum(pid)
+            && firmware.is_some_and(|v| v[0] != 0 && !v.contains(&255) && v >= minimum)
+        {
+            2000
+        } else {
+            1000
+        }
     } else if firmware.is_some_and(|v| v != [255; 4] && v != [0; 4] && v >= required) {
         8000
     } else {
@@ -278,7 +306,20 @@ fn probe_mouse(link: &mut Link, fast: Control) -> Option<Control> {
         store_tx,
         query,
     };
-    if fast.read_at(link, 0).is_ok() {
+    if let Ok(Value::Polling(hz)) = fast.read_at(link, 0) {
+        // Only a live selector can unlock shared 2 kHz. A saved rate
+        // may belong to another receiver, even on this same mouse.
+        let pid = link.pid;
+        if max == 1000
+            && hz <= 2000
+            && link.io.paired_receiver() == Some((DOCK, true))
+            && shared_minimum(pid).is_some()
+        {
+            let firmware = mouse_firmware(link);
+            if link.io.paired_receiver() == Some((DOCK, true)) {
+                return paired_mouse(pid, DOCK, true, firmware);
+            }
+        }
         return Some(fast);
     }
     if link.io.paired_receiver() == Some((HYPERPOLLING, false)) {
@@ -447,6 +488,9 @@ fn mouse_limit_hint(
     control: Control,
 ) -> Option<String> {
     if via == Some(DOCK) && shared_dock && mouse_rates(pid).is_some() {
+        if control_limit(pid, via, shared_dock, Some(control)) == 2000 {
+            return Some("Up to 2,000 Hz while two devices are paired to the dock.".into());
+        }
         return Some("Up to 1,000 Hz while two devices are paired to the dock.".into());
     }
     if !matches!(control, Control::FastPolling { .. }) {
@@ -492,8 +536,58 @@ pub fn limit(pid: u16, via: Option<u16>, shared_dock: bool) -> u16 {
         u16::MAX
     }
 }
+
+/// The static cap remains conservative until a live read on this
+/// connection has confirmed the mouse and firmware. A solo 8 kHz
+/// reading carried over from a previous scan never raises the cap.
+pub fn control_limit(
+    pid: u16,
+    via: Option<u16>,
+    shared_dock: bool,
+    control: Option<Control>,
+) -> u16 {
+    if shared_dock
+        && via == Some(DOCK)
+        && shared_minimum(pid).is_some()
+        && matches!(
+            control,
+            Some(Control::FastPolling {
+                tx: MOUSE,
+                max: 2000,
+                store_tx: Some(MOUSE),
+                query: Query::Standard
+                    | Query::Both {
+                        receiver: Some((DOCK, true)),
+                        live_size: 2,
+                        ..
+                    },
+            })
+        )
+    {
+        2000
+    } else {
+        limit(pid, via, shared_dock)
+    }
+}
+
+// Used both for preflight on the logical child and for the final guard
+// on the physical receiver. Never issue a SET as a capability probe.
+pub(crate) fn verify_shared_2k(link: &mut Link, pid: u16) -> Option<Control> {
+    shared_minimum(pid)?;
+    let control = paired_mouse(pid, DOCK, true, mouse_firmware(link))?;
+    (control.rates_for(pid).contains(&2000)
+        && matches!(
+            control.read_at(link, 0),
+            Ok(Value::Polling(125 | 500 | 1000 | 2000))
+        ))
+    .then_some(control)
+}
+
 pub(super) fn fits_link(l: &mut Link, rate: u16) -> bool {
     let radio = l.io.paired_receiver();
+    if radio == Some((DOCK, true)) && rate == 2000 {
+        return verify_shared_2k(l, l.pid).is_some() && l.io.paired_receiver() == radio;
+    }
     if rate == 8000
         && radio.is_none()
         && let Some(required) = bundled_threshold(l.pid)
@@ -1398,7 +1492,12 @@ impl Guarded {
             let (link, _) = session.0.as_ref().context("Device no longer open")?;
             self.policy.check_link(link)?;
             let radio = link.io.paired_receiver();
-            let cap = limit(link.pid, radio.map(|s| s.0), radio.is_some_and(|s| s.1));
+            let cap = control_limit(
+                link.pid,
+                radio.map(|s| s.0),
+                radio.is_some_and(|s| s.1),
+                Some(self.policy.control),
+            );
             ensure!(
                 self.policy.rule.desktop <= cap && self.policy.rule.fullscreen <= cap,
                 "Polling limit changed. Read controls again"
@@ -1653,6 +1752,7 @@ mod tests {
         divisor: u8,
         receiver: Option<(u16, bool)>,
         firmware: [u8; 4],
+        firmware_len: Option<u8>,
         firmware_on_live_write: Option<[u8; 4]>,
         bundled_store_tx: Option<u8>,
         fast: [u8; 6],
@@ -1705,6 +1805,9 @@ mod tests {
                 (0, 0x87) => {
                     assert_eq!((r[1], r[5]), (MOUSE, 4));
                     r[8..12].copy_from_slice(&d.firmware);
+                    if let Some(len) = d.firmware_len {
+                        r[5] = len;
+                    }
                 }
                 (0, 0xc0 | 0x40) => {
                     let slot = usize::from(r[8]);
@@ -2861,6 +2964,178 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn shared_dock_uses_only_the_reviewed_mouse_firmware_thresholds() -> Result<()> {
+        let thresholds = [
+            (0xab, [3, 0, 1, 0]),
+            (0xb0, [3, 0, 2, 0]),
+            (0xcd, [3, 0, 1, 0]),
+            (0xd7, [3, 0, 1, 0]),
+            (0xdb, [3, 0, 1, 0]),
+            (0xe3, [1, 0, 12, 0]),
+            (0xea, [1, 0, 16, 0]),
+            (0xb00b, [1, 0, 5, 0]),
+        ];
+        for &pid in PRODUCTS.keys() {
+            let eligible = thresholds.iter().any(|&(id, _)| id == pid);
+            assert_eq!(shared_minimum(pid).is_some(), eligible, "{pid:04X}");
+            for receiver in [DOCK, 0xa4, 0xb3, 0xcf] {
+                let shared = paired_mouse(pid, receiver, true, Some([9; 4]));
+                assert_eq!(
+                    shared.is_some_and(|c| c.rates_for(pid).contains(&2000)),
+                    eligible && receiver == DOCK,
+                    "{pid:04X} via {receiver:04X}"
+                );
+            }
+        }
+        for (pid, required) in thresholds {
+            let slot = onboard::spec(pid).unwrap().slots;
+            let (mut link, d) = fixture(
+                pid,
+                Device {
+                    slot,
+                    receiver: Some((DOCK, true)),
+                    fast: [8; 6],
+                    firmware: required,
+                    ..Default::default()
+                },
+            );
+            let (fast, old) = read_mouse(&mut link).unwrap();
+            let fast = fast.observe_polling(&mut link)?;
+            assert_eq!(fast.rates_for(pid), [125, 500, 1000, 2000], "{pid:04X}");
+            assert_eq!(control_limit(pid, Some(DOCK), true, Some(fast)), 2000);
+            assert_eq!(limit(pid, Some(DOCK), true), 1000);
+            assert_eq!(fast.saved_polling(), Some((slot, 1000)));
+            assert!(
+                mouse_hint(pid, Some(DOCK), true, fast)
+                    .unwrap()
+                    .contains("2,000 Hz")
+            );
+            let [a, b, c, _] = required;
+            for firmware in [
+                [a, b, c - 1, 254],
+                [0; 4],
+                [255; 4],
+                [a, b, 255, 0],
+                [9, 0, 0, 255],
+            ] {
+                d.borrow_mut().firmware = firmware;
+                let slow = for_link(&mut link, control(pid));
+                assert_eq!(slow.rates_for(pid), [125, 500, 1000]);
+                assert!(fast.change(&mut link, old, Value::Polling(2000)).is_err());
+            }
+            d.borrow_mut().firmware = required;
+            for len in [0, 3, 5] {
+                d.borrow_mut().firmware_len = Some(len);
+                assert_eq!(
+                    for_link(&mut link, control(pid)).rates_for(pid),
+                    [125, 500, 1000]
+                );
+                assert!(fast.change(&mut link, old, Value::Polling(2000)).is_err());
+            }
+            d.borrow_mut().firmware_len = None;
+            for rate in [4000, 8000] {
+                assert!(fast.change(&mut link, old, Value::Polling(rate)).is_err());
+            }
+            assert!(d.borrow().writes.is_empty());
+            fast.change(&mut link, old, Value::Polling(2000))?;
+            assert_eq!(d.borrow().writes, [(0, 4), (slot, 4)]);
+            assert_eq!(fast.read(&mut link)?, Value::Polling(2000));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_dock_rechecks_live_rate_and_firmware_before_each_write() -> Result<()> {
+        let pid = 0xe3;
+        let (mut link, d) = fixture(
+            pid,
+            Device {
+                slot: 1,
+                receiver: Some((DOCK, true)),
+                fast: [8; 6],
+                firmware: [1, 2, 0, 0],
+                ..Default::default()
+            },
+        );
+        let fast = for_link(&mut link, control(pid));
+        assert_eq!(fast.rates_for(pid).last(), Some(&2000));
+        for divisor in [0, 1, 2, 3, 32, 128] {
+            d.borrow_mut().fast[0] = divisor;
+            assert_eq!(
+                for_link(&mut link, control(pid)).rates_for(pid).last(),
+                Some(&1000)
+            );
+            assert!(fast.set_fast(&mut link, 0, 2000).is_err());
+        }
+        d.borrow_mut().fast[0] = 8;
+        d.borrow_mut().short_live_only = true;
+        let stored = for_link(&mut link, control(pid));
+        assert_eq!(stored.profile_polling_slot(), Some(1));
+        assert_eq!(stored.rates_for(pid).last(), Some(&1000));
+        assert!(fast.set_fast(&mut link, 1, 2000).is_err());
+        d.borrow_mut().short_live_only = false;
+        d.borrow_mut().receiver = Some((DOCK, false));
+        let solo = for_link(&mut link, control(pid));
+        assert!(fast.set_fast(&mut link, 0, 2000).is_err());
+        d.borrow_mut().receiver = Some((DOCK, true));
+        assert!(solo.set_fast(&mut link, 0, 2000).is_err());
+        assert!(d.borrow().writes.is_empty());
+        d.borrow_mut().firmware_on_live_write = Some([1, 0, 11, 0]);
+        assert!(
+            fast.change(&mut link, Value::Polling(1000), Value::Polling(2000))
+                .is_err()
+        );
+        assert_eq!(d.borrow().writes, [(0, 4)]);
+        assert_eq!(d.borrow().fast[..2], [4, 8]);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_dock_limits_profile_review_and_smart_polling_to_live_capabilities() -> Result<()> {
+        let pid = 0xcd;
+        let (mut link, d) = fixture(
+            pid,
+            Device {
+                slot: 2,
+                receiver: Some((DOCK, true)),
+                fast: [8; 6],
+                firmware: [3, 0, 1, 0],
+                ..Default::default()
+            },
+        );
+        let settings = std::collections::BTreeMap::from([("Polling".into(), Value::Polling(2000))]);
+        let review = |l: &mut Link| super::super::onboard_settings::review(l, 2, &settings);
+        assert_eq!(review(&mut link)?.len(), 1);
+        let fast = for_link(&mut link, control(pid)).observe_polling(&mut link)?;
+        let mut session = Session(
+            Some((link, vec![(fast, Value::Polling(1000))])),
+            None,
+            Some(2),
+        );
+        let mut rule = Guarded::start(
+            &mut session,
+            Rule {
+                pid,
+                desktop: 1000,
+                fullscreen: 2000,
+            },
+        )?;
+        assert!(d.borrow().writes.is_empty());
+        let now = Instant::now();
+        rule.tick(&mut session, Some(true), now)?;
+        rule.tick(&mut session, Some(true), now + Duration::from_secs(4))?;
+        rule.step(&mut session, Some(false))?;
+        assert_eq!(d.borrow().writes, [(0, 4), (0, 8)]);
+        d.borrow_mut().firmware = [0; 4];
+        assert!(rule.step(&mut session, Some(true)).is_err());
+        let plan = review(&mut session.0.as_mut().unwrap().0)?;
+        assert_eq!(plan.len(), 0);
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(d.borrow().writes, [(0, 4), (0, 8)]);
+        Ok(())
+    }
+
     #[test]
     fn high_speed_requires_a_supported_mouse_receiver_and_firmware() {
         for (pid, required) in [

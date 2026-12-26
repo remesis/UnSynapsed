@@ -9690,6 +9690,7 @@
   "Up (Y−)": "Вверх (Y−)",
   "Up + Right holds W + D. Keep UnSynapsed running for local playback.": "Вверх + Вправо удерживает W + D. Для локального воспроизведения оставьте UnSynapsed запущенным.",
   "Up to 1,000 Hz while two devices are paired to the dock.": "До 1 000 Гц, если с док-станцией сопряжены два устройства.",
+  "Up to 2,000 Hz while two devices are paired to the dock.": "До 2 000 Гц, если с док-станцией сопряжены два устройства.",
   "Up to {0} Hz on this connection.": "До {0} Гц при этом подключении.",
   "Up to {0} Hz on this connection. Higher rates require a compatible receiver with one device paired.": "До {0} Гц при этом подключении. Для более высокой частоты нужен совместимый приёмник, сопряжённый только с одним устройством.",
   "Up to {0} onboard profiles": "Максимум встроенных профилей: {0}",

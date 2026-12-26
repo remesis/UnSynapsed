@@ -1472,6 +1472,11 @@ impl Control {
                 ..
             } => &[125, 500, 1000],
             Self::FastPolling {
+                max: 2000,
+                store_tx: Some(_),
+                ..
+            } => &[125, 500, 1000, 2000],
+            Self::FastPolling {
                 max: 4000,
                 store_tx: Some(_),
                 ..

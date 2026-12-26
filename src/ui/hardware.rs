@@ -1828,7 +1828,16 @@ impl Browser {
     }
 
     pub(super) fn rate_limit(&self, pid: u16) -> u16 {
-        crate::catalog::polling::limit(pid, self.radios.get(&pid).copied(), self.shared_dock)
+        let live = self.readings.iter().find_map(|(control, value, _)| {
+            (self.selected == Some(pid) && matches!(value, Ok(Value::Polling(_))))
+                .then_some(*control)
+        });
+        crate::catalog::polling::control_limit(
+            pid,
+            self.radios.get(&pid).copied(),
+            self.shared_dock,
+            live,
+        )
     }
 
     // The page has one sensitivity editor. The individual DPI control is
@@ -4906,6 +4915,55 @@ mod tests {
                 );
                 assert!(!app.writes.in_progress() && app.pending.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn shared_basilisk_polling_only_offers_two_khz_after_live_discovery() {
+        use crate::catalog::polling;
+        let pid = 0xe3;
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        app.hardware.select(pid);
+        app.hardware.connected = vec![pid, DOCK];
+        app.hardware.radios.insert(pid, DOCK);
+        app.hardware.shared_dock = true;
+        assert_eq!(app.hardware.rate_limit(pid), 1000);
+        for (shared, version, limit) in [
+            (false, Some([1, 0, 12, 0]), 1000),
+            (true, Some([1, 0, 11, 0]), 1000),
+            (true, None, 1000),
+            (true, Some([1, 0, 12, 0]), 2000),
+        ] {
+            let control = polling::paired_mouse(pid, DOCK, shared, version).unwrap();
+            app.hardware
+                .received(pid, Ok(vec![(control, Ok(Value::Polling(1000)))]));
+            assert_eq!(app.hardware.rate_limit(pid), limit);
+            assert_eq!(app.hardware.rate_limit(DOCK), 1000);
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                app.product_controls(ui, pid, Some(("Performance", "Polling Rate")));
+            });
+            let rates = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => t.galley.text().parse::<u16>().ok(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                rates,
+                if limit == 2000 {
+                    &[125, 500, 1000, 2000][..]
+                } else {
+                    &[125, 500, 1000][..]
+                }
+            );
+            assert!(!app.writes.in_progress() && app.pending.is_none());
+            app.hardware
+                .received(pid, Ok(vec![(control, Err("read failed".into()))]));
+            assert_eq!(app.hardware.rate_limit(pid), 1000);
         }
     }
 

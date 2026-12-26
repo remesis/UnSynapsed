@@ -183,6 +183,11 @@ fn select_existing(
     Ok((before, dest))
 }
 
+fn supported_rule(p: &Profile, route: Route, limit: u16) -> bool {
+    let supports = |rate| rate <= limit && route.rates.contains(&rate);
+    supports(p.hz) && (!p.smart || supports(p.game_hz)) && (!p.eco || supports(p.eco_hz))
+}
+
 impl Session {
     pub(super) fn switch_profile(&mut self, mut ticket: Switch) -> Result<Switched> {
         if !ticket.mouse {
@@ -238,21 +243,24 @@ impl Session {
             l.pid == ticket.pid && self.observed_slot == Some(l.slot()?),
             "The connected mouse or profile changed."
         );
-        let rules = ticket.rule.take().map(|p| {
+        let mut rules = ticket.rule.take().map(|p| {
             let mut r = *p;
             [r.hz, r.game_hz] = r.rates(ticket.pid);
             r.eco_hz = r.eco_hz.min(r.hz);
             r
         });
-        if let Some(p) = &rules {
-            let supported = l.polling_route().rates;
+        // A failed inventory read is not evidence that a rule is unsupported.
+        // Abort before changing the active slot or discarding its policy.
+        let over_limit = if let Some(p) = &rules {
+            let route = l.polling_route();
             ensure!(
-                supported.contains(&p.hz)
-                    && (!p.smart || supported.contains(&p.game_hz))
-                    && (!p.eco || supported.contains(&p.eco_hz)),
+                supported_rule(p, route, u16::MAX),
                 "The saved polling rule is unavailable on this connection."
             );
-        }
+            !supported_rule(p, route, l.polling_limit()?)
+        } else {
+            false
+        };
         let (previous, selected) = select_existing(l, &ticket, &mut self.live)?;
         let changed = previous != selected;
         if changed {
@@ -277,11 +285,24 @@ impl Session {
             "The profile changed before the device read finished."
         );
         let polling_route = l.polling_route();
+        // The profile is active. Keep its other settings available without
+        // applying a rate that the shared receiver cannot confirm.
+        let unsupported_polling = over_limit
+            || snap.shared_hz.is_some_and(|hz| {
+                rules
+                    .as_ref()
+                    .is_some_and(|p| p.smart || p.eco || p.hz != hz)
+            });
+        if over_limit || snap.shared_hz.is_some() {
+            rules = None;
+            self.policy = None;
+        }
         // A fresh attachment or physical slot change can leave this dock at
         // the USB default despite both selectors echoing 8 kHz. Use the
         // measured workaround only for that transition, never on polling,
         // refresh, or an unlinked profile. A failed pair is not retried.
-        let mut warning = None;
+        let mut warning = unsupported_polling
+            .then(|| "The saved polling rule is unavailable on this connection.".to_owned());
         if (ticket.resume_only || changed)
             && let Some(rule) = &rules
             && let Some(current) = Polling::from_snapshot(polling_route, &snap)
@@ -344,5 +365,75 @@ impl Session {
             s.profile.games.clone_from(&policy.games);
             s.profile.hz = policy.hz;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::Transport;
+
+    #[test]
+    fn failed_dock_inventory_keeps_the_previous_profile_and_rule() {
+        struct MissingInventory(Box<dyn Transport>, bool);
+        impl Transport for MissingInventory {
+            fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+                assert!(!self.1, "Unexpected request after failed preflight");
+                if packet[6..8] == [0, 0xbf] {
+                    self.1 = true;
+                    bail!("Simulated receiver inventory failure");
+                }
+                assert_eq!(packet[6..8], [5, 0x84]);
+                self.0.send(packet)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                self.0.recv()
+            }
+        }
+        let mut link = crate::simulation::mock(false);
+        link.io = Box::new(MissingInventory(link.io, false));
+        let mut session = Session {
+            observed_slot: Some(1),
+            link: Some(link),
+            policy: Some(Profile {
+                smart: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let switch = Switch {
+            pid: DOCK,
+            target: Slot::named(2, "Games"),
+            from: Some(Slot::named(1, "Default")),
+            mouse: true,
+            resume_only: false,
+            rule: Some(Box::default()),
+        };
+        assert!(session.switch_profile(switch).is_err());
+        assert_eq!(session.observed_slot, Some(1));
+        assert!(session.policy.is_some_and(|p| p.smart));
+    }
+
+    #[test]
+    fn shared_dock_only_limits_rates_used_by_the_rule() {
+        let dock = *route(DOCK);
+        let mut p = Profile {
+            hz: 500,
+            game_hz: 8000,
+            eco: true,
+            eco_hz: 125,
+            ..Profile::default()
+        };
+        assert!(supported_rule(&p, dock, 1000));
+        p.smart = true;
+        assert!(!supported_rule(&p, dock, 1000));
+        assert!(supported_rule(&p, dock, u16::MAX));
+        p.game_hz = 1000;
+        assert!(supported_rule(&p, dock, 1000));
+        p.hz = 2000;
+        assert!(!supported_rule(&p, dock, 1000));
+        p.hz = 250;
+        assert!(supported_rule(&p, dock, 1000));
+        assert!(!supported_rule(&p, *route(DONGLE), u16::MAX));
     }
 }

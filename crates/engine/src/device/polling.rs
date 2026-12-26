@@ -10,6 +10,22 @@ pub struct Polling {
     pub hz: u16,
 }
 
+/// Shared receivers may expose a standard read while rejecting the
+/// high-speed command. Such a read never grants a write or restore token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PollingReading {
+    Live(Polling),
+    SharedDock(u16),
+}
+impl PollingReading {
+    pub fn live(self) -> Option<Polling> {
+        match self {
+            Self::Live(rate) => Some(rate),
+            Self::SharedDock(_) => None,
+        }
+    }
+}
+
 impl Polling {
     pub fn needs_receiver_restart(self) -> bool {
         self.route == DOCK && self.selector == 0 && self.hz == 8000
@@ -71,6 +87,43 @@ impl Link {
         route(self.pid).via(self.io.paired_receiver().map(|(pid, _)| pid))
     }
 
+    /// #40, Dock V2 Pro with the V3 and a keyboard. Only query selector
+    /// zero, after status 5, and verify the pairing and active slot on both
+    /// sides of the read. Stored banks and all writes still require C0.
+    pub fn observe_polling(&mut self, slot: u8) -> Result<PollingReading> {
+        match self.polling() {
+            Ok(rate) => {
+                ensure!(rate.matches_slot(slot), "Polling profile changed");
+                Ok(PollingReading::Live(rate))
+            }
+            Err(error) if error.is::<crate::link::LivePollingUnsupported>() => {
+                use crate::pairing::{Inventory, Status};
+                let before = Inventory::read(self)?;
+                if before.status(DONGLE) != Status::Awake
+                    || before.devices().count() != 2
+                    || !(1..=5).contains(&slot)
+                    || self.slot()? != slot
+                {
+                    return Err(error);
+                }
+                let [0, divisor @ (1 | 2 | 4 | 8)] = cmd::POLL_RATE.read(self, 2, &[0])?[..] else {
+                    bail!("Malformed polling reply")
+                };
+                let hz = 1000 / u16::from(divisor);
+                ensure!(
+                    self.polling_route().rates.contains(&hz),
+                    "Unexpected rate {hz}"
+                );
+                ensure!(
+                    self.slot()? == slot && Inventory::read(self)? == before,
+                    "Polling connection changed"
+                );
+                Ok(PollingReading::SharedDock(hz))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn polling(&mut self) -> Result<Polling> {
         let r = self.polling_route();
         let selector = if r.receiver_polling() {
@@ -102,6 +155,8 @@ impl Link {
             (cmd::POLL_RATE, 1000)
         };
         ensure!(selector <= 5, "Invalid polling profile");
+        // Sharing limits the allowed SETs. It does not make a stored 00:8E
+        // bank a trustworthy replacement for a failed live 00:C0 read.
         let [echo, divisor] = command.read(self, 2, &[selector])?[..] else {
             bail!("Malformed polling reply")
         };
@@ -244,5 +299,92 @@ impl Link {
         let expected = Polling { hz, ..before };
         self.confirm(|l| Ok(l.polling()? == expected), "polling rate")?;
         Ok(expected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_dock_keeps_live_and_stored_polling_separate() -> Result<()> {
+        use crate::link::Transport;
+        use std::{cell::Cell, rc::Rc};
+
+        struct Shared {
+            inner: Box<dyn Transport>,
+            slots: Rc<Cell<[u8; 7]>>,
+            stale: Rc<Cell<bool>>,
+        }
+        impl Transport for Shared {
+            fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+                assert_ne!(packet[6..8], [0, 0x8e], "Unexpected standard bank fallback");
+                if packet[7] < 128 {
+                    // Only the two explicit 500 Hz changes below are allowed.
+                    assert_eq!(packet[1], MOUSE);
+                    assert_eq!(packet[5..8], [2, 0, 0x40]);
+                    assert!(matches!(packet[8], 0 | 1));
+                    assert_eq!(packet[9], 16);
+                }
+                self.inner.send(packet)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                let mut reply = self.inner.recv()?;
+                match reply[6..8] {
+                    [0, 0xbf] => {
+                        reply[5] = 7;
+                        reply[8..15].copy_from_slice(&self.slots.get());
+                    }
+                    [0, 0xc0] if self.stale.get() => reply[8] ^= 1,
+                    _ => return Ok(reply),
+                }
+                reply[88] = reply[2..88].iter().fold(0, |sum, byte| sum ^ byte);
+                Ok(reply)
+            }
+        }
+
+        let slots = Rc::new(Cell::new([2, 1, 0, 232, 0, 2, 92]));
+        let stale = Rc::new(Cell::new(false));
+        let mut dock = Link {
+            pid: DOCK,
+            io: Box::new(Shared {
+                inner: crate::simulation::mock_with_inventory().io,
+                slots: slots.clone(),
+                stale: stale.clone(),
+            }),
+        };
+        let before = dock.polling()?;
+        assert_eq!(before.hz, 1000);
+        assert_eq!(dock.polling_limit()?, 1000);
+        let mut request = OnboardRequest {
+            slot: 1,
+            profile: Profile::default(),
+            macros: vec![],
+            cycle: false,
+            expected: None,
+        };
+        assert_eq!(dock.review_onboard(request.clone())?.active, 1);
+        request.profile.hz = 2000;
+        assert!(dock.review_onboard(request).is_err());
+        assert!(dock.set_rate(before, 2000).is_err());
+        let live = dock.set_rate(before, 500)?;
+        assert_eq!(live.hz, 500);
+        assert_eq!(dock.rate_at(1)?, 1000);
+        assert!(dock.save_rate(1, 1000, 2000, |_| Ok(())).is_err());
+        dock.save_rate(1, 1000, 500, |_| Ok(()))?;
+        assert_eq!(dock.rate_at(1)?, 500);
+        slots.set([2, 1, 2, 92, 1, 0, 232]);
+        assert_eq!(dock.polling_limit()?, 1000);
+        assert!(dock.set_rate(live, 8000).is_err());
+        stale.set(true);
+        assert!(dock.polling().is_err());
+        assert!(dock.rate_at(1).is_err());
+        assert!(dock.set_rate(live, 1000).is_err());
+        stale.set(false);
+        slots.set([2, 1, 0, 232, 0, 255, 255]);
+        assert!(dock.check_polling_link(8000).is_ok());
+        slots.set([2, 1, 0, 232, 1, 0, 0xa8]);
+        assert!(dock.check_polling_link(500).is_err());
+        Ok(())
     }
 }

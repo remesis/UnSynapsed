@@ -99,6 +99,16 @@ impl Kind {
             Self::Keyboard => "keyboard",
         }
     }
+    // Synapse 241/6120 and 207/6259 select the opposite dual-link class
+    // for a category request, then reverse its high bit for scan (00/46)
+    // and bind (00/41) only. 179/6120 explicitly includes UMA for mouse
+    // requests. The original Dock Pro stays on the linker (BASE).
+    // OpenRazer also uses 1F for both UMA steps and FF for unpair:
+    // https://github.com/openrazer/openrazer/blob/master/driver/razermouse_driver.c#L5665-L5715
+    fn pairing_tx(self, receiver: u16) -> u8 {
+        let tx = self.tx(receiver);
+        if tx == BASE { BASE } else { tx ^ 0x80 }
+    }
     fn tx(self, receiver: u16) -> u8 {
         // UMA has a single slot, but its category-specific mouse scan and
         // bind use getRzDevice("MOUSE", true) just like dual-link receivers.
@@ -425,7 +435,7 @@ impl Pairing {
             "Another pairing operation is active"
         );
         let started = Instant::now();
-        let ack = dock.request(kind.tx(dock.pid), 0, 0x46, 1, &[1])?;
+        let ack = dock.request(kind.pairing_tx(dock.pid), 0, 0x46, 1, &[1])?;
         ensure!(
             ack.first() == Some(&1),
             "Receiver did not confirm scan start"
@@ -524,7 +534,13 @@ impl Pairing {
                 let [hi, lo] = pid.to_be_bytes();
                 let ack = self
                     .dock
-                    .request(Kind::of(pid).tx(self.dock.pid), 0, 0x41, 3, &[1, hi, lo])
+                    .request(
+                        Kind::of(pid).pairing_tx(self.dock.pid),
+                        0,
+                        0x41,
+                        3,
+                        &[1, hi, lo],
+                    )
                     .context(
                         "Pairing may have been sent. Check the receiver before trying again",
                     )?;
@@ -851,6 +867,9 @@ mod tests {
             assert_eq!(Kind::of(device).tx(HYPERFLUX), expected);
         }
         assert_eq!(Kind::Mouse.tx(DOCK_PRO), 0xff);
+        for receiver in [DOCK_PRO, HYPERPOLLING] {
+            assert_eq!(Kind::Keyboard.pairing_tx(receiver), BASE);
+        }
         Ok(())
     }
     #[test]
@@ -868,7 +887,7 @@ mod tests {
         p.confirm(DOCK, 0x25c)?;
         assert_eq!(p.advance(|| Ok(vec![DOCK]))?, None);
         assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, 2, 92]]);
-        assert_eq!(*rig.endpoints.borrow(), [0x1f, 0x1f]);
+        assert_eq!(*rig.endpoints.borrow(), [0x9f, 0x9f]);
         rig.slots.set(BOTH);
         assert_eq!(p.advance(|| Ok(vec![DOCK]))?, Some(0x25c));
         let before = Inventory::parse(DOCK, &SLEEP)?;
@@ -903,6 +922,7 @@ mod tests {
             assert_eq!(result.status(DONGLE), Status::Asleep);
             assert_eq!(result.status(0x25c), Status::Empty);
             assert_eq!(*rig.writes.borrow(), [vec![0x42, 2, 92]]);
+            assert_eq!(*rig.endpoints.borrow(), [0x1f]);
         }
         let rig = Rig::new();
         rig.slots.set(BOTH);
@@ -927,41 +947,51 @@ mod tests {
     }
 
     #[test]
-    fn honor_per_receiver_targets_and_high_pid_byte() -> Result<()> {
-        for (receiver, mouse, expected_tx) in [
-            (DOCK_PRO, 0xa8u16, BASE),
-            (HYPERPOLLING, 0xb005, 0x9f),
-            (HYPERFLUX, 0xb007, 0x9f),
+    fn scan_bind_and_unpair_use_the_confirmed_receiver_and_category() -> Result<()> {
+        for (receiver, pid, pairing_tx, unpair_tx) in [
+            (DOCK, 0x00e3u16, 0x1f, 0x9f),
+            (DOCK, 0x0290, 0x9f, 0x1f),
+            (HYPERFLUX, 0xb007, 0x1f, 0x9f),
+            (HYPERFLUX, 0x0290, 0x9f, 0x1f),
+            (HYPERPOLLING, 0xb005, 0x1f, 0xff),
+            (DOCK_PRO, 0x00a8, 0xff, 0xff),
         ] {
             let rig = Rig::new();
-            let [hi, lo] = mouse.to_be_bytes();
-            let single = receiver != HYPERFLUX;
+            let [hi, lo] = pid.to_be_bytes();
+            let single = matches!(receiver, DOCK_PRO | HYPERPOLLING);
             if single {
                 rig.slots.set([1, 0, 255, 255, 0, 0, 0]);
             }
-            let mut session = rig.start_for(receiver, Kind::Mouse)?;
+            let empty = rig.slots.get();
+            let mut session = rig.start_for(receiver, Kind::of(pid))?;
             rig.notify(&[5, 0x37, 2, 1, hi, lo, 0, 0]);
-            assert!(!poll(&mut session)?);
+            assert_eq!(session.advance(|| Ok(vec![receiver]))?, None);
+            assert_eq!(session.found(), Some(&[pid][..]));
+            assert!(session.confirm(receiver, DONGLE).is_err());
+            assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+            session.confirm(receiver, pid)?;
+            assert_eq!(session.advance(|| Ok(vec![receiver]))?, None);
             rig.slots.set(if single {
                 [1, 1, hi, lo, 0, 0, 0]
             } else {
                 [2, 0, 255, 255, 1, hi, lo]
             });
-            assert!(poll(&mut session)?);
+            assert_eq!(session.advance(|| Ok(vec![receiver]))?, Some(pid));
             assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, hi, lo]]);
-            assert_eq!(*rig.endpoints.borrow(), [expected_tx, expected_tx]);
-
-            if receiver == HYPERPOLLING {
-                let review = Review::from_link(Link {
-                    pid: receiver,
-                    io: Box::new(Feature(rig.clone(), [0; 90])),
-                })?;
-                rig.after_removal.set(Some([1, 0, 255, 255, 0, 0, 0]));
-                review.remove(receiver, mouse)?;
-                assert_eq!(*rig.endpoints.borrow(), [0x9f, 0x9f, BASE]);
-            }
+            assert_eq!(*rig.endpoints.borrow(), [pairing_tx, pairing_tx]);
+            drop(session);
+            let review = Review::from_link(Link {
+                pid: receiver,
+                io: Box::new(Feature(rig.clone(), [0; 90])),
+            })?;
+            rig.after_removal.set(Some(empty));
+            let after = review.remove(receiver, pid)?;
+            assert_eq!(after.status(pid), Status::Empty);
+            assert_eq!(rig.writes.borrow()[2], [0x42, hi, lo]);
+            assert_eq!(*rig.endpoints.borrow(), [pairing_tx, pairing_tx, unpair_tx]);
         }
         let rig = Rig::new();
+        assert!(rig.start_for(DOCK_PRO, Kind::Keyboard).is_err());
         assert!(rig.start_for(HYPERPOLLING, Kind::Keyboard).is_err());
         assert!(rig.start_for(0x7e, Kind::Mouse).is_err());
         assert!(rig.writes.borrow().is_empty());
@@ -1096,6 +1126,7 @@ mod tests {
         assert!(poll(&mut session)?);
         assert!(poll(&mut session).is_err());
         assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, 0, 232]]);
+        assert_eq!(*rig.endpoints.borrow(), [0x1f, 0x1f]);
         Ok(())
     }
 
