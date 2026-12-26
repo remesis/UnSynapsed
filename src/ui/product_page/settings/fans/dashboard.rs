@@ -329,7 +329,8 @@ fn fixed_speed(ui: &mut Ui, program: &mut Program, rpm: &mut bool) {
         }
     });
     ui.horizontal(|ui| {
-        let button = |label| Button::new(label).min_size(vec2(32., 28.));
+        const BUTTON_WIDTH: f32 = 32.;
+        let button = |label| Button::new(label).min_size(vec2(BUTTON_WIDTH, 28.));
         if ui
             .add_enabled(*n > lo, button("−"))
             .on_hover_text(trf!("{0} RPM", STEP))
@@ -337,25 +338,40 @@ fn fixed_speed(ui: &mut Ui, program: &mut Program, rpm: &mut bool) {
         {
             *n = (*n - STEP).max(lo);
         }
-        let show = ui.available_width() >= 212.;
-        ui.spacing_mut().slider_width = (ui.available_width()
-            - 32.
-            - ui.spacing().item_spacing.x
-            - if show { 92. } else { 0. })
-        .max(50.);
+        // DragValue lays out its number and suffix separately without
+        // wrapping. Reserve both at the active font and scale so the rail
+        // stays the same length when the speed crosses a digit boundary.
+        let measure = |text: String, style: &TextStyle| {
+            ui.painter()
+                .layout_no_wrap(text, style.resolve(ui.style()), INK)
+                .size()
+                .x
+                .ceil()
+        };
+        let (max_value, suffix) = if *rpm { (hi, " RPM") } else { (100, "%") };
+        let gap = ui.spacing().item_spacing.x;
+        let padding = 2. * ui.spacing().button_padding.x;
+        let plus = (measure("+".into(), &TextStyle::Button) + padding).max(BUTTON_WIDTH);
+        let field = (measure(max_value.to_string(), &ui.style().drag_value_text_style)
+            + measure(suffix.into(), &TextStyle::Button)
+            + padding)
+            .max(ui.spacing().interact_size.x);
+        let room = ui.available_width() - plus - gap;
+        let show = room >= 80. + field + gap;
+        ui.spacing_mut().slider_width = (room - if show { field + gap } else { 0. }).max(50.);
         // Keep physical steps in RPM in both views. A display change must
         // never round a stored setpoint or create a completed edit.
         let slider = Slider::new(n, lo..=hi)
             .step_by(f64::from(STEP))
+            .suffix(suffix)
             .show_value(show)
             .update_while_editing(false)
             .trailing_fill(true);
         if *rpm {
-            ui.add(slider.suffix(" RPM"));
+            ui.add(slider);
         } else {
             ui.add(
                 slider
-                    .suffix("%")
                     .custom_formatter(|n, _| percent(n as u16).to_string())
                     .custom_parser(|s| {
                         let pct = s.trim().trim_end_matches('%').parse::<u16>().ok()?;
@@ -536,7 +552,15 @@ mod tests {
         for &language in Language::ALL {
             language.activate();
             configure_fonts(&ctx);
-            for &(width, scale) in &[(280., 1.25), (390., 1.), (660., 1.5), (1120., 1.)] {
+            for &(width, scale) in &[
+                (280., 1.),
+                (280., 1.25),
+                (280., 1.5),
+                (280., 2.),
+                (390., 1.),
+                (660., 1.5),
+                (1120., 1.),
+            ] {
                 let mut input = RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1600.))),
                     ..Default::default()
@@ -546,13 +570,23 @@ mod tests {
                     .get_mut(&ViewportId::ROOT)
                     .unwrap()
                     .native_pixels_per_point = Some(scale);
-                for (mode, actual) in [
+                for (mode, actual, show_rpm) in [
                     (
                         Mode::Fixed,
                         Reading::PadTargets {
                             firmware: [0, 32],
                             software: [1, 44],
                         },
+                        true,
+                    ),
+                    (
+                        Mode::Fixed,
+                        Reading::Pad {
+                            software: true,
+                            mode: 2,
+                            step: 54,
+                        },
+                        false,
                     ),
                     (
                         Mode::Curve,
@@ -561,6 +595,7 @@ mod tests {
                             mode: 1,
                             step: 44,
                         },
+                        true,
                     ),
                     (
                         Mode::Auto,
@@ -569,6 +604,7 @@ mod tests {
                             mode: 4,
                             step: 0,
                         },
+                        true,
                     ),
                     (
                         Mode::Off,
@@ -577,6 +613,7 @@ mod tests {
                             mode: 6,
                             step: 0,
                         },
+                        true,
                     ),
                 ] {
                     let current = Some(actual);
@@ -586,19 +623,28 @@ mod tests {
                         ui.set_width(width);
                         let mut fahrenheit = mode == Mode::Curve;
                         overview(ui, current, true, Some(&history), true, &mut fahrenheit);
-                        let mut rpm = true;
+                        let mut rpm = show_rpm;
                         controls(ui, &mut program, &mut rpm, current, fahrenheit);
                         assert!(
                             ui.min_size().x <= width + 1.,
-                            "{language:?} {width} {:?}",
+                            "{language:?} {mode:?} at {width} and {scale}x: {:?}",
                             ui.min_size()
                         );
                     });
+                    if mode == Mode::Fixed {
+                        let value = if show_rpm { "2200" } else { "100" };
+                        assert!(
+                            out.shapes.iter().any(|shape| matches!(&shape.shape,
+                                Shape::Text(t) if t.galley.text() == value
+                            )),
+                            "{language:?} at {width} and {scale}x: missing speed input {value}"
+                        );
+                    }
                     for shape in &out.shapes {
                         if let Shape::Text(t) = &shape.shape {
                             assert!(
                                 t.pos.x >= -2. && t.pos.x + t.galley.size().x <= width + 2.,
-                                "{language:?} at {width}: {} starts at {:?}, size {:?}",
+                                "{language:?} {mode:?} at {width} and {scale}x: {} starts at {:?}, size {:?}",
                                 t.galley.text(),
                                 t.pos,
                                 t.galley.size()
