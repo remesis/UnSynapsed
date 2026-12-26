@@ -625,6 +625,65 @@ fn wheel_session(rules: Vec<Rule>) -> Session {
 }
 
 #[test]
+fn special_indicator_requires_the_current_armed_control_and_a_running_player() {
+    for (model, ids) in [
+        (0x005c, ["DKM_M_01", "DKM_M_02"]),
+        (0x0046, ["DKM_M_04", "DKM_M_03"]),
+        (0x0228, ["DKM_KBMK_01", "DKM_KBMK_04"]),
+    ] {
+        let p = &PRODUCTS[&model];
+        let mut lib = Library::default();
+        let set = lib.products.entry(model).or_default();
+        for id in ids {
+            set.entries.get_mut(&set.selected).unwrap()[0].insert(
+                id.into(),
+                Assignment {
+                    binding: Binding {
+                        mods: 1,
+                        value: 0x6f, // Ctrl+F20
+                        ..Binding::new(ActionKind::Shortcut)
+                    },
+                    name: None,
+                },
+            );
+        }
+        let (rules, errors) = rules(p, &lib, false);
+        assert!(errors.is_empty() && rules.len() == 2);
+        let set = &lib.products[&model];
+        let mut s = wheel_session(rules);
+        s.model = model;
+        s.name.clone_from(&set.selected);
+        s.assignments.clone_from(&set.entries[&set.selected][0]);
+        let ctl = s.state.clone();
+        s.worker = Some(thread::spawn(move || {
+            while !ctl.cancel.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }));
+        s.state.armed.store(1, Ordering::Release);
+        assert!(!s.playing_special(&lib, ids[0]));
+        s.state.playing.store(true, Ordering::Release);
+        assert!(s.playing_special(&lib, ids[0]));
+        assert!(!s.playing_special(&lib, ids[1]));
+        s.state.armed.store(2, Ordering::Release);
+        assert!(s.playing_special(&lib, ids[1]));
+        assert!(!s.playing_special(&lib, ids[0]));
+        let before = lib.clone();
+        lib.products
+            .get_mut(&model)
+            .unwrap()
+            .entries
+            .get_mut(&s.name)
+            .unwrap()[0]
+            .remove(ids[1]);
+        assert!(!s.playing_special(&lib, ids[1]));
+        s.stop().unwrap();
+        assert!(!s.playing_special(&before, ids[1]));
+    }
+}
+
+#[test]
 fn only_a_clean_automatic_desktop_interruption_can_resume() {
     let interrupted = || Err(anyhow::Error::new(DesktopChanged));
     let wrapped = || interrupted().context("Could not isolate the selected keypad inputs");

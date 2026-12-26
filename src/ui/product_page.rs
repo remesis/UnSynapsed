@@ -1345,6 +1345,25 @@ impl App {
     fn input_details(&self, p: &Product, key: &Input) -> (String, bool, &'static str) {
         self.action_at(p, key, self.product.layer == 1, None)
     }
+    // Special buttons have a saved local action even when their source is
+    // unavailable or paused. Another armed control is no proof of playback.
+    fn inactive_special(&self, p: &Product, key: &Input, profile: Option<&str>) -> bool {
+        matches!(p.family, "Mouse" | "Keyboard")
+            && inputs::route(p, key) == Some(inputs::Route::Special)
+            && (self.stopped
+                || !self.hardware.connected.contains(&p.pid)
+                || self.catalog_preview(p.pid)
+                || profile.is_some_and(|name| {
+                    self.library
+                        .products
+                        .get(&p.model)
+                        .is_none_or(|s| s.selected != name)
+                })
+                || self
+                    .playback
+                    .get(&p.pid)
+                    .is_none_or(|s| !s.playing_special(&self.library, &key.id)))
+    }
     fn action_at(
         &self,
         p: &Product,
@@ -1456,13 +1475,20 @@ impl App {
                     && !self.is_shift_button(p, b)
             }) {
                 let (output, custom, category) = self.input_details(p, key);
+                let inactive = custom && self.inactive_special(p, key, None);
                 rows.push(assignment::Row {
                     key: i,
                     view: label.clone(),
                     input: hand::caption(p, hand::physical(left_handed, &p.layout().buttons, key)),
                     output,
-                    category: category.into(),
+                    category: if inactive {
+                        "Local playback · Inactive"
+                    } else {
+                        category
+                    }
+                    .into(),
                     custom,
+                    inactive,
                 });
             }
         }
@@ -1494,17 +1520,22 @@ impl App {
         let Some(p) = self.product.pid.and_then(|pid| PRODUCTS.get(&pid)) else {
             return;
         };
-        let Some(input) = p.layout().buttons.get(i).filter(|b| {
-            self.function_row(p, None)
-                .editable(p, b, self.product.layer == 1)
-                && !self.is_shift_button(p, b)
-        }) else {
+        let Some(input) = p.layout().buttons.get(i) else {
             return;
         };
+        // The Local playback picker always edits Standard, even if the
+        // diagram was showing Hypershift. Only switch after the leave guard.
+        let shift =
+            self.product.layer == 1 && !inputs::route(p, input).is_some_and(inputs::Route::local);
+        if !self.function_row(p, None).editable(p, input, shift)
+            || self.shift_key_at(p, input, shift, None)
+        {
+            return;
+        }
         let Some(view) = input_views(p).iter().position(|v| *v == input.view) else {
             return;
         };
-        self.product.view = view;
+        self.product.change_view(view, usize::from(shift));
         self.catalog_assignment(p, i);
     }
     fn catalog_assignment(&mut self, p: &Product, i: usize) {
@@ -1701,6 +1732,8 @@ impl App {
                 continue;
             }
             let (value, changed, _) = self.action_at(p, key, shift, profile);
+            let inactive = changed && self.inactive_special(p, key, profile);
+            let highlight = changed && !inactive;
             let physical = hand::physical(left_handed, &p.layout().buttons, key);
             let group = diagram.and_then(|d| d.groups.get(&physical.id));
             let callout = diagram.and_then(|d| d.labels.get(group.unwrap_or(&physical.id)));
@@ -1788,16 +1821,18 @@ impl App {
             } else {
                 format!("{}   ·   {}", physical_name, key.input)
             };
-            let tooltip = format!(
-                "{control}\n{}",
-                if enabled {
-                    value.as_str()
-                } else if is_shift {
-                    tr("This button activates Hypershift.")
-                } else {
-                    tr("Fixed input")
-                }
-            );
+            let saved;
+            let detail = if is_shift {
+                tr("This button activates Hypershift.")
+            } else if !enabled {
+                tr("Fixed input")
+            } else if inactive {
+                saved = trf!("Saved, inactive · {0}", &value);
+                saved.as_str()
+            } else {
+                value.as_str()
+            };
+            let tooltip = format!("{control}\n{detail}");
             let shaped = keyboard && positioned(key);
             let highlighted = pick.as_ref().map_or_else(
                 || {
@@ -1809,7 +1844,7 @@ impl App {
             );
             let (mut hover, mut plate_click) = if let Some(keys) = board.as_mut().filter(|_| shaped)
             {
-                keys.draw_key(ui, *i, enabled, changed, tooltip, highlighted)
+                keys.draw_key(ui, *i, enabled, highlight, tooltip, highlighted)
             } else {
                 let response = if enabled {
                     hit(ui, r, ("key", i))
@@ -1826,8 +1861,8 @@ impl App {
                 && let Some(polygon) = images.hotspot(image_id, &physical.id, photo)
             {
                 let (hot, clicked) =
-                    surface.paint_cap(ui, polygon, enabled, changed, hover, || {
-                        format!("{physical_name}  ·  {value}")
+                    surface.paint_cap(ui, polygon, enabled, highlight, hover, || {
+                        format!("{physical_name}  ·  {detail}")
                     });
                 hover = hot;
                 plate_click |= clicked;
@@ -1838,13 +1873,13 @@ impl App {
                 let cap = hit(ui, Rect::from_center_size(at, Vec2::splat(15.)), ("top", i));
                 hover |= cap.hovered();
                 plate_click |= cap
-                    .on_hover_text(format!("{physical_name}  ·  {value}"))
+                    .on_hover_text(format!("{physical_name}  ·  {detail}"))
                     .clicked();
             }
             hover |= highlighted;
             let col = if !enabled {
                 EDGE
-            } else if changed || hover {
+            } else if highlight || hover {
                 GREEN
             } else {
                 INK
@@ -1852,7 +1887,7 @@ impl App {
             if grid {
                 if !shaped {
                     ui.painter()
-                        .rect_filled(r, 3, if changed { SELECTED } else { PANEL });
+                        .rect_filled(r, 3, if highlight { SELECTED } else { PANEL });
                     border(ui, r, 3, if hover { GREEN } else { EDGE });
                 }
                 if !shaped || board.as_ref().is_some_and(boards::Board::labels) {
@@ -1890,7 +1925,7 @@ impl App {
                         }
                     }
                 } else {
-                    let (fill, outline) = customize::keycap_overlay(changed, hover);
+                    let (fill, outline) = customize::keycap_overlay(highlight, hover);
                     ui.painter()
                         .circle(point, 15., PANEL, Stroke::new(1., EDGE));
                     ui.painter().circle(point, 15., fill, outline);
@@ -1921,7 +1956,14 @@ impl App {
                 };
                 let subtitle = changed || underside;
                 draw(if subtitle { -8. } else { 0. }, &value, 14., col);
-                if subtitle {
+                if inactive {
+                    draw(
+                        10.,
+                        &format!("{physical_name} · {}", tr("inactive")),
+                        11.,
+                        SOFT,
+                    );
+                } else if subtitle {
                     draw(10., &physical_name, 11., SOFT);
                 }
             }

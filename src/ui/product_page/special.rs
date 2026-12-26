@@ -673,6 +673,7 @@ impl App {
             .products
             .get(&p.model)
             .map(|s| &s.entries[&s.selected][0]);
+        let mut selected = None;
         ComboBox::from_id_salt(("local-assign", p.pid))
             .selected_text(tr("Assign a control…"))
             .width(300.)
@@ -686,22 +687,28 @@ impl App {
                     {
                         continue;
                     }
-                    let current = entries.and_then(|map| map.get(&b.id));
-                    let pad = super::analog::saved(&self.library, p, b);
-                    if ui
-                        .selectable_label(
-                            current.is_some() || pad.is_some(),
-                            input_caption(&b.label),
-                        )
-                        .clicked()
-                    {
-                        self.product.layer = 0;
-                        self.product.start_assignment(index);
-                        self.product.draft = current.cloned().unwrap_or_default();
-                        self.product.pad = pad;
+                    let custom = entries.is_some_and(|map| map.contains_key(&b.id))
+                        || super::analog::saved(&self.library, p, b).is_some();
+                    let mut label = hand::caption(p, b);
+                    if custom && route == Route::Special {
+                        let (output, _, _) = self.action_at(p, b, false, None);
+                        let status = if self.inactive_special(p, b, None) {
+                            trf!("Saved, inactive · {0}", output)
+                        } else {
+                            output
+                        };
+                        label = format!("{label} → {status}");
+                    }
+                    if ui.selectable_label(custom, label).clicked() {
+                        selected = Some(index);
                     }
                 }
             });
+        if let Some(index) = selected
+            && self.product.editing != Some(index)
+        {
+            self.edit_product_button(index);
+        }
     }
 
     fn local_stick_mode(&self, p: &Product) -> bool {
@@ -804,6 +811,117 @@ fn assign_wasd(set: &mut Profiles) {
         let mut assignment = Assignment::default();
         assignment.binding.value = usage;
         set.entries.get_mut(&set.selected).unwrap()[0].insert(id.to_owned(), assignment);
+    }
+}
+
+#[test]
+fn special_picker_keeps_saved_actions_visible_and_respects_a_dirty_drawer() {
+    let ctx = Context::default();
+    configure(&ctx);
+    let mut app = App::workspace(&ctx);
+    let dir = tempfile::tempdir().unwrap();
+    app.test_desktop(&dir);
+    app.page = Screen::Product;
+    let mute = crate::catalog::levels::MicAction::Toggle;
+    let chord = crate::hotkeys::Chord {
+        usage: 104,
+        mods: 0,
+    };
+    let link = serde_json::from_value(serde_json::json!({
+        "chord": chord, "action": shortcuts::Destination::Mic(mute), "enabled": true,
+    }))
+    .unwrap();
+    assert!(app.save_global_links(vec![link]));
+    let ctrl_f20 = crate::hotkeys::Chord {
+        usage: 111,
+        mods: 1,
+    }
+    .binding();
+    for pid in [0x005c, 0x0046] {
+        let p = &PRODUCTS[&pid];
+        app.hardware.select(pid);
+        app.product.select(p);
+        let set = app.library.products.entry(p.model).or_default();
+        let standard = &mut set.entries.get_mut(&set.selected).unwrap()[0];
+        for (id, binding) in [
+            ("DKM_M_01", chord.binding()),
+            ("DKM_M_02", ctrl_f20.clone()),
+        ] {
+            standard.insert(
+                id.into(),
+                Assignment {
+                    binding,
+                    name: None,
+                },
+            );
+        }
+        for lang in [Language::English, Language::German, Language::Japanese] {
+            lang.activate();
+            let rows = app.product_list_rows(p);
+            for (label, output) in [("DPI up", tr(mute.name())), ("DPI down", "F20")] {
+                let row = rows
+                    .iter()
+                    .find(|r| r.input == input_caption(label))
+                    .unwrap();
+                assert!(
+                    row.custom && row.inactive && row.output.contains(output),
+                    "{:?}",
+                    row.output
+                );
+                assert_eq!(row.category, "Local playback · Inactive");
+            }
+        }
+        Language::English.activate();
+        let click = |app: &mut App, label: &str| {
+            let mut frame = |events| {
+                crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(550., 600.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.local_assignment_picker(ui, p, false),
+                )
+            };
+            frame(vec![]);
+            let pos = frame(vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    Shape::Text(t) if t.galley.text().contains(label) => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing picker row {label}"));
+            let event = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), event(true)]);
+            frame(vec![event(false)]);
+        };
+        app.product.layer = 1;
+        click(&mut app, "Assign a control");
+        click(&mut app, "F20");
+        assert_eq!(app.product.layer, 0);
+        assert_eq!(app.product.draft.binding, ctrl_f20);
+        let original = app.product.editing.unwrap();
+        app.desk.changes.begin(Id::new("test"), &ctrl_f20, None);
+        app.product.draft.binding.value = 4;
+        app.desk
+            .changes
+            .note(&app.product.draft.binding, None, false, true);
+        click(&mut app, "Assign a control");
+        click(&mut app, mute.name());
+        assert!(app.desk.changes.asking());
+        assert_eq!(app.product.editing, Some(original));
+        assert_eq!(app.product.draft.binding.value, 4);
+        assert!(app.pending.is_none() && app.playback.is_empty());
+        app.close_binding();
     }
 }
 

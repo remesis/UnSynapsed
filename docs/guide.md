@@ -264,6 +264,8 @@ For a control marked **Local playback**, choose an action on the **Standard** la
 
 Open **Customize → Local playback** to see which assignments are on. If a keyboard reports both scrolling and volume, turn its wheel once to identify the input. That first turn can still change volume or scroll. If setup fails, the assignment stays saved. Check the message, correct the problem and choose **Retry playback**.
 
+**DeathAdder Elite and Mamba TE** · **DPI up** and **DPI down** identify the two top buttons. Their factory actions change the sensitivity stage. After you save a replacement, **Assign a control…** shows the button and its assigned action. You can still find the assignment under **Customized** when playback is inactive.
+
 - UnSynapsed remembers the controls you save for each profile and connection. Playback resumes after a restart or reconnect. Recording and active game links can temporarily take priority.
 - **Stop playback** pauses automatic replacement for that device across restarts. Choose **Resume playback** or save a new assignment to start again.
 - To activate an older or imported assignment, open it on the active profile and save it. Do the same after changing the actions in a linked macro. Saving one control leaves unrelated imports inactive. Profile previews stay local.

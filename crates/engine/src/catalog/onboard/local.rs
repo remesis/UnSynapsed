@@ -493,6 +493,23 @@ impl Session {
     pub fn playing(&self) -> bool {
         self.state.playing.load(Ordering::Acquire)
     }
+    /// A listener can test or replace only a subset of the saved controls.
+    /// Match the device's report code, never its translated button label.
+    pub fn playing_special(&self, lib: &Library, id: &str) -> bool {
+        let Some(code) = reports::code(self.model, id) else {
+            return false;
+        };
+        let armed = self.armed();
+        self.playing()
+            && !self.state.cancel.load(Ordering::Acquire)
+            && self.worker.as_ref().is_some_and(|w| !w.is_finished())
+            && self
+                .rules
+                .iter()
+                .enumerate()
+                .any(|(i, rule)| armed & (1 << i) != 0 && rule.trigger == Trigger::Special(code))
+            && self.current(lib)
+    }
     pub fn wheels(&self) -> u32 {
         replacement::wheel_mask(&self.rules)
     }
