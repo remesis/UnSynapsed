@@ -693,6 +693,7 @@ impl App {
         self.editor.loading = false;
         let reason = "Device worker stopped. Reopen UnSynapsed to reconnect.";
         self.firmware.stopped(reason);
+        self.hardware.receiver_slots.clear();
         self.pair.checked(Err(reason.into()));
         self.pair.finished(Err(reason.into()));
         self.msg = reason.into();
@@ -1067,7 +1068,11 @@ impl App {
                         self.info("The profile or connection changed. Save the assignment again to write it.");
                     }
                 }
-                Reply::Dock(result) => self.pair.checked(result),
+                Reply::Dock(result) => {
+                    if completed {
+                        self.pair.inspected(&mut self.hardware, result);
+                    }
+                }
                 Reply::ReleasedRadio(unit, pid) => self.released_radio(unit, pid),
                 Reply::DockLight(unit, write, result) => {
                     if completed
@@ -1113,6 +1118,7 @@ impl App {
                             self.disconnect_catalog(pid);
                         }
                     }
+                    self.hardware.receiver_slots.remove(&self.pair.receiver);
                     self.pair.unpaired(result);
                     if self.online {
                         self.discover();
@@ -1125,6 +1131,7 @@ impl App {
                         .as_ref()
                         .ok()
                         .and_then(|mouse| crate::routes::paired_route(self.pair.receiver, *mouse));
+                    self.hardware.receiver_slots.remove(&self.pair.receiver);
                     self.pair.finished(result);
                     if !self.exit_after_io {
                         self.discover();
@@ -1170,6 +1177,8 @@ impl App {
                 Reply::WirelessPresence(unit, result) => self.reconnect.presence(unit, result),
                 Reply::SettingsRestored(unit, result, _) => self.settings_restored(unit, result),
                 Reply::Products(result, explicit) => {
+                    self.pair
+                        .retain_review(&self.hardware, result.as_ref().ok());
                     if let Ok(scan) = &result {
                         self.retain_dock_light(scan);
                         for pid in self.hardware.lost_connections(scan) {

@@ -59,6 +59,8 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
+For the original **Mouse Dock Pro** (00A4), open **Customize → Check connection**. If the dock lists your Naga V2 Pro, it’s already paired. Disconnect any other connection shown for that model, such as the USB cable (00A7) or original receiver (00A8). Switch the mouse to 2.4 GHz, wake it and choose **Rescan USB**. If the paired devices could not be read, choose **Check receiver** again before changing a pairing.
+
 Adding or removing a device on a Mouse Dock V2 Pro changes the available polling rates. After confirmation, UnSynapsed tries to return temporary lighting and polling to their previous values on the affected awake devices. If it can't verify the change, check the receiver and the active profile before trying again. Restart any previews you still want to use.
 
 On these pairing receivers, a confirmed sleep and wake or a USB replug can restore a device’s saved settings. Changing the other slot, missing a receiver reply or resolving a duplicate connection won’t reapply the same profile.

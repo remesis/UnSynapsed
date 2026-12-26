@@ -42,6 +42,9 @@ pub(super) struct Browser {
     pub(super) rates: (u64, Option<crate::catalog::levels::rates::Reply>),
     pub connected: Vec<u16>,
     pub radios: crate::pairing::radio::Routes,
+    // Last inventory only. Seeing a paired child does not grant a control
+    // route or authorize a pairing operation.
+    pub(super) receiver_slots: std::collections::BTreeMap<u16, crate::pairing::Inventory>,
     pub shared_dock: bool,
     pub paired_routes: std::collections::BTreeSet<u16>,
     batteries: std::collections::BTreeMap<u16, (u8, bool)>,
@@ -284,6 +287,7 @@ impl Browser {
                 self.units = data.units;
                 self.arrivals = data.arrivals;
                 self.radios = data.radios;
+                self.receiver_slots = data.receiver_slots;
                 self.shared_dock = data.shared_dock;
                 self.paired_routes = data.paired_routes;
                 self.batteries = data.battery;
@@ -336,6 +340,7 @@ impl Browser {
         self.plates.clear();
         self.paired_routes.clear();
         self.radios.clear();
+        self.receiver_slots.clear();
         self.message.clear();
         self.screen = None;
         self.readings.clear();
@@ -953,10 +958,11 @@ impl App {
             }
             return;
         }
-        if crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid)
-            && command(ui, tr("Open Pairing Utility")).clicked()
-        {
-            self.pair.receiver_for(pid);
+        if crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid) {
+            self.receiver_summary(ui, pid);
+            if command(ui, tr("Open Pairing Utility")).clicked() {
+                self.pair.receiver_for(pid);
+            }
         }
         let paired = self.hardware.dock_route(pid);
         let online = self.hardware.connected.contains(&pid) || paired.is_some();
