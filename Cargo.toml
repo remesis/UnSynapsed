@@ -275,9 +275,22 @@ opt-level = 2
 strip = true
 lto = "thin"
 
-# Leave the device and playback crates at their normal optimization level.
-# Optimizing the app for size keeps the Linux binary within the 0.1.0 updater limit.
+# Optimize the UI, importers and setup code for size. Keep the device and
+# playback crates at their normal optimization level.
 [profile.release.package.unsynapsed]
 opt-level = "s"
 # Cargo otherwise keeps the symbol table for this package override.
 strip = true
+
+[profile.release.package.unsynapsed-import]
+opt-level = "s"
+
+[profile.release.package.unsynapsed-wifi]
+opt-level = "s"
+
+# Linux protocol bindings contribute to every Linux build.
+[profile.release.package.x11rb-protocol]
+opt-level = "s"
+
+[profile.release.package.zbus]
+opt-level = "s"
