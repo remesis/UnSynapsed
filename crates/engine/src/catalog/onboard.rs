@@ -22,6 +22,7 @@ pub mod knob;
 pub mod local;
 mod macros;
 pub use macros::ButtonUpload;
+pub(super) use macros::Plan as MacroPlan;
 pub mod output;
 pub mod pod;
 pub mod reports;

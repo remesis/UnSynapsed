@@ -258,7 +258,7 @@ impl App {
             .keys()
             .filter_map(|&t| self.studio_map(t).map(|layout| (t, layout)))
             .collect();
-        self.panel_status(ui);
+        self.studio.panel_status(ui);
         let prefs = &mut self.desk.prefs;
         let mut request = None;
         let mut save = false;

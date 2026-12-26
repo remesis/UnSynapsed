@@ -37,6 +37,7 @@ pub enum Job {
     InputSupport(u16),
     Sensitivity(sensitivity::Request),
     LiveButtons(side_buttons::Request),
+    ActivateButtons(Box<side_buttons::Activation>),
     CalibrateKeys(Box<actuation::magnetic::Request>),
     Actuation(actuation::Request),
     GlobalBrightness(crate::brightness::Request),
@@ -239,6 +240,7 @@ pub enum Reply {
     GamePresets(Vec<crate::catalog::game_audio::Report>),
     Sensitivity(Result<sensitivity::Change, String>),
     LiveButtons(Result<side_buttons::Plan, String>),
+    LiveButtonUpload(Box<side_buttons::Activation>),
     ActivationUpload(Box<profiles::Local>),
     Activated(Box<profiles::Local>, Box<Snapshot>, KeyRead),
     CalibrateKeys(u16, Result<actuation::magnetic::Reply, String>),
@@ -368,6 +370,7 @@ impl Job {
             Self::Activate(s, _) => Some(s.pid),
             Self::ReadKeys(pid, _) => Some(*pid),
             Self::LiveButtons(s) => Some(s.plan.pid),
+            Self::ActivateButtons(s) => Some(s.plan().pid),
             Self::Sensitivity(r) => Some(r.sensor.pid),
             Self::Panel(pid) => Some(*pid),
             #[cfg(windows)]
@@ -832,26 +835,44 @@ impl Worker {
                     }
                     Ok(Request {
                         id,
-                        job: Job::LiveButtons(request),
+                        job: job @ (Job::LiveButtons(_) | Job::ActivateButtons(_)),
                         arrival,
                     }) => {
-                        let plan = request.plan.clone();
+                        let pid = job.profile_pid().expect("mouse input request");
                         let result = (|| -> Result<_> {
                             if let Some(previous) = side_keys.take() {
                                 previous.restore()?;
                             }
                             anyhow::ensure!(
-                                state.usb.contains(&plan.pid)
-                                    || state.radios.contains_key(&plan.pid),
+                                state.usb.contains(&pid) || state.radios.contains_key(&pid),
                                 "Reconnect the mouse and select the profile again"
                             );
-                            side_keys = on_unit(arrival, || {
-                                request.apply(&state.radios, &mut state.extra.local)
-                            })?;
-                            Ok(plan)
+                            on_unit(arrival, || {
+                                let plan = match job {
+                                    Job::LiveButtons(request) => {
+                                        let plan = request.plan.clone();
+                                        side_keys =
+                                            request.apply(&state.radios, &mut state.extra.local)?;
+                                        plan
+                                    }
+                                    Job::ActivateButtons(request) => {
+                                        let plan = request.plan().clone();
+                                        if let Some(review) =
+                                            request.apply(&state.radios, &mut state.extra.local)?
+                                        {
+                                            return Ok(Reply::LiveButtonUpload(Box::new(review)));
+                                        }
+                                        plan
+                                    }
+                                    _ => unreachable!(),
+                                };
+                                Ok(Reply::LiveButtons(Ok(plan)))
+                            })
                         })()
-                        .map_err(|e| format!("Live mouse profile failed. {e:#}"));
-                        finish(id, Reply::LiveButtons(result));
+                        .unwrap_or_else(|e| {
+                            Reply::LiveButtons(Err(format!("Live mouse profile failed. {e:#}")))
+                        });
+                        finish(id, result);
                     }
                     Ok(Request {
                         id,
@@ -1174,7 +1195,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::Discover => Reply::Products(Err(reason), true),
         Job::Firmware(target) => Reply::Firmware(target, Err(reason)),
         Job::Sensitivity(_) => Reply::Sensitivity(Err(reason)),
-        Job::LiveButtons(_) => Reply::LiveButtons(Err(reason)),
+        Job::LiveButtons(_) | Job::ActivateButtons(_) => Reply::LiveButtons(Err(reason)),
         Job::CalibrateKeys(r) => Reply::CalibrateKeys(r.pid, Err(reason)),
         Job::Actuation(r) => Reply::Actuation(r.pid, Err(reason)),
         Job::GlobalBrightness(_) => Reply::GlobalBrightness(crate::brightness::Report {
@@ -1280,6 +1301,14 @@ impl Session {
             .copied()
     }
     fn on_arrival(&self, job: &Job, unit: crate::catalog::units::Unit) -> bool {
+        if let Job::ActivateButtons(request) = job
+            && (unit.bluetooth
+                || unit != request.unit()
+                || unit.pid != request.plan().pid
+                || self.radios.contains_key(&unit.pid))
+        {
+            return false;
+        }
         job.profile_pid().and_then(|pid| self.arrival(pid)) == Some(unit)
     }
     fn current_request(&self, request: &Request) -> bool {
@@ -1289,6 +1318,7 @@ impl Session {
         // A foreground link must never fall back to selecting by PID.
         match &request.job {
             Job::LiveButtons(r) => r.focus.is_none(),
+            Job::ActivateButtons(_) => false,
             #[cfg(windows)]
             Job::InputSupport(pid) => self.arrival(*pid).is_none(),
             Job::Fans(r) if r.start.is_some() => self.arrival(r.pid).is_none(),
@@ -2744,6 +2774,57 @@ mod delivery_tests {
     }
 
     #[test]
+    fn local_macro_review_requires_the_same_direct_arrival_after_dispatch() -> Result<()> {
+        use crate::{
+            catalog::{PRODUCTS, units::Unit},
+            product::Profiles,
+        };
+        let pid = 0x85;
+        let old = Unit::new(pid, b"mouse", 1);
+        let new = Unit::new(pid, b"mouse", 2);
+        let profiles = Profiles::default();
+        let plan = side_buttons::Plan::manual(
+            &PRODUCTS[&pid],
+            &profiles,
+            "Default",
+            None,
+            None,
+            &[],
+            true,
+        )?
+        .unwrap();
+        let mut request = Request {
+            id: RequestId(1),
+            job: Job::ActivateButtons(Box::new(side_buttons::Activation::new(
+                plan,
+                old,
+                "Default".into(),
+            ))),
+            arrival: None,
+        };
+        let mut state = Session::default();
+        state.arrivals.insert(pid, old);
+        assert!(!state.current_request(&request));
+        request.arrival = Some(old);
+        assert!(state.current_request(&request));
+        assert!(request.job.ends_clutch());
+        state.arrivals.insert(pid, new);
+        assert!(!state.current_request(&request));
+        request.arrival = Some(new);
+        assert!(!state.current_request(&request));
+        state.radios.insert(pid, DOCK);
+        let receiver = Unit::new(DOCK, b"receiver", 1);
+        state.arrivals.insert(DOCK, receiver);
+        request.arrival = Some(receiver);
+        assert!(!state.current_request(&request));
+        assert!(matches!(
+            aborted(request.job, String::new()),
+            Reply::LiveButtons(Err(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn linked_game_presets_cannot_follow_a_replug_or_a_changed_receiver() {
         use crate::catalog::{game_audio, units::Unit};
         let pid = 1383;
@@ -2943,10 +3024,14 @@ impl Job {
     }
     fn ends_clutch(&self) -> bool {
         use crate::catalog::{Control, onboard::Request as Memory};
+        if let Self::LiveButtons(request) = self {
+            return request.focus.is_none();
+        }
         matches!(
             self,
             Self::Quit
                 | Self::Sensitivity(_)
+                | Self::ActivateButtons(_)
                 | Self::Open(_)
                 | Self::Pair(..)
                 | Self::ConfirmPair(..)

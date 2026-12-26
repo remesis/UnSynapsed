@@ -147,6 +147,7 @@
   "Activate standalone before switching keymaps.": "Перед перемиканням розкладок увімкніть автономний режим.",
   "Activate the linked profile in standalone mode before switching keymaps.": "Перш ніж перемикати розкладки, активуйте пов’язаний профіль в автономному режимі.",
   "Activate the standalone profile and refresh before switching keymaps.": "Перш ніж перемикати розкладки, активуйте автономний профіль і оновіть дані.",
+  "Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.": "Застосуйте ці налаштування й збережіть їх на цьому комп’ютері. Перед завантаженням відсутніх макросів потрібно буде надати підтвердження.",
   "Activated": "Активовано",
   "Active": "Активний",
   "Active Noise Cancellation": "Активне шумозаглушення",

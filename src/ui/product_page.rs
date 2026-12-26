@@ -2028,7 +2028,11 @@ impl App {
                         return;
                     }
                 };
-                caption(ui, tr("Use the listed settings on this device and remember them on this computer. Onboard slots stay unchanged. Any macros must already match copies on the device."));
+                caption(ui, if self.activation_unit(&plan).is_some() {
+                    tr("Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.")
+                } else {
+                    tr("Use the listed settings on this device and remember them on this computer. Onboard slots stay unchanged. Any macros must already match copies on the device.")
+                });
                 ScrollArea::vertical().max_height(210.).show(ui, |ui| {
                     for label in plan.review_labels() {
                         ui.label(game_keys::labels::assignment(&label));
@@ -3433,6 +3437,76 @@ mod tests {
         let frame =
             crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.local_activation(ui, p));
         assert!(!frame.shapes.iter().any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text().starts_with("Activate local assignments"))));
+    }
+
+    #[test]
+    fn local_profile_macro_review_is_one_selection_only_and_can_be_previewed() {
+        use crate::{
+            bindings::{Sequence, Step},
+            catalog::{buttons::live::Activation, units::Unit},
+        };
+        let mut app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0x85];
+        let unit = Unit::new(p.pid, b"basilisk", 1);
+        app.product.select(p);
+        app.hardware.connected.push(p.pid);
+        app.hardware.arrivals.insert(p.pid, unit);
+        let set = app.library.products.entry(p.model).or_default();
+        let mut layers = crate::product::Layers::default();
+        layers[0].insert(
+            "Button4".into(),
+            Assignment {
+                binding: Binding::new(ActionKind::MacroRepeat),
+                name: Some("Spell".into()),
+            },
+        );
+        set.entries.insert("Imported".into(), layers);
+        set.selected = "Imported".into();
+        app.library.macros.push(Sequence {
+            name: "Spell".into(),
+            steps: vec![Step::Down(4), Step::Up(4)],
+        });
+        let plan = app.manual_plan(p, "Imported").unwrap().unwrap();
+        let request = || Box::new(Activation::new(plan.clone(), unit, "Imported".into()));
+        assert!(app.current_catalog_activation(&request()));
+        app.confirmation = Some(Job::ActivateButtons(request()));
+        app.resolve_confirmation(false);
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        app.preview_catalog_profile(p, "Imported");
+        assert!(app.catalog_preview(p.pid));
+        assert!(!app.live_catalog_profile(p.pid));
+        assert!(app.current_catalog_activation(&request()));
+
+        app.hardware
+            .arrivals
+            .insert(p.pid, Unit::new(p.pid, b"basilisk", 2));
+        assert!(!app.current_catalog_activation(&request()));
+        app.hardware.arrivals.insert(p.pid, unit);
+        app.hardware.radios.insert(p.pid, 0xa4);
+        assert!(!app.current_catalog_activation(&request()));
+        app.hardware.radios.clear();
+        app.library.products.get_mut(&p.model).unwrap().selected = "Default".into();
+        assert!(!app.current_catalog_activation(&request()));
+        let set = app.library.products.get_mut(&p.model).unwrap();
+        set.selected = "Imported".into();
+        set.onboard.insert(1, "Imported".into());
+        assert!(!app.current_catalog_activation(&request()));
+        app.library
+            .products
+            .get_mut(&p.model)
+            .unwrap()
+            .onboard
+            .clear();
+        assert!(app.current_catalog_activation(&request()));
+        app.library.macros.last_mut().unwrap().steps = vec![Step::Down(5), Step::Up(5)];
+        assert!(!app.current_catalog_activation(&request()));
+        app.confirmation = Some(Job::ActivateButtons(request()));
+        app.resolve_confirmation(true);
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        assert_eq!(
+            app.desk.message.as_deref(),
+            Some("The profile changed. Select it again to review macro uploads.")
+        );
     }
 
     #[test]

@@ -147,6 +147,7 @@
   "Activate standalone before switching keymaps.": "切换按键映射前，请先启用独立模式。",
   "Activate the linked profile in standalone mode before switching keymaps.": "切换按键映射前，请先在独立模式下激活关联的配置文件。",
   "Activate the standalone profile and refresh before switching keymaps.": "切换按键映射前，请先激活独立配置文件并刷新。",
+  "Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.": "启用这些设置并将其保存在此计算机上。上传缺少的宏之前会请你确认。",
   "Activated": "已激活",
   "Active": "使用中",
   "Active Noise Cancellation": "主动降噪",

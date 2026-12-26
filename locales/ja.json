@@ -147,6 +147,7 @@
   "Activate standalone before switching keymaps.": "キーマップを切り替える前にスタンドアロンモードを有効にしてください。",
   "Activate the linked profile in standalone mode before switching keymaps.": "キーマップを切り替える前に、スタンドアロンモードでリンク先のプロファイルを有効にしてください。",
   "Activate the standalone profile and refresh before switching keymaps.": "キーマップを切り替える前に、スタンドアロンプロファイルを有効にして表示を更新してください。",
+  "Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.": "この設定を有効にして、このコンピューターに保存します。不足しているマクロを転送する前に確認を求めます。",
   "Activated": "有効になりました",
   "Active": "使用中",
   "Active Noise Cancellation": "アクティブノイズキャンセリング",

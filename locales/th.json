@@ -147,6 +147,7 @@
   "Activate standalone before switching keymaps.": "เปิดโหมดใช้งานแบบอิสระก่อนสลับผังปุ่ม",
   "Activate the linked profile in standalone mode before switching keymaps.": "เปิดใช้โปรไฟล์ที่เชื่อมโยงในโหมดทำงานแบบอิสระก่อนสลับผังปุ่ม",
   "Activate the standalone profile and refresh before switching keymaps.": "เปิดใช้โปรไฟล์แบบอิสระแล้วรีเฟรชก่อนสลับผังปุ่ม",
+  "Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.": "เปิดใช้การตั้งค่าเหล่านี้และบันทึกไว้ในคอมพิวเตอร์เครื่องนี้ ระบบจะขอให้คุณยืนยันก่อนอัปโหลดมาโครที่ขาดไป",
   "Activated": "เปิดใช้งานแล้ว",
   "Active": "ใช้งานอยู่",
   "Active Noise Cancellation": "การตัดเสียงรบกวนแบบแอ็กทีฟ",

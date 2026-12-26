@@ -101,6 +101,21 @@ fn open(pid: u16, routes: &radio::Routes) -> Result<Link> {
 }
 
 impl Panel {
+    #[cfg(feature = "test-support")]
+    pub fn static_sample(pid: u16, id: u8) -> Self {
+        let region = Region {
+            tx: addresses(pid).next().unwrap(),
+            id,
+            mask: 2,
+        };
+        Self {
+            pid,
+            receiver: None,
+            zones: [(id, region)].into(),
+            map: None,
+            wiring: None,
+        }
+    }
     pub fn probe(pid: u16, routes: &radio::Routes) -> Result<Self> {
         if pid == hanbo::PID {
             hanbo::Lights::open(None)?;

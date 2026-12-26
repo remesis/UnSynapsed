@@ -31,7 +31,7 @@ enum Check {
     AfterWrite,
 }
 
-fn device(link: &mut Link) -> Result<[u8; 16]> {
+pub(in crate::catalog::buttons) fn device(link: &mut Link) -> Result<[u8; 16]> {
     let raw = link.request(MOUSE, 0, 0x82, 22, &[])?;
     let serial = raw.split(|&b| b == 0).next().unwrap_or_default();
     ensure!(

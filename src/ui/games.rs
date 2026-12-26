@@ -607,6 +607,7 @@ impl App {
                     }
                     audio::linked(ui, &mut d.rule);
                     lighting::show(ui, &lighting, &mut d.rule);
+                    self.studio.panel_status(ui);
                 });
             if !d.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, notice(&d.error));

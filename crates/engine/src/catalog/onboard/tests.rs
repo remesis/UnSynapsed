@@ -82,9 +82,14 @@ use crate::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+#[cfg(test)]
+mod local_activation;
+
 struct State {
     active: u8,
     serial: u8,
+    plate: u8,
+    changed_macro: bool,
     wrong_offset: bool,
     reject_name: Option<(u8, u8, u8)>,
     wrong_count: bool,
@@ -129,6 +134,7 @@ impl Transport for Device {
         }
         let data = match (class, op) {
             (0, 0x82) => vec![s.serial; 22],
+            (0, 0xb9) => vec![s.plate],
             (0, 0x84) if s.mode_reply.is_some() => s.mode_reply.clone().unwrap(),
             (0, 0x84) if matches!(self.pid, 0x0228 | 0x028d | 0x0295 | 0x02b3 | 0x02b4) => {
                 assert_eq!(a, [0, 0]);
@@ -184,7 +190,7 @@ impl Transport for Device {
             }
             (4, 0x85 | 5) => {
                 let id = a[0];
-                assert!(s.slots.contains_key(&id));
+                assert!(id == 0 || s.slots.contains_key(&id));
                 let dpi = s
                     .dpi
                     .entry(id)
@@ -209,6 +215,8 @@ impl Transport for Device {
             }
             (2, 0xa8) => vec![u8::from(s.function_row.unwrap().1)],
             (2, 0x84) if self.pid == 0x0067 => vec![4, 11, 52, 53, 64],
+            (2, 0x84) if self.pid == 0x85 => vec![2, 4, 5],
+            (2, 0x84) if matches!(self.pid, 0xa7 | 0xa8) && s.plate == 4 => vec![2, 80, 81],
             (2, 0x84) if matches!(self.pid, 0x8f | 0x90 | 0x99) => vec![4, 3, 9, 10, 64],
             (2, 0x84) => vec![2, 64, 65],
             (2, 0x8c | 12 | 0x8d | 13) => {
@@ -237,6 +245,11 @@ impl Transport for Device {
                 assert_ne!(op, 3);
                 self.flash.io.send(req)?;
                 self.reply = self.flash.io.recv()?;
+                if s.changed_macro && op == 0x8c && a[3] == 0 {
+                    // Same ID, name and action, new macro identity.
+                    self.reply[14] ^= 1;
+                    self.reply[88] ^= 1;
+                }
                 return Ok(());
             }
             (0, 0x8e) if s.export_reads => vec![a[0], 1],
@@ -271,6 +284,8 @@ fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
     let inner = Rc::new(RefCell::new(State {
         active: 1,
         serial: b'Y',
+        plate: 3,
+        changed_macro: false,
         wrong_count: false,
         mode_reply: None,
         directory: None,

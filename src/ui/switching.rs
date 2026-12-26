@@ -409,14 +409,56 @@ impl App {
                 .as_ref()
                 == Some(plan)
     }
+    pub(super) fn activation_unit(
+        &self,
+        plan: &crate::catalog::buttons::live::Plan,
+    ) -> Option<crate::catalog::units::Unit> {
+        let unit = self.hardware.arrival(plan.pid)?;
+        (plan.can_review_macros()
+            && unit.pid == plan.pid
+            && !unit.bluetooth
+            && !self.hardware.radios.contains_key(&plan.pid))
+        .then_some(unit)
+    }
+    pub(super) fn current_catalog_activation(
+        &self,
+        request: &crate::catalog::buttons::live::Activation,
+    ) -> bool {
+        let plan = request.plan();
+        let Some(p) = PRODUCTS.get(&plan.pid) else {
+            return false;
+        };
+        self.pending.is_none()
+            && !self.closing
+            && !self.stopped
+            && self.load_error.is_none()
+            && !self.pair.busy()
+            && !self.import_modal()
+            && !self.foreground_inputs(plan.pid)
+            && self.library.products.get(&p.model).is_some_and(|set| {
+                request.current(self.activation_unit(plan), &set.selected)
+                    && !set
+                        .onboard
+                        .values()
+                        .any(|n| Some(n.as_str()) == plan.selection())
+            })
+            && self.current_plan(plan)
+    }
     /// Manual activation is always a live bank request. In particular,
     /// an imported name matching an onboard slot is not a slot selection.
     pub(super) fn activate_catalog_inputs(&mut self, plan: crate::catalog::buttons::live::Plan) {
-        use crate::catalog::buttons::live::Request;
+        use crate::catalog::buttons::live::{Activation, Request};
         let model = PRODUCTS[&plan.pid].model;
         self.games.manual(model);
         self.switching.queue.retain(|s| s.model != model);
-        self.send(Job::LiveButtons(Request { plan, focus: None }));
+        if let Some(unit) = self.activation_unit(&plan)
+            && let Some(set) = self.library.products.get(&model)
+        {
+            let request = Activation::new(plan, unit, set.selected.clone());
+            self.send(Job::ActivateButtons(Box::new(request)));
+        } else {
+            self.send(Job::LiveButtons(Request { plan, focus: None }));
+        }
     }
     pub(super) fn select_catalog_profile(&mut self, p: &Product, name: &str) {
         if let Some(choice) = self.catalog_selection(p, name) {

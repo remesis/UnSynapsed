@@ -147,6 +147,7 @@
   "Activate standalone before switching keymaps.": "Tuş düzenini değiştirmeden önce bağımsız modu etkinleştirin.",
   "Activate the linked profile in standalone mode before switching keymaps.": "Tuş düzenini değiştirmeden önce bağlı profili bağımsız modda etkinleştirin.",
   "Activate the standalone profile and refresh before switching keymaps.": "Tuş düzenini değiştirmeden önce bağımsız profili etkinleştirip verileri yenileyin.",
+  "Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.": "Bu ayarları etkinleştirin ve bu bilgisayara kaydedin. Eksik makrolar yüklenmeden önce onayınız istenir.",
   "Activated": "Etkinleştirildi",
   "Active": "Etkin",
   "Active Noise Cancellation": "Aktif gürültü engelleme",

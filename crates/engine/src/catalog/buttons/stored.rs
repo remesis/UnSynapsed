@@ -12,6 +12,7 @@ mod diagnostic;
 pub(super) mod keyboard;
 mod slot;
 pub use slot::SlotEdit;
+pub(super) use slot::device as mouse_identity;
 mod snapshot;
 pub(crate) use snapshot::snapshot_keys;
 #[cfg(test)]

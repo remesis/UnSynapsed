@@ -33,6 +33,7 @@ pub struct Target {
     pub shift: bool,
 }
 
+#[derive(PartialEq, Eq)]
 struct LiveReading {
     action: [u8; 7],
     other: Option<[u8; 7]>,

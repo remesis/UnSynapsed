@@ -147,6 +147,7 @@
   "Activate standalone before switching keymaps.": "Aktivieren Sie den eigenständigen Modus vor dem Wechsel der Tastenbelegung.",
   "Activate the linked profile in standalone mode before switching keymaps.": "Aktivieren Sie das verknüpfte Profil im eigenständigen Modus, bevor Sie die Tastenbelegung wechseln.",
   "Activate the standalone profile and refresh before switching keymaps.": "Aktivieren Sie das eigenständige Profil und aktualisieren Sie die Ansicht, bevor Sie die Tastenbelegung wechseln.",
+  "Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.": "Aktiviere diese Einstellungen und speichere sie auf diesem Computer. Vor dem Hochladen fehlender Makros wirst du um Bestätigung gebeten.",
   "Activated": "Aktiviert",
   "Active": "Aktiv",
   "Active Noise Cancellation": "Aktive Geräuschunterdrückung",

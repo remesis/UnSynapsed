@@ -206,6 +206,8 @@ To write a profile to the device, follow these steps.
 3. Choose **Save to device** or **Upload macros and save to device**. The app reads the destination again, writes the reviewed changes and checks the replies. A disconnect can leave partial changes. Refresh before trying again. The app keeps existing macros.
 4. Choose **Activate** to switch now. **Activate standalone** also leaves driver mode. When you save another profile, choose a different slot. After closing both apps, use the device's own switch or an assigned profile button.
 
+**Launching a program from a keyboard key** · On a BlackWidow V4 Pro, saving an assignment such as M1 or F12 adds a trigger such as F15 to **App Shortcuts**. Use **Onboard profiles → Review save** to check and store the key assignment, then activate that slot. Keep UnSynapsed running to launch the program. The keyboard sends the trigger and UnSynapsed opens the application. The same shortcut from another keyboard can also open it.
+
 **The mouse still plays the old action** · Some mice can accept a live assignment while the active onboard slot keeps a different one. When UnSynapsed can verify the slot, its link to your profile and both button layers, it can offer to save just the changed button. Cancel keeps your local edit and leaves the slot alone. If the slot is unlinked, use **Onboard profiles → Review save** to check the full set of changes first. Matching names alone do not link profiles.
 
 If a mouse cannot verify a profile’s automatic Quick Effect, the review lists it under **Excluded from storage**. Check that list before saving. A failed read of an explicit zone setting still stops the review.
@@ -346,6 +348,8 @@ On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including
 
 Alt+Tab or click another window to switch. An unlinked window gets your normal inputs. Automatic links resume when UnSynapsed starts, including in the tray. **Pause local profile switching** pauses all local mappings across restarts. **Disable** forgets an individual approval and keeps its program link.
 
+If one device’s lighting is unavailable, open the link and choose **Check lighting again** beside the device. After a successful manual lighting preview, UnSynapsed also retries a failed check when it next needs the device. Verify the profile or scene selected under **Lighting**. **None** leaves that device alone.
+
 Existing links need one initial review. UnSynapsed remembers a fingerprint of the program path, device connection, mappings and macro actions. Changing an assignment or editing an assigned macro requires a new review. Local links never upload macros or save slots. Temporary DPI uses the live setting and restores the previous value if the slot and DPI still match.
 
 Supported numbered side buttons use the mouse’s live assignments while the program has focus. For example, mapping side button 2 to 4 leaves the keyboard’s 2 key alone. On focus loss, UnSynapsed restores the previous assignments if the plate, slot and live values still match.
@@ -364,7 +368,9 @@ For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the 
 
 Choose **Settings → Profiles → Import Razer profiles** to import supported models and the macros their assignments use. If Synapse is unavailable, use a [copied database](#copy-a-synapse-4-database-from-windows). To include standalone macros, use **Open setup** or **Macro → … → Import**.
 
-Importing keeps the assignments local. On supported mice, select the profile in **Customize**, open **Activate local assignments…**, review the listed buttons and any DPI change, then choose **Activate locally**. This uses the current side plate and leaves onboard slots unchanged. Macro bindings require matching copies already on the mouse.
+Importing keeps the assignments local. On supported mice, select the profile in **Customize**, open **Activate local assignments…**, review the listed buttons and any DPI change, then choose **Activate locally**. This uses the attached side plate and leaves stored profiles unchanged.
+
+When you manually activate a local profile on a supported mouse such as the Basilisk V2 or Naga V2 Pro, UnSynapsed reuses macros with matching names and events. Over USB or the mouse’s own receiver, you can review and confirm any missing uploads. New copies use free onboard macro storage and keep existing versions. Keep the mouse connected until verification finishes. Choose **Preview without switching** to edit the profile or set up a local game link without uploading. Import, reconnect and game links never upload missing macros.
 
 Repeat imports skip identical entries. Macros with different names stay separate even when they play the same events. Different profiles may refer to each name. Matching catalog profiles can gain settings missing from the earlier import. Conflicting saved values produce a numbered copy so existing edits are preserved.
 

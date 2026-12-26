@@ -387,6 +387,9 @@ impl App {
         if let Job::StoreButton(plan) = &mut job {
             plan.approve(&self.library);
         }
+        if let Job::ActivateButtons(request) = &mut job {
+            request.approve();
+        }
         if let Job::QuickLighting(plan) = &mut job {
             plan.approve_storage();
         }
@@ -436,6 +439,12 @@ impl App {
             && (self.pending.is_some() || !self.current_plan(&request.plan))
         {
             self.info("The profile or mouse changed. Select the profile again.");
+            return;
+        }
+        if let Job::ActivateButtons(request) = &job
+            && !self.current_catalog_activation(request)
+        {
+            self.info("The profile changed. Select it again to review macro uploads.");
             return;
         }
         if self.hardware.lighting_disabled && job.writes_lighting() {
@@ -515,6 +524,7 @@ impl App {
                 | Job::Button(..)
                 | Job::StoreButton(_)
                 | Job::LiveButtons(_)
+                | Job::ActivateButtons(_)
                 | Job::Polling(..)
                 | Job::ReviseRate(..)
                 | Job::StopRate(..)
@@ -559,6 +569,7 @@ impl App {
                     }
                     Job::Switch(ticket) => ticket.pid == pid,
                     Job::LiveButtons(request) => request.plan.pid == pid,
+                    Job::ActivateButtons(request) => request.plan().pid == pid,
                     Job::SelectMap(target, ..) => *target == pid,
                     Job::CalibrateKeys(req) => req.pid == pid && !req.reads_only(),
                     Job::Actuation(req) => req.pid == pid && temporary,
@@ -811,6 +822,7 @@ impl App {
             Some(Job::Button(t, ..)) => Some(t.pid),
             Some(Job::StoreButton(plan)) => Some(plan.target().pid),
             Some(Job::LiveButtons(r)) => Some(r.plan.pid),
+            Some(Job::ActivateButtons(r)) => Some(r.plan().pid),
             Some(Job::Polling(r, _)) => Some(r.pid),
             Some(Job::Memory(r)) => Some(r.pid()),
             Some(Job::Wheel(id, ..)) => Some(*id),
@@ -953,8 +965,27 @@ impl App {
                         self.live_buttons_applied(plan)
                     }
                     Ok(_) => {}
-                    Err(e) => self.info(e),
+                    Err(e) => {
+                        if completed {
+                            self.hardware.message.clone_from(&e);
+                        }
+                        self.info(e);
+                    }
                 },
+                Reply::LiveButtonUpload(request) => {
+                    if completed && self.hardware.message == "Waiting for the device…" {
+                        self.hardware.message.clear();
+                    }
+                    if completed
+                        && !resuming
+                        && self.confirmation.is_none()
+                        && self.current_catalog_activation(&request)
+                    {
+                        self.confirmation = Some(Job::ActivateButtons(request));
+                    } else {
+                        self.info("The profile changed. Select it again to review macro uploads.");
+                    }
+                }
                 Reply::ActivationUpload(request) => {
                     if resuming {
                         self.msg =
@@ -1365,6 +1396,9 @@ impl App {
                 }
                 Reply::KeyboardLighting(pid, result) => {
                     let ok = result.is_ok();
+                    if ok {
+                        self.studio.preview_succeeded(pid);
+                    }
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
                         self.hardware.message =
@@ -1374,6 +1408,9 @@ impl App {
                 }
                 Reply::QuickLighting(pid, slot, result) => {
                     let ok = result.is_ok();
+                    if ok {
+                        self.studio.preview_succeeded(pid);
+                    }
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
                         self.hardware.message = if let Some(slot) = slot {
@@ -2283,6 +2320,16 @@ impl App {
         self.wireless_dialogs(root.ctx());
         if let Some(job) = &self.confirmation {
             let message = match job {
+                Job::ActivateButtons(request) => {
+                    let plan = request.plan();
+                    let missing = request.missing().map(|name| format!("• {name}")).collect::<Vec<_>>().join("\n");
+                    let ask = trf!(
+                        "“{0}” needs macros that aren't on the mouse. Upload missing macros to onboard memory and activate the live buttons and DPI?\n\nCheck for exact matches and keep existing copies. New uploads use onboard storage.\n\n{1}",
+                        plan.selection().unwrap_or_default(),
+                        missing
+                    );
+                    format!("{}\n\n{ask}\n\n{}", crate::catalog::PRODUCTS[&plan.pid].name, tr("Keep the mouse connected. An interrupted transfer may leave partial changes."))
+                }
                 Job::Activate(ticket, true) => trf!(
                     "“{0}” needs macros that aren't on the mouse. Upload missing macros to onboard memory and activate the live buttons and DPI?\n\nCheck for exact matches and keep existing copies. New uploads use onboard storage.\n\n{1}",
                     ticket.profile.name,
@@ -2583,6 +2630,11 @@ impl App {
                 _ => String::new(),
             };
             let mut result = None;
+            let mut preview = None;
+            let activation_current = match job {
+                Job::ActivateButtons(request) => self.current_catalog_activation(request),
+                _ => false,
+            };
             let mut use_one_line = match job {
                 Job::Wheel(_, Some(change)) if cfg!(target_os = "windows") && change.browser => {
                     Some(change.high_resolution)
@@ -2639,9 +2691,17 @@ impl App {
                     ui.add_space(10.);
                     ui.separator();
                     ui.add_space(6.);
+                    if let Job::ActivateButtons(request) = job
+                        && let Some(name) = request.plan().selection()
+                        && ui.add_enabled(activation_current, Button::new(tr("Preview without switching"))).clicked()
+                    {
+                        preview = Some((request.plan().pid, name.to_owned()));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary(ui, tr("Confirm"), if let Job::StoreButton(plan) = job {
                             self.current_button_store(plan)
+                        } else if matches!(job, Job::ActivateButtons(_)) {
+                            activation_current
                         } else if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::LiveButtons(_) | Job::Polling(..) | Job::StopRate(..) | Job::Wheel(..)) {
                             self.pending.is_none()
                         } else {
@@ -2659,7 +2719,10 @@ impl App {
             {
                 change.high_resolution = value;
             }
-            if let Some(yes) = result {
+            if let Some((pid, name)) = preview {
+                self.resolve_confirmation(false);
+                self.preview_catalog_profile(&crate::catalog::PRODUCTS[&pid], &name);
+            } else if let Some(yes) = result {
                 self.resolve_confirmation(yes);
             }
         }
