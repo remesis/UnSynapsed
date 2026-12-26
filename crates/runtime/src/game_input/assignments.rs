@@ -485,6 +485,83 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn classic_usb_profiles_route_local_keys_and_pointer_events_without_device_actions()
+    -> Result<()> {
+        use crate::game_keys::pointer::Button;
+        let macros = [Sequence {
+            name: "Local test".into(),
+            steps: vec![Step::Down(9), Step::Up(9)],
+        }];
+        for (pid, id, source) in [
+            (0x0109, "KEY_A", 4),
+            (0x0119, "KEY_B", 5),
+            (0x020d, "KEY_C", 6),
+            (0x021b, "KEY_D", 7),
+            (0x002b, "KEY_E", 8),
+            (0x010d, "KEY_A", 4),
+            (0x010f, "KEY_B", 5),
+            (0x0118, "KEY_C", 6),
+            (0x021a, "KEY_D", 7),
+            (0x021f, "KEY_E", 8),
+            (0x0003, "RightClick", Button::Right as u8),
+            (0x003c, "ScrollButton", Button::Middle as u8),
+            (0x004e, "ScrollUp", Button::Up as u8),
+            (0x000c, "ScrollDown", Button::Down as u8),
+            (0x0017, "Button4", Button::Back as u8),
+            (0x004d, "Button5", Button::Forward as u8),
+            (0x0015, "Button4", Button::Back as u8),
+            (0x003e, "Button5", Button::Forward as u8),
+            (0x0043, "ScrollUp", Button::Up as u8),
+            (0x0054, "RightClick", Button::Right as u8),
+        ] {
+            let p = &PRODUCTS[&pid];
+            let mut store = Profiles::default();
+            let bank = &mut store.entries.get_mut(&store.selected).unwrap()[0];
+            let mut action = assigned(ActionKind::MacroRepeat, 1);
+            action.name = Some(macros[0].name.clone());
+            bank.insert(id.into(), action.clone());
+            let cfg = Config::reviewed(p, Some(&store), &macros)?;
+            assert!(
+                ButtonPlan::manual(p, &store, &store.selected, None, None, &macros, false)?
+                    .is_none(),
+                "{pid:04X}"
+            );
+            assert_eq!(Config::linked(p, &store, &macros, Sources::default())?, cfg);
+            let bank = &mut store.entries.get_mut(&store.selected).unwrap()[0];
+            for protected in ["LeftClick", "KEY_ESC", "KEY_WINDOWS", "DKM_M_01"] {
+                bank.insert(protected.into(), action.clone());
+            }
+            // The link review names skipped keys. They must never add a route.
+            let linked = Config::linked(p, &store, &macros, Sources::default())?;
+            assert!(!linked.skipped().is_empty());
+            assert_eq!(linked.assignments.routing, cfg.assignments.routing);
+            assert_eq!(linked.assignments.actions, cfg.assignments.actions);
+            assert_eq!(
+                cfg.sources().copied().collect::<Vec<_>>(),
+                [source],
+                "{pid:04X}"
+            );
+            assert!(cfg.live_dpi.is_none() && cfg.live_buttons.is_none());
+            assert!(cfg.legacy_macros().is_none() && cfg.travel.is_none());
+            let mut routing = Routing {
+                outputs: cfg.assignments.routing,
+                ..Default::default()
+            };
+            assert_eq!(
+                routing.route(source, true),
+                Some((Change::Consume, Some(0)))
+            );
+            assert_eq!(routing.route(source, true), Some((Change::Consume, None)));
+            assert_eq!(
+                routing.route(source, false),
+                Some((Change::Consume, Some(0)))
+            );
+            assert!(routing.held.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn mouse_f_keys_do_not_arm_legacy_macro_keys() -> Result<()> {
         let mut mouse = crate::model::Profile::default();
         mouse.maps.insert(64, Binding::new(ActionKind::Disabled));

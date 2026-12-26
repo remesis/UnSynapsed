@@ -4006,7 +4006,9 @@ mod tests {
         configure(&ctx);
         let mut app = App::workspace(&ctx);
         for p in PRODUCTS.values().filter(|p| {
-            p.variant == "Main" || crate::product::legacy_keyboard_layout(p.model).is_some()
+            p.variant == "Main"
+                || crate::product::legacy_keyboard_layout(p.model).is_some()
+                || crate::game_keys::assignments::mouse(p)
         }) {
             let input = RawInput {
                 screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 910.)),

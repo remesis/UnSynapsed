@@ -63,11 +63,11 @@ mod tests {
     #[test]
     fn local_mouse_sources_match_only_unstored_usb_switches() {
         let (mut models, mut count) = (0, 0);
+        let (mut legacy, mut local) = (0, 0);
         for p in PRODUCTS
             .values()
             .filter(|p| p.pid == p.model && assignments::mouse(p))
         {
-            models += 1;
             let mut set = Profiles::default();
             let layer = &mut set.entries.get_mut(&set.selected).unwrap()[0];
             for b in &p.layout().buttons {
@@ -92,7 +92,13 @@ mod tests {
                 );
             }
             let n = layer.len();
-            count += n;
+            if p.variant == "Other" {
+                legacy += 1;
+                local += n;
+            } else {
+                models += 1;
+                count += n;
+            }
             let config = Config::reviewed(p, Some(&set), &[]).unwrap();
             assert_eq!(
                 config.assigned().len(),
@@ -112,6 +118,7 @@ mod tests {
         }
         assert_eq!(models, 10);
         assert_eq!(count, 75);
+        assert_eq!((legacy, local), (49, 258));
     }
     #[test]
     fn linked_wheels_can_scroll_sideways_without_any_device_write() {

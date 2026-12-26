@@ -1,20 +1,45 @@
 # PID	Model	Variant	Family	Interface	MaxDPI	Control	Polling	Battery	Chroma	Options	Name
+0001	0001	Other	Mouse	-	0	-	-	-	-	-	Diamondback (1600 DPI)
+0002	0002	Other	Mouse	-	0	-	-	-	-	-	Diamondback Optical Mouse
+0003	0003	Other	Mouse	-	0	-	-	-	-	-	Krait
+0005	0005	Other	Mouse	-	0	-	-	-	-	-	Boomslang Collector’s Edition
+0007	0007	Other	Mouse	-	0	-	-	-	-	-	DeathAdder (original)
+0009	0009	Other	Mouse	-	0	-	-	-	-	-	Habu
+000A	000A	Other	Mouse	-	0	-	-	-	-	-	Mamba (original, wired)
+000C	000C	Other	Mouse	-	0	-	-	-	-	-	Lachesis (4000 DPI)
+000D	000D	Other	Mouse	-	0	-	-	-	-	-	Diamondback 3G
+000F	000F	Other	Receiver	-	0	-	-	-	-	-	Mamba Charging Dock (original)
+0012	0012	Other	Mouse	-	0	-	-	-	-	-	Salmosa
 0013	0013	Other	Mouse	-	0	-	-	-	-	-	Orochi 2011
 0015	0015	Other	Mouse	0	0	-	FF	-	-	-	Naga
 0016	0016	Other	Mouse	-	0	-	-	-	-	-	DeathAdder 3.5G
+0017	0017	Other	Mouse	-	0	-	-	-	-	-	Imperator (5600 DPI)
+0019	0019	Other	Keyboard	-	0	-	-	-	-	-	Marauder
+001A	001A	Other	Mouse	-	0	-	-	-	-	-	Spectre
+001C	001C	Other	Mouse	-	0	-	-	-	-	-	Abyssus 3500
+001E	001E	Other	Mouse	-	0	-	-	-	-	-	Lachesis (5600 DPI)
 001F	001F	Other	Mouse	0	0	-	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Naga Epic
 0020	0020	Other	Mouse	0	0	-	FF	-	-	-	Abyssus 1800
+0021	0021	Other	Receiver	-	0	-	-	-	-	-	Naga Epic Gaming Dock
+0022	0022	Other	Mouse	-	0	-	-	-	-	-	TRON Gaming Mouse
+0023	0023	Other	Keyboard	-	0	-	-	-	-	-	TRON Gaming Keyboard
 0024	0024	Other	Mouse	0	6400	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Mamba 2012 (Wired)
 0025	0025	Other	Mouse	0	6400	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Mamba 2012 (Wireless)
 0029	0029	Other	Mouse	-	0	-	-	-	-	-	DeathAdder 3.5G Black
+002A	002A	Other	Mouse	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Mouse
+002B	002B	Other	Keyboard	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Keyboard
 002E	002E	Other	Mouse	0	0	-	FF	-	-	-	Naga 2012
 002F	002F	Other	Mouse	0	0	-	FF	-	-	-	Imperator 2012
+0031	0031	Other	Receiver	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Mouse Dock
 0032	0032	Other	Mouse	0	8200	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Ouroboros
+0033	0033	Other	Receiver	-	0	-	-	-	-	-	Ouroboros Gaming Dock
 0034	0034	Other	Mouse	0	8200	FF	FF	-	-	-	Taipan
+0035	0035	Other	Mouse	-	0	-	-	-	-	-	Krait 2013
 0036	0036	Other	Mouse	0	0	-	FF	-	-	-	Naga Hex (Red)
 0037	0037	Other	Mouse	0	0	-	FF	-	-	-	DeathAdder 2013
 0038	0038	Other	Mouse	0	0	-	FF	-	-	-	DeathAdder 1800
 0039	0039	Other	Mouse	0	0	-	FF	-	-	-	Orochi 2013
+003C	003C	Other	Mouse	-	0	-	-	-	-	-	Abyssus 1800
 003E	003E	Other	Mouse	0	8200	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01,led=SFF05	Naga Epic Chroma
 003F	003F	Other	Mouse	0	8200	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01,led=SFF05	Naga Epic Chroma Dock
 0040	0040	Other	Mouse	0	8200	FF	FF	-	-	-	Naga 2014
@@ -25,8 +50,12 @@
 0045	0045	Other	Mouse	0	16000	FF	-	FF	-	sleep=FF,threshold=FF	Mamba (Wireless)
 0046	0046	Main	Mouse	0	16000	FF	00	-	-	led=SFF05	Mamba TE
 0048	0048	Other	Mouse	0	8200	FF	FF	-	-	sleep=FF,threshold=FF,led=SFF01	Orochi (Wired)
+004A	004A	Other	Receiver	-	0	-	-	-	-	-	Turret Dock
+004B	004B	Other	Mouse	-	0	-	-	-	-	-	DeathAdder TP
 004C	004C	Other	Mouse	0	16000	FF	-	-	-	led=SFF05	Diamondback Chroma
-004F	004F	Other	Mouse	0	2000	FF	FF	-	-	led=SFF04,led=SFF01	Deathadder 2000
+004D	004D	Other	Mouse	-	0	-	-	-	-	-	DeathAdder Pro (Cynosa Pro Bundle)
+004E	004E	Other	Mouse	-	0	-	-	-	-	-	Taipan 3500
+004F	004F	Other	Mouse	0	2000	FF	FF	-	-	led=SFF04,led=SFF01	DeathAdder 2000 (alternate)
 0050	0050	Main	Mouse	0	16000	3F	3F	-	-	led=S3F04,led=S3F01,led=S3F05	Naga Hex V2
 0053	0053	Main	Mouse	0	16000	FF	FF	-	-	led=SFF04,led=SFF01,led=SFF05	Naga Chroma
 0054	0054	Other	Mouse	0	3500	FF	FF	-	-	led=SFF04,led=SFF01	DeathAdder 3500
@@ -161,33 +190,50 @@
 00EF	00EF	Main	Mouse	3	50000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 Pro Carbon Fiber Edition
 00F0	00EF	Receiver	Mouse	3	50000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 Pro Carbon Fiber Edition
 00F1	00F1	Main	Accessory	-	0	-	-	-	-	-	Mouse Dock V2 Pro
+0101	0101	Other	Mouse	-	0	-	-	-	-	-	Copperhead
+0102	0102	Other	Keyboard	-	0	-	-	-	-	-	Tarantula
+0105	0105	Other	Keyboard	-	0	-	-	-	-	-	ProType (iPod dock)
+0106	0106	Other	Keyboard	-	0	-	-	-	-	-	ProType (iPod dock)
+0109	0109	Other	Keyboard	-	0	-	-	-	-	-	Lycosa
+010B	010B	Other	Keyboard	-	0	-	-	-	-	-	Arctosa
 010D	010D	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Ultimate 2012
 010E	010E	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Stealth Edition
 010F	010F	Other	Keyboard	2	0	SFF05	-	-	-	game	Anansi
-0111	0111	Other	Keyboard	1	0	SFF05	-	-	-	profile-leds	Nostromo
+0110	0110	Other	Keyboard	-	0	-	-	-	-	-	Cyclosa
+0111	0111	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Nostromo
 0113	0113	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Orbweaver
 0114	0114	Other	Keyboard	-	0	-	-	-	-	-	DeathStalker Ultimate (Switchblade)
 0116	0116	Other	Laptop	-	0	-	-	-	-	-	Blade Pro (2014) Switchblade
-0118	0118	Other	Keyboard	1	0	SFF05	-	-	-	game	Deathstalker (Essential)
+0118	0118	Other	Keyboard	1	0	SFF05	-	-	-	game	DeathStalker
+0119	0119	Other	Keyboard	-	0	-	-	-	-	-	DeathStalker Essential
 011A	011A	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Ultimate 2013 / 2014
 011B	011B	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Stealth 2014 / Classic
 011C	011C	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Tournament Edition 2014
+011D	011D	Other	Laptop	-	0	-	-	-	-	-	Blade 14 (2013)
+011E	011E	Other	Keyboard	-	0	-	-	-	-	-	Edge Keyboard Dock
+011F	011F	Other	Keyboard	-	0	-	-	-	-	-	DeathStalker Essential 2014 (Lite)
+0200	0200	Other	Keyboard	-	0	-	-	-	-	-	Reclusa
 0201	0201	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Tartarus
-0202	0202	Other	Keyboard	1	0	SFF05	-	-	-	game	Deathstalker Expert
+0202	0202	Other	Keyboard	1	0	SFF05	-	-	-	game	DeathStalker Expert
 0203	0203	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma
 0204	0204	Other	Keyboard	1	0	SFF05	-	-	-	game	DeathStalker Chroma
 0205	0205	Other	Laptop	1	0	-	-	-	-	blade,logo	Blade Stealth
 0207	0207	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Orbweaver Chroma
 0208	0208	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Tartarus Chroma
 0209	0209	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow TE Chroma
-020F	020F	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Stealth (QHD)
+020D	020D	Other	Keyboard	-	0	-	-	-	-	-	Cynosa Pro (bundle)
+020E	020E	Other	Keyboard	-	0	-	-	-	-	-	Cynosa
+020F	020F	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade (QHD)
 0210	0210	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Pro (Late 2016)
 0211	0211	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma Overwatch
 0214	0214	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow Ultimate 2016
 0215	0215	Other	Accessory	0	0	SFF05	-	-	-	-	Core
 0216	0216	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow X Chroma
 0217	0217	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Ultimate
+0218	0218	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X Ultimate SE
+0219	0219	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X
 021A	021A	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Chroma Tournament Edition
+021B	021B	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X Tournament Edition
 021E	021E	Main	Keyboard	1/2	0	E3F05	-	-	-	game	Ornata Chroma
 021F	021F	Other	Keyboard	1	0	E3F05	-	-	-	game	Ornata
 0220	0220	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Stealth (Late 2016)

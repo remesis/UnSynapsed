@@ -637,6 +637,9 @@ impl Product {
             } else {
                 labels.push("Local macros".into());
             }
+        } else if crate::product::legacy::mouse(self.model) {
+            labels.push("Local button playback".into());
+            labels.push("Local macros".into());
         }
         labels.join(" · ")
     }

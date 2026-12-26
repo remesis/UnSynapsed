@@ -10,18 +10,24 @@ use std::{collections::BTreeMap, sync::LazyLock};
 pub mod defaults;
 pub mod function_row;
 mod imported;
+pub(crate) mod legacy;
+mod portable;
+pub use portable::aspect as portable_aspect;
 
-/// The older BlackWidows share the standard full-size / Tournament key
-/// geometry. They have their own USB IDs, lighting and local-only profiles.
+/// Reuse standard key positions and desktop events, never another model's
+/// firmware protocol, profile storage, artwork or lighting.
 pub fn legacy_keyboard_layout(model: u16) -> Option<u16> {
     match model {
         0x011a | 0x011b => Some(0x0203),
-        0x011c => Some(0x0209),
-        _ => None,
+        0x0019 | 0x0023 | 0x002b | 0x011c | 0x021a | 0x021b => Some(0x0209),
+        0x0102 | 0x0105 | 0x0106 | 0x0109 | 0x010b | 0x010d | 0x010e | 0x010f | 0x0110 | 0x0118
+        | 0x0119 | 0x011f | 0x0200 | 0x0202 | 0x0204 | 0x020d | 0x020e | 0x0214 | 0x0217
+        | 0x0219 | 0x021f => Some(0x0216),
+        _ => portable::template(model),
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Input {
     pub id: String,
     pub input: String,
@@ -190,6 +196,9 @@ impl Product {
     pub fn layout(&self) -> &'static Layout {
         if crate::catalog::switchblade::supported(self.model) {
             return &crate::catalog::switchblade::LAYOUT;
+        }
+        if let Some(layout) = legacy::layout(self.model) {
+            return layout;
         }
         let model = legacy_keyboard_layout(self.model).unwrap_or(self.model);
         LAYOUTS.get(&model).unwrap_or(&EMPTY)

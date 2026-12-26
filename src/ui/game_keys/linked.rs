@@ -805,6 +805,60 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn classic_usb_profile_pair_needs_both_connections_and_review() -> Result<()> {
+        use crate::{game_keys::pointer::Button, product::Assignment};
+        let mut app = App::workspace(&Context::default());
+        let (board, mouse, dock) = (0x021b, 0x002a, 0x0031);
+        let mut link = |model, id: &str| {
+            let set = app.library.products.entry(model).or_default();
+            set.entries.get_mut(&set.selected).unwrap()[0].insert(
+                id.into(),
+                Assignment {
+                    binding: Binding::new(ActionKind::Disabled),
+                    name: None,
+                },
+            );
+            LocalKeys {
+                model,
+                profile: set.selected.clone(),
+            }
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("player.exe");
+        std::fs::write(&path, [])?;
+        let mut game = Game {
+            program: Some(path.clone()),
+            keyboard: Some(link(board, "KEY_A")),
+            mouse: Some(link(mouse, "Button4")),
+            ..Game::new_link()
+        };
+        app.hardware.connected = vec![board, dock];
+        assert!(app.linked_plan(&game).is_err());
+        app.hardware.connected = vec![board, mouse, mouse];
+        assert!(app.linked_plan(&game).is_err());
+        app.hardware.connected = vec![board, mouse];
+        assert!(
+            app.input_plan(game.mouse.as_ref().unwrap(), false, false)
+                .is_err()
+        );
+        let (pid, cfg) = app.linked_plan(&game)?;
+        assert_eq!(pid, board);
+        assert!(cfg.uses(4) && cfg.uses(Button::Back as u8));
+        assert!(cfg.needs_filter() && cfg.includes(board) && cfg.includes(mouse));
+        assert!(cfg.live_buttons.is_none() && cfg.live_dpi.is_none());
+        assert!(game.local_approval.is_none() && !app.needs_linked_button_scan(&game));
+        app.games.focus = Some(path);
+        assert!(!app.linked_claims("player.exe", &game, mouse));
+        game.local_approval = Some(cfg.approval(&game)?);
+        assert!(app.linked_claims("player.exe", &game, mouse));
+        app.games.focus = None;
+        assert!(!app.linked_claims("player.exe", &game, mouse));
+        game.local_dpi = true;
+        assert!(app.linked_plan(&game).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn mixed_link_reviews_the_six_button_plate_even_when_keyboard_has_only_chords() -> Result<()> {
         use crate::product::Assignment;
         let mut app = App::workspace(&Context::default());

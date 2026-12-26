@@ -500,7 +500,7 @@ impl Browser {
         let term = term.strip_prefix("0x").unwrap_or(&term);
         let mut rows = vec![];
         for p in PRODUCTS.values() {
-            if self.configurable && !p.has_hardware() {
+            if self.configurable && !has_controls(p) {
                 continue;
             }
             if !self.family.is_empty() && self.family != p.family {
@@ -2489,6 +2489,11 @@ fn profile_menu(
         });
     }
     action
+}
+
+fn has_controls(p: &crate::catalog::Product) -> bool {
+    p.has_hardware()
+        || (p.variant == "Other" && crate::game_keys::assignments::supported(p) && p.can_assign())
 }
 
 fn support_text(p: &crate::catalog::Product) -> String {
@@ -5196,6 +5201,29 @@ mod tests {
         catalog.refresh(Err("Unplugged".into()), false);
         assert!(catalog.connected_models().is_empty());
     }
+    #[test]
+    fn local_usb_profiles_are_findable_without_queuing_a_hardware_read() {
+        let mut browser = Browser::default();
+        for p in PRODUCTS
+            .values()
+            .filter(|p| p.variant == "Other" && !p.has_hardware())
+        {
+            let local = p.can_assign();
+            assert_eq!(has_controls(p), local, "{:04X}", p.pid);
+            browser.connected = vec![p.pid];
+            browser.select(p.pid);
+            browser.queue_read(p.pid);
+            assert_eq!(browser.queued, None);
+            assert_eq!(browser.reading, None);
+        }
+        for id in [0x003c, 0x004d, 0x0109, 0x0119, 0x020d, 0x021b] {
+            assert!(has_controls(&PRODUCTS[&id]));
+        }
+        for id in [0x0021, 0x0031, 0x0033, 0x004a] {
+            assert!(!has_controls(&PRODUCTS[&id]));
+        }
+    }
+
     #[test]
     fn opening_a_connected_product_queues_one_refresh_and_cancels_on_navigation() {
         let pid = 0xa8;

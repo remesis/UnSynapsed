@@ -152,9 +152,39 @@ fn parse(token: &str) -> Option<Binding> {
     Some(assignment)
 }
 
+// Only the three original BlackWidow aliases have their own established
+// function layer. For other templates, the local Hypershift layer starts
+// from the ordinary desktop event, without the donor's Fn commands.
+fn keyboard_template(model: u16) -> Option<(u16, bool)> {
+    let layout = super::legacy_keyboard_layout(model)?;
+    // Portable boards borrow the geometry of later Blades. The physical
+    // key list is checked by legacy::includes before this lookup.
+    let keys = if super::portable::template(model).is_some() {
+        0x0216
+    } else {
+        layout
+    };
+    Some((keys, matches!(model, 0x011a..=0x011c)))
+}
+
 pub fn binding(model: u16, id: &str, shift: bool) -> Option<Binding> {
-    let model = super::legacy_keyboard_layout(model).unwrap_or(model);
-    ORIGINAL.get(&model)?.get(id)?.actions[usize::from(shift)].clone()
+    if !super::legacy::includes(model, id) {
+        return None;
+    }
+    if let Some(value) = super::legacy::mouse_button(model, id) {
+        return Some(Binding {
+            value,
+            ..Binding::new(ActionKind::Mouse)
+        });
+    }
+    let (source, native) = keyboard_template(model).unwrap_or((model, true));
+    let action = ORIGINAL.get(&source)?.get(id)?.actions[usize::from(shift && native)].as_ref()?;
+    (native
+        || matches!(
+            action.kind,
+            ActionKind::Shortcut | ActionKind::Mouse | ActionKind::Disabled
+        ))
+    .then(|| action.clone())
 }
 
 pub(crate) fn has_category(model: u16, key: &str) -> bool {
@@ -163,11 +193,19 @@ pub(crate) fn has_category(model: u16, key: &str) -> bool {
         .is_some_and(|items| items.values().any(|e| e.menu.has(key)))
 }
 pub fn menu(model: u16, id: &str) -> Option<Menu> {
-    if let Some(layout) = super::legacy_keyboard_layout(model) {
-        // Only offer actions the local keyboard player can execute.
+    if !super::legacy::includes(model, id) {
+        return None;
+    }
+    let locked = if let Some((layout, native)) = keyboard_template(model) {
+        Some(ORIGINAL.get(&layout)?.get(id)?.menu.locked && native)
+    } else {
+        super::legacy::mouse_button(model, id).map(|_| false)
+    };
+    if let Some(locked) = locked {
+        // Only offer actions the local player can execute.
         return Some(Menu {
             names: "DEFAULT,KEYBOARD_FUNCTION,MOUSE_FUNCTION,MACRO,RAZER_HYPERSHIFT,MULTIMEDIA,DISABLE",
-            locked: ORIGINAL.get(&layout)?.get(id)?.menu.locked,
+            locked,
         });
     }
     Some(ORIGINAL.get(&model)?.get(id)?.menu)
