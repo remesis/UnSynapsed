@@ -20,8 +20,8 @@ const MODELS: &[u16] = &[
 pub enum Owner {
     App,
     Windows,
-    /// A previously verified controller couldn't be checked. Hold off
-    /// on all further edits until an independent read resolves it.
+    /// A matching lighting controller couldn't be checked. Hold off
+    /// on edits until an independent read resolves it.
     Unverified,
 }
 
@@ -166,25 +166,42 @@ fn lamps() -> Result<Vec<u16>> {
 
 #[cfg(windows)]
 pub fn scan(usb: &[u16], arrivals: &BTreeMap<u16, crate::catalog::units::Unit>) -> Owners {
-    use crate::catalog::units::Scope;
     let mut out = Owners::default();
     if crate::TEST_SUPPORT || !supported() || !usb.iter().any(|&pid| address(pid).is_some()) {
         return out;
     }
     let Ok(devices) = lamps() else { return out };
     for &pid in usb {
-        let Some(tx) = address(pid) else { continue };
-        if let Some(&unit) = arrivals.get(&pid)
-            && !unit.bluetooth
-            && unit.pid == pid
-            && devices.iter().filter(|&&id| id == pid).count() == 1
-            && let Ok(owner) =
-                Scope::Device(unit).run(|| read(&mut PRODUCTS[&pid].open_controls()?, tx))
-        {
+        if let Some(owner) = observe(pid, arrivals.get(&pid).copied(), &devices, |tx| {
+            read(&mut PRODUCTS[&pid].open_controls()?, tx)
+        }) {
             out.insert(pid, owner);
         }
     }
     out
+}
+
+// A known product with a USB LampArray can already be Windows-owned
+// on its first appearance. A failed first read cannot grant permission.
+#[cfg(any(windows, test))]
+fn observe(
+    pid: u16,
+    arrival: Option<crate::catalog::units::Unit>,
+    lamps: &[u16],
+    inspect: impl FnOnce(u8) -> Result<Owner>,
+) -> Option<Owner> {
+    let tx = address(pid)?;
+    let mut matches = lamps.iter().filter(|&&id| id == pid);
+    matches.next()?;
+    let Some(unit) = arrival.filter(|u| u.pid == pid && !u.bluetooth && matches.next().is_none())
+    else {
+        return Some(Owner::Unverified);
+    };
+    Some(
+        crate::catalog::units::Scope::Device(unit)
+            .run(|| inspect(tx))
+            .unwrap_or(Owner::Unverified),
+    )
 }
 
 #[cfg(windows)]
@@ -205,6 +222,41 @@ pub fn switch(pid: u16, expected: Owner, stop: impl FnMut() -> Result<()>) -> Re
 mod tests {
     use super::*;
     use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+    #[test]
+    fn a_matching_lamp_needs_a_verified_owner_even_on_first_discovery() {
+        use crate::catalog::units::{self, Unit};
+        let pid = 0x025a;
+        let unit = Unit::new(pid, b"keyboard", 1);
+        let no_open = |_| -> Result<Owner> { panic!("not an unambiguous direct lamp") };
+        assert_eq!(observe(pid, Some(unit), &[], no_open), None);
+        assert_eq!(observe(0x011a, None, &[0x011a], no_open), None);
+        for (arrival, lamps) in [
+            (None, vec![pid]),
+            (Some(unit), vec![pid, pid]),
+            (Some(unit.endpoint(0x025c)), vec![pid]),
+            (Some(Unit::paired(pid, b"keyboard")), vec![pid]),
+        ] {
+            assert_eq!(
+                observe(pid, arrival, &lamps, no_open),
+                Some(Owner::Unverified)
+            );
+        }
+        assert_eq!(
+            observe(pid, Some(unit), &[pid], |_| anyhow::bail!("no reply")),
+            Some(Owner::Unverified)
+        );
+        for owner in [Owner::Windows, Owner::App] {
+            assert_eq!(
+                observe(pid, Some(unit), &[pid], |tx| {
+                    assert_eq!(tx, 0x1f);
+                    assert_eq!(units::selected(), Some(unit));
+                    Ok(owner)
+                }),
+                Some(owner)
+            );
+        }
+    }
+
     #[test]
     fn lighting_handoff_requires_a_direct_supported_chroma_route() {
         assert!(MODELS.windows(2).all(|ids| ids[0] < ids[1]));

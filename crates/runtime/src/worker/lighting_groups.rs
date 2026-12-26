@@ -75,6 +75,39 @@ impl Session {
             .chain(self.panels.tokens())
             .collect()
     }
+    // Games and brightness gestures can open a new transport after
+    // discovery. Bind it to the attachment that authorized lighting.
+    pub(super) fn catalog_lighting_scope(
+        &self,
+        pid: u16,
+        expected: Option<Unit>,
+    ) -> Result<crate::catalog::units::Scope> {
+        use crate::catalog::units::Scope;
+        let receiver = self.radios.get(&pid).copied();
+        let master = receiver.unwrap_or(pid);
+        anyhow::ensure!(
+            !self.lighting_disabled
+                && self.usb.contains(&master)
+                && (receiver.is_none()
+                    || (!self.usb.contains(&pid) && crate::pairing::supports(master, pid))),
+            "Lighting connection changed"
+        );
+        #[cfg(windows)]
+        self.require_app_lighting(pid)?;
+        let arrival = self.arrivals.get(&master).copied();
+        #[cfg(target_os = "linux")]
+        let arrival = if master == crate::catalog::display::FAST && self.raptors.usb.len() > 1 {
+            // The Linux Raptor editor selects a stand independently of DRM.
+            self.raptors.selected_arrival()
+        } else {
+            arrival
+        };
+        let unit = arrival
+            .filter(|u| u.pid == master && !u.bluetooth && expected.is_none_or(|e| e == *u))
+            .context("Refresh the lighting device.")?;
+        Ok(Scope::Device(unit))
+    }
+
     pub(super) fn scene_arrivals_match(
         &self,
         group: &Group,
@@ -345,26 +378,23 @@ impl Session {
             }
         }
         let managed = self.extra.power_status();
-        for (pid, slot) in request.targets.products {
+        for (pid, (unit, slot)) in request.targets.products {
             let result = (|| {
                 ensure!(scenes::adaptive::candidate(pid), "No live lighting channel");
-                ensure!(
-                    self.usb.contains(&pid) || self.radios.contains_key(&pid),
-                    "Device disconnected"
-                );
+                let scope = self.catalog_lighting_scope(pid, Some(unit))?;
                 ensure!(
                     !managed.contains_key(&pid),
                     "The power source rule controls brightness."
                 );
-                #[cfg(windows)]
-                self.require_app_lighting(pid)?;
                 self.yield_game_pid(pid)?;
-                self.adaptive.brightness(
-                    &mut self.panels,
-                    &self.radios,
-                    &mut self.global,
-                    Scope { pid, slot, turns },
-                )
+                scope.run(|| {
+                    self.adaptive.brightness(
+                        &mut self.panels,
+                        &self.radios,
+                        &mut self.global,
+                        Scope { pid, slot, turns },
+                    )
+                })
             })();
             if result.is_ok() {
                 report.refresh.push(pid);

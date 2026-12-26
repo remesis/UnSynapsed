@@ -4,7 +4,10 @@
 //! <https://apps.razer.com/synapse/products/1325/mw/AudioNXPDevice.251982d47b333d499bbf.js>
 use super::*;
 use crate::{
-    catalog::{Session as Editor, SpecialSession},
+    catalog::{
+        Session as Editor, SpecialSession,
+        units::{self, Scope, Unit},
+    },
     chroma::{Kind, Paint},
     studio::Output,
 };
@@ -19,7 +22,7 @@ const OUTPUT: Output = Output::Product(0x52d);
 pub struct GameLights(Option<Claim>);
 
 struct Claim {
-    pid: u16,
+    unit: Unit,
     owner: u64,
     serial: Vec<u8>,
     level: u8,
@@ -31,7 +34,7 @@ struct Claim {
 impl Claim {
     fn show(
         port: &mut (impl Read + Write),
-        pid: u16,
+        unit: Unit,
         owner: u64,
         previous: Option<&Self>,
         next: Effect,
@@ -40,7 +43,7 @@ impl Claim {
         let serial = board.identify()?;
         if let Some(old) = previous {
             ensure!(
-                old.pid == pid && old.serial == serial,
+                old.unit == unit && old.serial == serial,
                 "The headset changed"
             );
         }
@@ -70,7 +73,7 @@ impl Claim {
             last
         };
         let mut claim = Self {
-            pid,
+            unit,
             owner,
             serial,
             level,
@@ -115,30 +118,33 @@ impl Claim {
 
 impl GameLights {
     pub fn game(&mut self, pid: u16, paint: &Paint, begin: bool) -> Result<()> {
-        self.update(pid, paint, begin, |previous, effect| {
+        let unit = units::selected()
+            .filter(|u| u.pid == pid && !u.bluetooth)
+            .context("Unexpected headset lighting target")?;
+        self.update(unit, paint, begin, |previous, effect| {
             // serial::with requires exactly one matching Razer USB parent
             // and one serial interface in the worker's current unit scope.
             serial::with(pid, |port| {
-                Claim::show(port, pid, paint.owner, previous, effect)
+                Claim::show(port, unit, paint.owner, previous, effect)
             })
         })
     }
 
     fn update(
         &mut self,
-        pid: u16,
+        unit: Unit,
         paint: &Paint,
         begin: bool,
         send: impl FnOnce(Option<&Claim>, Effect) -> Result<Claim>,
     ) -> Result<()> {
         ensure!(
-            known(pid) && paint.owner != 0 && paint.frame.kind == Kind::Headset,
+            known(unit.pid) && paint.owner != 0 && paint.frame.kind == Kind::Headset,
             "Unexpected headset lighting target"
         );
         let next = Effect::Frame(paint.frame.zone(17, 0, 2), paint.frame.zone(16, 1, 2));
         if let Some(old) = &self.0 {
             ensure!(
-                old.pid == pid && (begin || old.owner == paint.owner),
+                old.unit == unit && (begin || old.owner == paint.owner),
                 "The headset lighting session changed"
             );
             if !begin && old.last == next && old.checked.elapsed() < Duration::from_secs(1) {
@@ -155,7 +161,7 @@ impl GameLights {
 
     pub fn end_games(&mut self, keep: &BTreeSet<Output>) -> Result<()> {
         self.finish(keep, |c| {
-            serial::with(c.pid, |port| c.restore(&mut Board(port)))
+            serial::with(c.unit.pid, |port| c.restore(&mut Board(port)))
         })
     }
     fn finish(
@@ -166,13 +172,15 @@ impl GameLights {
         if !keep.contains(&OUTPUT)
             && let Some(c) = self.0.take()
         {
-            release(c)?;
+            // The serial port is reopened on stop. The same headset can
+            // have reconnected since its last frame, even at the same port.
+            Scope::Device(c.unit).run(|| release(c))?;
         }
         Ok(())
     }
     pub fn retain(&mut self, pids: &[u16]) {
         if let Some(c) = &self.0
-            && !pids.iter().copied().filter(|p| known(*p)).eq([c.pid])
+            && !pids.iter().copied().filter(|p| known(*p)).eq([c.unit.pid])
         {
             self.relinquish();
         }
@@ -182,7 +190,7 @@ impl GameLights {
     }
 
     pub fn overlay(&self, pid: u16, editor: &mut Editor, rows: &mut Readings) {
-        let Some(claim) = self.0.as_ref().filter(|c| c.pid == pid) else {
+        let Some(claim) = self.0.as_ref().filter(|c| c.unit.pid == pid) else {
             return;
         };
         let Editor(None, Some(SpecialSession::Nxp(session)), None) = editor else {

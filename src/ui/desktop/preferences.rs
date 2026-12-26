@@ -1,6 +1,7 @@
 //! User-controlled desktop settings. No listeners or services outside the app.
 use super::*;
 use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
+use crate::ui::units::LightingPreference;
 mod timeline;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -605,10 +606,10 @@ impl App {
     pub(in crate::ui) fn save_lighting_management(&mut self, enabled: bool) -> bool {
         let mut next = self.desk.prefs.data.clone();
         next.manage_lighting = enabled;
-        if !enabled {
+        if !enabled || self.devices.lighting_retry.is_some() {
             next.game_lighting = false;
         }
-        self.store_preferences(next)
+        self.persist_preferences(next)
     }
 
     #[cfg(windows)]
@@ -624,13 +625,15 @@ impl App {
     }
 
     pub(in crate::ui) fn game_lighting_enabled(&self) -> bool {
-        !self.hardware.lighting_disabled && self.desk.prefs.data.game_lighting
+        !self.hardware.lighting_disabled
+            && self.devices.lighting_retry.is_none()
+            && self.desk.prefs.data.game_lighting
     }
 
     pub(in crate::ui) fn save_game_lighting(&mut self, enabled: bool) -> bool {
         let mut next = self.desk.prefs.data.clone();
         next.game_lighting = enabled && next.manage_lighting;
-        self.store_preferences(next)
+        self.persist_preferences(next)
     }
 
     pub(in crate::ui) fn finish_welcome(&mut self) -> bool {
@@ -975,6 +978,12 @@ impl App {
         if data == self.desk.prefs.data {
             return true;
         }
+        self.persist_preferences(data)
+    }
+
+    // Lighting switches call this directly. After a failed opt-out, the
+    // cached settings can still say "on" while the runtime is already off.
+    fn persist_preferences(&mut self, data: Preferences) -> bool {
         match self
             .desk
             .prefs
@@ -1112,7 +1121,7 @@ impl App {
                 )
                 .changed()
             {
-                self.devices.lighting_request = Some(enabled);
+                self.devices.lighting_request = Some((LightingPreference::Management, enabled));
             }
             caption(
                 ui,
@@ -1129,7 +1138,7 @@ impl App {
                 )
                 .changed()
             {
-                self.devices.game_request = Some(games);
+                self.devices.lighting_request = Some((LightingPreference::Games, games));
             }
             caption(
                 ui,
@@ -1137,6 +1146,17 @@ impl App {
                     "Let local games and apps using the Chroma REST API temporarily control supported lights. Keep UnSynapsed running, even in the tray.",
                 ),
             );
+            if let Some(preference) = self.devices.lighting_retry {
+                ui.horizontal_wrapped(|ui| {
+                    caption(ui, tr(preference.failure()));
+                    if ui
+                        .add_enabled(ready, Button::new(tr("Retry save")))
+                        .clicked()
+                    {
+                        self.devices.lighting_request = Some((preference, false));
+                    }
+                });
+            }
             #[cfg(windows)]
             ui.collapsing("Wallpaper Engine", |ui| {
                 caption(ui, tr("Wallpaper Engine’s iCUE & Chroma SDK plugin needs vendor software. To avoid conflicts, turn off Manage device lighting here."));
