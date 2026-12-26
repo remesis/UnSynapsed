@@ -314,11 +314,7 @@ fn restoring_an_already_restored_keyboard_is_read_only() -> Result<()> {
 
 #[test]
 fn confirmed_mode_loss_prevents_restoring_over_a_new_owner() -> Result<()> {
-    for (pid, mode) in [
-        #[cfg(windows)]
-        (0x022b, Mode::Keypad(Unit::new(0x022b, b"keypad", 1))),
-        (0x02c4, WHEEL),
-    ] {
+    fn check(pid: u16, mode: Mode) -> Result<()> {
         let (device, state) = link(pid, 0);
         let session = Temporary::enter(device, mode, deadline())?;
         let health = Arc::new(Mutex::new(Ok(Instant::now())));
@@ -337,8 +333,12 @@ fn confirmed_mode_loss_prevents_restoring_over_a_new_owner() -> Result<()> {
         drop(session);
         assert_eq!(state.borrow().writes, [3]);
         assert_eq!(state.borrow().mode, 3);
+        Ok(())
     }
-    Ok(())
+
+    #[cfg(windows)]
+    check(0x022b, Mode::Keypad(Unit::new(0x022b, b"keypad", 1)))?;
+    check(0x02c4, WHEEL)
 }
 
 #[test]
