@@ -118,8 +118,6 @@ impl App {
         self.poll_restores(ctx);
         self.flush_polling_edits(ctx);
         self.poll_controls(ctx);
-        #[cfg(target_os = "macos")]
-        self.poll_pad();
         self.poll_panels(ctx);
         self.poll_playback(ctx);
     }
@@ -312,16 +310,10 @@ impl Window {
                 items.extend(Scope::Device(unit).run(|| app.tray_items()));
             }
         }
-        #[cfg(target_os = "macos")]
-        let pad = std::iter::once(&self.main)
-            .chain(self.peers.values())
-            .find_map(|app| app.hardware.pad.flatten());
         self.foreground(|a| {
             a.switching.last_menu = Some(std::time::Instant::now());
             if let Some(tray) = &a.tray {
                 tray.set_items(items);
-                #[cfg(target_os = "macos")]
-                tray.set_pad(pad);
             }
         });
     }

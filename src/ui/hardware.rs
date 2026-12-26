@@ -42,10 +42,6 @@ pub(super) struct Browser {
     pub shared_dock: bool,
     pub paired_routes: std::collections::BTreeSet<u16>,
     batteries: std::collections::BTreeMap<u16, (u8, bool)>,
-    /// The cooling pad's last reading for the Mac widgets. The outer value is
-    /// empty until this connection has been read, the inner one after a failure.
-    #[cfg(target_os = "macos")]
-    pub(super) pad: Option<Option<crate::catalog::vent::Reading>>,
     pub(super) plates: std::collections::BTreeMap<u16, u8>,
     pub lighting_rules: crate::catalog::scenes::adaptive::Status,
     pub power_rules: crate::catalog::system::follow::Active,
@@ -320,15 +316,6 @@ impl Browser {
                     self.batteries.remove(&pid);
                 }
             }
-        }
-        #[cfg(target_os = "macos")]
-        if pid == crate::catalog::vent::PAD {
-            self.pad = Some(result.as_ref().ok().and_then(|rows| {
-                rows.iter().find_map(|row| match row {
-                    (Control::Vent(1), Ok(Value::Vent(v))) => Some(*v),
-                    _ => None,
-                })
-            }));
         }
         if self.selected != Some(pid) {
             return;
@@ -714,32 +701,6 @@ impl App {
             return;
         }
         self.send(Job::Inspect(pid));
-    }
-    /// Widgets are visible before the pad's page opens. Read its settings once
-    /// per connection. Later reads and changes keep them current.
-    #[cfg(target_os = "macos")]
-    pub(super) fn poll_pad(&mut self) {
-        use crate::catalog::vent::PAD;
-        if !self.hardware.connected.contains(&PAD) {
-            self.hardware.pad = None;
-        } else if self.hardware.pad.is_none()
-            && self.tray.is_some()
-            && crate::tray::widgets_installed()
-            && !self.stopped
-            && !self.closing
-            && self.pending.is_none()
-            && self.confirmation.is_none()
-            && !self.pair.busy()
-            && !self.switching_busy()
-            && self.recorder.is_none()
-            && self.onboard.is_none()
-            && !self.writes.in_progress()
-            && !self.product.memory_busy()
-        {
-            // Try once. A failure stays unknown until the next read.
-            self.hardware.pad = Some(None);
-            self.send(Job::Inspect(PAD));
-        }
     }
     pub(super) fn refresh_devices(&mut self) {
         self.studio.retry();
@@ -5089,28 +5050,6 @@ mod tests {
         b.refresh(Ok(Inventory::default()), false);
         assert!(b.connected_models().is_empty());
         assert_eq!(b.catalog_charge(0xa8), None);
-    }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn widgets_keep_the_pad_reading_while_another_device_is_open() {
-        use crate::catalog::vent::{PAD, Reading};
-        let reading = Reading::Pad {
-            software: true,
-            mode: 1,
-            step: 44,
-        };
-        let mut b = Browser {
-            connected: vec![PAD, 0xa8],
-            selected: Some(0xa8),
-            ..Default::default()
-        };
-        b.received(PAD, Ok(vec![(Control::Vent(1), Ok(Value::Vent(reading)))]));
-        assert_eq!(b.pad, Some(Some(reading)));
-        assert!(b.readings.is_empty());
-        b.received(0xa8, Ok(vec![]));
-        assert_eq!(b.pad, Some(Some(reading)));
-        b.received(PAD, Err("Disconnected".into()));
-        assert_eq!(b.pad, Some(None));
     }
     fn profile_charge(browser: &Browser, model: u16) -> Option<(u8, bool)> {
         browser

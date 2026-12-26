@@ -34,8 +34,6 @@ mod macos;
 pub(crate) use desktop::{Tray, WindowMode};
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use macos::temperatures::history as temperature_history;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::widgets::installed as widgets_installed;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
