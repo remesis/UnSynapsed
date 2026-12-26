@@ -8,7 +8,7 @@ const KEEP: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct TemperatureHistory {
     reader: Option<Reader>,
-    pending: Option<mpsc::Receiver<Temperatures>>,
+    pending: Option<mpsc::Receiver<Measurement>>,
     requested: Option<Instant>,
     samples: Vec<(Instant, Temperatures)>,
 }
@@ -28,7 +28,9 @@ impl TemperatureHistory {
                     // Never queue work behind a hung provider or spawn a
                     // replacement while it still owns an outstanding request.
                     Err(mpsc::TryRecvError::Empty) => return EVERY,
-                    Ok(sample) if age <= TIMEOUT => sample,
+                    // A delayed repaint is not a slow sensor. Check when
+                    // the worker finished before trusting the measurement.
+                    Ok((finished, sample)) if finished.duration_since(start) <= TIMEOUT => sample,
                     _ => Temperatures::default(),
                 };
                 self.pending = None;
@@ -55,6 +57,12 @@ impl TemperatureHistory {
 
     pub fn samples(&self) -> &[(Instant, Temperatures)] {
         &self.samples
+    }
+
+    pub fn waiting_for_first_sample(&self) -> bool {
+        self.samples.is_empty()
+            && self.pending.is_some()
+            && self.requested.is_some_and(|t| t.elapsed() <= TIMEOUT)
     }
 
     pub fn latest(&self) -> Temperatures {
@@ -90,7 +98,7 @@ mod tests {
         let first = requests.try_recv().unwrap();
         h.poll_at(&wake, start);
         assert!(requests.try_recv().is_err());
-        first.send(cpu).unwrap();
+        first.send((start, cpu)).unwrap();
         assert_eq!(h.poll_at(&wake, start), EVERY);
         assert_eq!(h.latest_at(start), cpu);
         assert_eq!(h.samples(), [(start, cpu)]);
@@ -100,14 +108,16 @@ mod tests {
         h.poll_at(&wake, later);
         assert!(requests.try_recv().is_err());
         assert_eq!(h.latest_at(later), Temperatures::default());
-        late.send(cpu).unwrap();
+        late.send((later, cpu)).unwrap();
         h.poll_at(&wake, later);
         assert_eq!(h.latest_at(later), Temperatures::default());
         assert_eq!(h.samples().len(), 2);
         let next = requests.try_recv().unwrap();
-        next.send(cpu).unwrap();
-        h.poll_at(&wake, later);
-        assert_eq!(h.latest_at(later), cpu);
+        next.send((later + Duration::from_millis(200), cpu))
+            .unwrap();
+        // Even a slow UI frame sees the timely reading.
+        h.poll_at(&wake, later + EVERY);
+        assert_eq!(h.latest_at(later + EVERY), cpu);
         h.poll_at(&wake, later + KEEP + EVERY);
         assert!(h.samples().is_empty());
     }

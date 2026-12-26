@@ -50,10 +50,10 @@ const _: () = assert!(size_of::<Message>() == 80);
 
 struct Controller {
     connection: u32,
-    keys: Keys,
+    keys: Option<Keys>,
 }
 impl Controller {
-    fn open(sensor: Sensor, display: bool) -> Option<Self> {
+    fn open() -> Option<Self> {
         let mut connection = 0;
         // SAFETY: IOServiceGetMatchingService consumes the dictionary. The
         // service is released once and the connection is closed by Drop.
@@ -77,15 +77,14 @@ impl Controller {
                 return None;
             }
         }
-        let mut this = Self {
+        Some(Self {
             connection,
-            keys: Keys::default(),
-        };
-        if display || sensor.gpu() {
-            let count = this.value(u32::from_be_bytes(*b"#KEY"), u32::from_be_bytes(*b"ui32"))?;
-            this.keys = discover(u32::from_be_bytes(count), |i| this.key_at(i))?;
-        }
-        Some(this)
+            keys: None,
+        })
+    }
+    fn discover(&self) -> Option<Keys> {
+        let count = self.value(u32::from_be_bytes(*b"#KEY"), u32::from_be_bytes(*b"ui32"))?;
+        discover(u32::from_be_bytes(count), |i| self.key_at(i))
     }
     fn call(&self, input: Message) -> Option<Message> {
         let mut output = Message::default();
@@ -142,12 +141,19 @@ pub(in super::super) fn sample(sensor: Sensor, display: bool) -> Temperatures {
     }
     CONTROLLER.with_borrow_mut(|slot| {
         if slot.is_none() {
-            *slot = Controller::open(sensor, display);
+            *slot = Controller::open();
         }
-        let Some(controller) = slot.as_ref() else {
+        let Some(controller) = slot.as_mut() else {
             return Temperatures::default();
         };
-        let result = controller.keys.read(sensor, display, |key| {
+        // A failed scan leaves the GPU unavailable and is retried next time.
+        // The independently named CPU aggregates can still be read safely.
+        if (display || sensor.gpu()) && controller.keys.is_none() {
+            controller.keys = controller.discover();
+        }
+        let empty = Keys::default();
+        let keys = controller.keys.as_ref().unwrap_or(&empty);
+        let result = keys.read(sensor, display, |key| {
             controller.value(key, FLOAT).map(f32::from_le_bytes)
         });
         if result == Temperatures::default() {

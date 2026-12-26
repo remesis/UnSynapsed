@@ -52,8 +52,10 @@ impl Purpose {
     }
 }
 
+type Measurement = (Instant, Temperatures);
+
 pub(in crate::catalog) struct Reader {
-    tx: mpsc::SyncSender<mpsc::Sender<Temperatures>>,
+    tx: mpsc::SyncSender<mpsc::Sender<Measurement>>,
     last: Option<(Temperatures, Instant)>,
 }
 impl Reader {
@@ -61,7 +63,7 @@ impl Reader {
         Self::start(Purpose::Curve(sensor))
     }
     fn start(purpose: Purpose) -> Result<Self> {
-        let (tx, rx) = mpsc::sync_channel::<mpsc::Sender<Temperatures>>(1);
+        let (tx, rx) = mpsc::sync_channel::<mpsc::Sender<Measurement>>(1);
         thread::Builder::new()
             .name("fan-sensors".into())
             .spawn(move || {
@@ -72,7 +74,8 @@ impl Reader {
                     Purpose::Display(_) => rx.recv_timeout(Duration::from_secs(10)).ok(),
                 };
                 while let Some(send) = next() {
-                    if send.send(purpose.observe()).is_err() {
+                    let value = purpose.observe();
+                    if send.send((Instant::now(), value)).is_err() {
                         break;
                     }
                     if let Purpose::Display(wake) = &purpose {
@@ -82,7 +85,7 @@ impl Reader {
             })?;
         Ok(Self { tx, last: None })
     }
-    fn request(&self) -> Result<mpsc::Receiver<Temperatures>> {
+    fn request(&self) -> Result<mpsc::Receiver<Measurement>> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .try_send(tx)
@@ -90,21 +93,31 @@ impl Reader {
         Ok(rx)
     }
     pub fn read(&mut self) -> Result<Temperatures> {
-        let v = self
+        let start = Instant::now();
+        let (_, v) = self
             .request()?
             .recv_timeout(TIMEOUT)
             .context("Temperature request timed out")?;
+        self.accept(start, Instant::now(), v)
+    }
+
+    fn accept(&mut self, start: Instant, now: Instant, v: Temperatures) -> Result<Temperatures> {
+        // A thread may resume late with the reply already in the channel.
+        ensure!(
+            now.duration_since(start) <= TIMEOUT,
+            "Temperature request timed out"
+        );
         // An external monitor can freeze on the last number without
         // disconnecting. A stationary reading eventually yields to Auto.
         if let Some((last, when)) = self.last
             && last == v
         {
             ensure!(
-                when.elapsed() < Duration::from_secs(90),
+                now.duration_since(when) < Duration::from_secs(90),
                 "Temperature readings stopped changing"
             );
         } else {
-            self.last = Some((v, Instant::now()));
+            self.last = Some((v, now));
         }
         Ok(v)
     }
@@ -118,4 +131,38 @@ impl Reader {
 ))]
 fn deci(n: f64) -> Option<u16> {
     ((1.0..=125.).contains(&n)).then(|| (n * 10.).round() as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_curve_cannot_use_a_late_or_frozen_reading() {
+        let (tx, _) = mpsc::sync_channel(1);
+        let value = Temperatures {
+            cpu: Some(654),
+            gpu: None,
+        };
+        let mut reader = Reader { tx, last: None };
+        let first = Instant::now();
+        let later = first + Duration::from_secs(91);
+        assert_eq!(reader.accept(first, first, value).unwrap(), value);
+        assert_eq!(
+            reader
+                .accept(first, first + TIMEOUT * 2, value)
+                .unwrap_err()
+                .to_string(),
+            "Temperature request timed out"
+        );
+        assert_eq!(
+            reader.accept(later, later, value).unwrap_err().to_string(),
+            "Temperature readings stopped changing"
+        );
+        let fresh = Temperatures {
+            cpu: Some(653),
+            gpu: None,
+        };
+        assert_eq!(reader.accept(later, later, fresh).unwrap(), fresh);
+    }
 }

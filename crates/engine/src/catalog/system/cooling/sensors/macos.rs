@@ -144,6 +144,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_key_scan_leaves_only_direct_cpu_readings_available() {
+        let k = Keys::default();
+        let read = |n| match n {
+            CPU_MEAN => Some(65.1),
+            CPU_MAX => Some(77.8),
+            _ => panic!("unexpected key without a valid index"),
+        };
+        assert_eq!(
+            k.read(Sensor::Both, true, read),
+            Temperatures {
+                cpu: Some(651),
+                gpu: None
+            }
+        );
+        assert_eq!(k.read(Sensor::Gpu, false, read), Temperatures::default());
+        assert_eq!(k.read(Sensor::Cpu, false, read).cpu, Some(778));
+    }
+
+    #[test]
     fn fallback_cpu_keys_are_display_only_and_need_an_active_performance_core() {
         let k = keys(&[b"Te04", b"Tp00", b"Ts00"]).unwrap();
         let read = |n: u32| match &n.to_be_bytes() {
