@@ -182,15 +182,17 @@ pub(super) fn route(pid: u16, mask: u32) -> Result<Route> {
     let (mut present, mut filtered) = (0, 0);
     for (index, input) in inputs {
         present |= 1 << index;
-        let upper = filter_ids(pid).any(|id| {
-            input
-                .contains(
-                    &DEVPKEY_Device_UpperFilters,
-                    DEVPROP_TYPE_STRING_LIST,
-                    &format!("RzDev_{id:04x}"),
-                )
-                .unwrap_or(false)
-        });
+        let mut upper = false;
+        for id in filter_ids(pid) {
+            if input.contains(
+                &DEVPKEY_Device_UpperFilters,
+                DEVPROP_TYPE_STRING_LIST,
+                &format!("RzDev_{id:04x}"),
+            )? {
+                upper = true;
+                break;
+            }
+        }
         if upper {
             filtered |= 1 << index;
         } else if let Some(id) = extended_parent(pid, index, || device.children())? {
@@ -205,14 +207,11 @@ pub(super) fn route(pid: u16, mask: u32) -> Result<Route> {
                     )?,
                 "Unexpected input interface. Reconnect this device and retry."
             );
-            if interface
-                .contains(
-                    &DEVPKEY_Device_LowerFilters,
-                    DEVPROP_TYPE_STRING_LIST,
-                    &format!("RzDev_{pid:04x}"),
-                )
-                .unwrap_or(false)
-            {
+            if interface.contains(
+                &DEVPKEY_Device_LowerFilters,
+                DEVPROP_TYPE_STRING_LIST,
+                &format!("RzDev_{pid:04x}"),
+            )? {
                 filtered |= 1 << index;
             }
         }
