@@ -1,6 +1,8 @@
 //! USB Nommo V2 family. The Synapse 1370, 1372 and 1374 middleware gives
 //! the ten frequencies and editor range, but its generic 2.5 EQ helper
 //! has only eight bands. Use the model-specific USB observations instead.
+//! Pro full-length GETs and profile-zero preset selectors tested in
+//! <https://github.com/remesis/UnSynapsed/issues/38>.
 //! Pro: <https://github.com/aderiz/nommo-mac/blob/main/docs/PROTOCOL.md>
 //! V2: <https://github.com/feroxes/razer-nommo-v2-macos/blob/main/docs/PROTOCOL.md>
 //! X: <https://github.com/openrazer/openrazer/issues/2758> and the 11-byte
@@ -54,17 +56,20 @@ pub(in crate::catalog) fn set_timeout(l: &mut Link, seconds: u16) -> Result<()> 
     Ok(())
 }
 
-// Synapse selects named presets on profile 1. Default on those two
-// products is local. The X uses its live selector and a different order.
+// The Pro's live selector accepts Default and recalls Custom as 0x10.
+// The V2 still uses Synapse's profile 1 and has no confirmed Default
+// selector. The X uses profile zero but swaps Music and Movie.
 fn selector(pid: u16, preset: Bank) -> Option<[u8; 2]> {
     use Bank::*;
     Some(match (pid, preset) {
-        (PRO | V2, Game) => [1, 1],
-        (PRO | V2, Music) => [1, 2],
-        (PRO | V2, Movie) => [1, 3],
-        (PRO, Custom) => [1, 4],
-        (X, Default) => [0, 0],
-        (X, Game) => [0, 1],
+        (PRO | X, Default) => [0, 0],
+        (PRO | X, Game) => [0, 1],
+        (PRO, Music) => [0, 2],
+        (PRO, Movie) => [0, 3],
+        (PRO, Custom) => [0, 16],
+        (V2, Game) => [1, 1],
+        (V2, Music) => [1, 2],
+        (V2, Movie) => [1, 3],
         (X, Movie) => [0, 2],
         (X, Music) => [0, 3],
         _ => return None,
@@ -77,8 +82,7 @@ pub(in crate::catalog) fn eq_report(pid: u16, b: &[u8; 90]) -> bool {
     }
     let data = &b[8..88];
     match (b[5], b[7]) {
-        (0, 0x82 | 0x84) if pid == PRO => data == [0; 80],
-        (2, 0x82) | (11, 0x84) if pid != PRO => data == [0; 80],
+        (2, 0x82) | (11, 0x84) => data == [0; 80],
         (2, 2) => {
             [
                 Bank::Default,
@@ -165,14 +169,10 @@ impl Equalizer {
     }
 }
 
-// The Pro's observed GET requests have no payload. Never accept echoed
-// zero-length results, or truncate a ten-band response to the 8-band size.
-fn get(l: &mut Link, op: u8, size: u8) -> Result<Vec<u8>> {
-    let len = if l.pid == PRO { 0 } else { size };
-    l.request(tx(l.pid), 8, op, len, &[])
-}
+// On the Pro a zero-length request succeeds but returns no data. Request
+// the complete profile-zero response and verify the selector on each read.
 fn preset(l: &mut Link) -> Result<Bank> {
-    let raw = get(l, 0x82, 2)?;
+    let raw = l.request(tx(l.pid), 8, 0x82, 2, &[0])?;
     let &[0, code] = raw.as_slice() else {
         bail!("Invalid Nommo EQ selector response")
     };
@@ -192,7 +192,7 @@ pub(in crate::catalog) fn read(l: &mut Link) -> Result<Equalizer> {
         "No Nommo EQ on this connection"
     );
     let active = preset(l)?;
-    let data = get(l, 0x84, 11)?;
+    let data = l.request(tx(l.pid), 8, 0x84, 11, &[0])?;
     ensure!(
         data.len() == 11 && data[0] == 0 && data[1..].iter().all(|&n| n <= 24),
         "Expected ten Nommo EQ levels from 0 to 24"

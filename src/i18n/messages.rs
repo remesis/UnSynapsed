@@ -1258,6 +1258,42 @@ mod tests {
     }
 
     #[test]
+    fn audio_report_errors_keep_the_command_and_status_in_all_languages() {
+        let previous = Language::current();
+        for &language in Language::ALL {
+            language.activate();
+            for (message, translated) in [
+                (
+                    "Audio reply 0F/80 declares 80 data bytes, but only 54 fit",
+                    trf!(
+                        "Audio reply {0}/{1} declares {2} data bytes, but only {3} fit",
+                        "0F",
+                        "80",
+                        80,
+                        54
+                    ),
+                ),
+                (
+                    "Invalid checksum for audio reply 08/87 (transaction 1E, status 02)",
+                    trf!(
+                        "Invalid checksum for audio reply {0}/{1} (transaction {2}, status {3})",
+                        "08",
+                        "87",
+                        "1E",
+                        "02"
+                    ),
+                ),
+            ] {
+                assert_eq!(notice(message), translated, "{language:?}");
+                if language != Language::English {
+                    assert_ne!(translated, message, "{language:?}");
+                }
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn translate_readback_values_and_keep_hexadecimal_identifiers() {
         Language::Japanese.activate();
         let error =

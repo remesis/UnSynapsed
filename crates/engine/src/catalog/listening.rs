@@ -101,7 +101,9 @@ impl Field {
             Self::NommoSource => pid == 0x518,
             Self::Output | Self::Spatial | Self::Normalize => pid == 0x548,
             Self::BluetoothSwitch => {
-                matches!(pid, 0x548 | 0x54a | 0x55a | 0x55c | 0x55e | 0x570) || audio::earbuds(pid)
+                // 055A echoes arbitrary 08/8A arguments (#38). It cannot
+                // establish the live source or verify a USB-disconnecting SET.
+                matches!(pid, 0x548 | 0x54a | 0x55c | 0x55e | 0x570) || audio::earbuds(pid)
             }
         }
     }
@@ -412,7 +414,6 @@ mod tests {
             (0x518, 0),
             (0x548, 0),
             (0x54a, 0),
-            (0x55a, 1),
             (0x55c, 1),
             (0x55e, 1),
             (0x570, 1),

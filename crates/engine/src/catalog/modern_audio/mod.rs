@@ -78,7 +78,7 @@ pub(in crate::catalog) fn earbuds(pid: u16) -> bool {
 // other protocolAudio headsets below use FF14:1 for report 02.
 // USB descriptors in openrazer/openrazer#2960, #2961, #2298, #2974,
 // #2699, #2567, #2733 and #2953.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub(super) fn output_usage(pid: u16) -> Option<(u16, u16)> {
     use Kind::*;
     match model(pid)?.kind {

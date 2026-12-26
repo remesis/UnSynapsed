@@ -640,7 +640,7 @@ mod tests {
                 bands,
             });
             assert!(eq.select("Standard", "Default"));
-            assert_eq!(device_target(&eq, pid, old).is_some(), pid == 0x55e);
+            assert_eq!(device_target(&eq, pid, old).is_some(), pid != V2);
             assert!(eq.select("Standard", "Movie"));
             eq.edit(vec![-12; 10]);
             assert_eq!(
