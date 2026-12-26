@@ -12,7 +12,7 @@ Full parity still needs work, particularly physical hardware validation, native 
 ## What you can do
 
 - **Customize controls.** Remap buttons, assign shortcuts, and set up a second layer with HyperShift.
-- **Build macros.** Record keystrokes and clicks, drag actions to reorder them, fine-tune delays, and add loops or call another macro.
+- **Build macros.** Record keystrokes and clicks, drag actions to reorder them, fine-tune delays, and add loops or call another macro. Check [where a macro runs](docs/guide.md#macros-in-games) before using it in a game.
 - **Tune performance.** Set DPI stages, adjust scrolling, and switch polling rates when a game runs in full screen.
 - **Manage lighting and power.** Choose effects, [let compatible games control RGB](docs/guide.md#game-lighting), and set brightness, sleep and low-battery thresholds.
 

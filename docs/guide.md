@@ -20,7 +20,9 @@ The number identifies a connection in the current session. UnSynapsed groups the
 
 USB presence is checked about every 2 seconds. A full inventory refresh runs about every 20 seconds or when the list changes. For the active dedicated mouse, battery checks run about every 5 seconds. Dock contact is checked about once per second and a change prompts a fresh charging read. **Rescan USB** requests an immediate update. For the Wireless Control Pod, use **Read controls** to refresh the level manually.
 
-The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs and two display IDs from middleware metadata and 67 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
+The [catalog](../devices/catalog.tsv) lists **661 connection IDs**. One product can have several IDs for different connections, functions or editions. The December 2026 Synapse dashboard accounts for 336 models. The catalog also includes older products, separate USB functions and display inputs. Four shared or generic IDs do not identify a unique model. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for the breakdown.
+
+For older hardware, check [local assignments](legacy-usb.md), [USB audio](usb-audio.md), [controller tests](controller-input.md) or [case lighting](case-lighting.md). **Identification only** means you can look up the ID but the app cannot change its settings.
 
 For a Raptor 27, search for the display ID to identify the video input. Use the main entry for controls. Choose **0F12** for RZR1400–RZR1402 or **0F28** for RZR1405–RZR1407 (165 Hz). The USB stand handles lighting separately.
 
@@ -29,7 +31,7 @@ For a Raptor 27, search for the display ID to identify the video input. Use the 
 | 335 products | Model-specific navigation in the [layout registry](../devices/layouts.json). The built-in product images cover the same products. |
 | 213 products | 11,096 logical inputs with 10,105 positions across keyboards, mice and other hardware. Keys use one default layout per model. Fixed inputs stay disabled. |
 | 332 products | The [settings registry](../devices/panels.json) describes 5,757 fields on 979 of 1,119 tabs outside Help. The other tabs contain information, input layouts or controls that depend on live data. |
-| 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 489 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
+| 335 dashboard products on Windows and Linux | 332 have a setting write or pairing command. Three have separate actions for audio modes, fan sessions or a microphone display. Of 489 unambiguous connections, 415 have a hardware path. Check your specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 81 support multiple slots and 35 have one. Onboard macro storage is a separate capability on 76 models. |
 | 50 products | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
 | 4 wireless receivers | The [pairing utility](../crates/engine/src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
@@ -283,7 +285,7 @@ If a game rejects the input, use the game's own binding options. Do not disable 
 
 #### Keypads and accessories
 
-On Windows, some Tartarus V2 installations filter only the extended keyboard interface. UnSynapsed checks and claims the filter before temporarily switching the keypad to software mode. Stopping playback restores the previous mode. If Windows locks or shows a secure prompt, saved playback can resume when you return to your desktop. If cleanup fails, reconnect the keypad and review the error before choosing **Retry playback**.
+On Windows, start with **Customize > [Check Windows support](#windows-input-support)** above the keypad diagram. The keys and wheel can have different results. Some Tartarus V2 installations filter only the extended keyboard interface. UnSynapsed checks and claims the filter before temporarily switching the keypad to software mode. Stopping playback restores the previous mode. If Windows locks or shows a secure prompt, saved playback can resume when you return to your desktop. If cleanup fails, reconnect the keypad and review the error before choosing **Retry playback**.
 
 **Tartarus Pro and Tartarus V2** · Open **Customize → Local playback → Assign a control…** and choose **Key 01**. Select **Keyboard Function**, choose a key such as **F** and select **Save locally**. Wait for **Local playback · On**. In a text editor, check that Key 01 types just the assigned letter and that the number row on your regular keyboard still works normally.
 
@@ -295,18 +297,22 @@ If Linux reported “This is not a separate keypad switch interface,” the assi
 
 On a compatible Tartarus, choose **Set up WASD… → Save WASD locally** in local playback. This replaces the four Standard directions in the selected profile and keeps your separate 8-way assignments. Hold up-right for W+D, then move to up to release D while keeping W held.
 
-**Horizontal scrolling** · If the mouse accepts Scroll left or Scroll right but a wide document still won’t scroll sideways, choose a method based on where you want it to work.
+#### Horizontal scrolling
+
+If the mouse accepts Scroll left or Scroll right but a wide document still won’t scroll sideways, choose a method based on where you want it to work.
 
 - **Across apps** · Read the button on the active mouse. Choose **Mouse Function → Scroll left (local)** or **Scroll right (local)**. Review the suggested function key and choose **Save**. On a Naga Pro, UnSynapsed waits for the mouse to confirm that key before adding a new shortcut. Each press sends one horizontal step while UnSynapsed is running. Any keyboard can also trigger the shortcut while this mouse is connected. When UnSynapsed is closed, the button sends the function key. On Wayland, approve the shortcut and pointer access first.
 - **In one app** · If UnSynapsed cannot distinguish Standard and HyperShift, leave the mouse assignments intact. With the wheel still scrolling vertically, open a clean profile using **Preview without switching**. Assign **Wheel up → Scroll left** and **Wheel down → Scroll right** using the options without “(local)”. Choose **Save locally** for each. In [Linked Games](#linked-games), select the app’s executable and choose the profile under **Local profiles**. Leave the onboard slot set to **None**. Review both wheel mappings and enable the link. This affects matching wheel events from all mice while that app has focus. On Linux this requires X11.
 
 If a save fails, read the button again before retrying. A timeout can leave a function key on the mouse even if the shortcut could not be added. Check **App Shortcuts** for existing shortcuts before reassigning the button.
 
+#### Other buttons and controls
+
 **Mouse Button 6** · On macOS and X11, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. Games that only accept physical mouse input may ignore the click.
 
 For a Windows or Linux shortcut with the Windows key, capture the other keys first and click **+ Super (Win)**. Capturing a new shortcut replaces the previous combination.
 
-**Other controls** · The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. The pod switches all gestures together and keeps the default mute and media actions for untouched controls. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
+The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. The pod switches all gestures together and keeps the default mute and media actions for untouched controls. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
 
 Playback and testing can temporarily switch a whole device into software mode and pause other onboard assignments. Stop playback or cancel the test to restore the previous mode. If restoration cannot be verified, reconnect the device before trying again.
 
