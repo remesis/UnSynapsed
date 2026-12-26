@@ -25,9 +25,9 @@ use crate::product::{Preference, StageOptions, preference_key};
 #[derive(Default)]
 pub(super) struct Browser {
     pub lighting_disabled: bool,
-    // Keep existing numbered editors on a scan failure, but do not treat
-    // the last successful list as evidence of an unambiguous arrival.
-    pub inventory_failed: bool,
+    // Only for comparing the next successful scan with the worker's retained
+    // sessions. Never expose these as connected devices during an outage.
+    before_failure: Option<(Vec<u16>, crate::pairing::radio::Routes)>,
     pub units: Vec<crate::catalog::units::Unit>,
     pub arrivals: std::collections::BTreeMap<u16, crate::catalog::units::Unit>,
     #[cfg(target_os = "linux")]
@@ -74,6 +74,14 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn inventory_failed(&self) -> bool {
+        self.before_failure.is_some()
+    }
+    pub(super) fn previous_radios(&self) -> &crate::pairing::radio::Routes {
+        self.before_failure
+            .as_ref()
+            .map_or(&self.radios, |(_, radios)| radios)
+    }
     // Adding or removing a second device can change the dock's polling
     // limit without a USB replug. Reopen only the affected connections.
     pub(super) fn same_connection(&self, pid: u16, next: &crate::worker::Inventory) -> bool {
@@ -82,7 +90,7 @@ impl Browser {
             && crate::catalog::units::same_arrival(
                 pid,
                 &self.arrivals,
-                &self.radios,
+                self.previous_radios(),
                 &next.arrivals,
                 &next.radios,
             )
@@ -96,7 +104,9 @@ impl Browser {
         )
     }
     pub(super) fn lost_connections(&self, next: &crate::worker::Inventory) -> Vec<u16> {
-        self.connected
+        self.before_failure
+            .as_ref()
+            .map_or(&self.connected, |(ids, _)| ids)
             .iter()
             .copied()
             .filter(|pid| {
@@ -231,7 +241,6 @@ impl Browser {
         result: Result<crate::worker::Inventory, String>,
         explicit: bool,
     ) {
-        self.inventory_failed = result.is_err();
         match result {
             Ok(mut data) => {
                 let previous = self.editor_route().map(|r| r.id);
@@ -271,6 +280,7 @@ impl Browser {
                     }
                     self.raptors = data.raptors;
                 }
+                self.before_failure = None;
                 self.units = data.units;
                 self.arrivals = data.arrivals;
                 self.radios = data.radios;
@@ -308,7 +318,17 @@ impl Browser {
                     }
                 }
             }
-            Err(e) => self.discovered(Err(e)),
+            Err(e) => {
+                // The arrival IDs and dock sharing flag already survive a
+                // failed scan. Keep the matching routes through repeated errors.
+                self.before_failure.get_or_insert_with(|| {
+                    (
+                        std::mem::take(&mut self.connected),
+                        std::mem::take(&mut self.radios),
+                    )
+                });
+                self.discovered(Err(e));
+            }
         }
     }
     pub fn discovered(&mut self, result: Result<Vec<u16>, String>) {
@@ -5079,6 +5099,117 @@ mod tests {
         assert_eq!(browser.mouse_rates(DOCK).last(), Some(&8000));
         browser.shared_dock = true;
         assert_eq!(browser.mouse_rates(DOCK).last(), Some(&1000));
+    }
+
+    fn simulated_scans(
+        app: &mut App,
+    ) -> impl Fn(&mut App, Result<crate::worker::Inventory, String>) + use<> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.worker.rx = rx;
+        move |app, result| {
+            tx.send(crate::worker::Delivery {
+                completed: None,
+                reply: Reply::Products(result, false),
+            })
+            .unwrap();
+            app.replies();
+        }
+    }
+
+    #[test]
+    fn failed_inventory_keeps_the_slot_baseline_for_the_same_mouse_only() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut app = App::workspace(&Context::default());
+        let observe = simulated_scans(&mut app);
+        let pid = 0x8f;
+        let scan = |arrival| Inventory {
+            usb: vec![pid],
+            arrivals: [(pid, Unit::new(pid, b"mouse", arrival))].into(),
+            ..Default::default()
+        };
+        observe(&mut app, Ok(scan(1)));
+        app.catalog_slot(pid, 1, Some(Slot::named(1, "Default")));
+        app.switching.local.insert(pid, "Local".into());
+        observe(&mut app, Err("Scan failed".into()));
+        assert!(app.active_catalog_slot(pid).is_none());
+        observe(&mut app, Ok(scan(1)));
+        assert_eq!(app.active_catalog_slot(pid), Some(1));
+        assert!(app.switching.local.contains_key(&pid));
+        app.catalog_slot(pid, 2, Some(Slot::named(2, "Work")));
+        assert!(!app.switching.local.contains_key(&pid));
+        app.switching.local.insert(pid, "Local".into());
+        observe(&mut app, Err("Scan failed".into()));
+        observe(&mut app, Ok(scan(2)));
+        assert!(!app.switching.local.contains_key(&pid));
+        assert!(!app.switching.identities.contains_key(&pid));
+        assert!(app.active_catalog_slot(pid).is_none());
+    }
+
+    #[test]
+    fn failed_inventory_does_not_hide_a_replaced_dock_from_the_open_editor() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut app = App::workspace(&Context::default());
+        let observe = simulated_scans(&mut app);
+        let scan = |arrival| Inventory {
+            usb: vec![DOCK],
+            arrivals: [(DOCK, Unit::new(DOCK, b"dock", arrival))].into(),
+            paired_routes: [DOCK].into(),
+            battery: [(DOCK, (80, false))].into(),
+            ..Default::default()
+        };
+        observe(&mut app, Ok(scan(1)));
+        assert_eq!(app.hardware.arriving.take(), Some(DOCK));
+        app.online = true;
+        app.pid = DOCK;
+        app.confirmation = Some(Job::Apply(Section::Wheel, Box::default(), vec![]));
+        for arrival in [1, 2] {
+            for _ in 0..2 {
+                observe(&mut app, Err("Scan failed".into()));
+                assert!(!app.ready());
+                app.resolve_confirmation(true);
+                assert!(app.confirmation.is_some() && app.pending.is_none());
+                assert!(app.hardware.connected_models().is_empty());
+                assert!(app.hardware.editor_route().is_none());
+            }
+            observe(&mut app, Ok(scan(arrival)));
+            assert_eq!(app.online, arrival == 1);
+            assert_eq!(app.ready(), arrival == 1);
+            assert_eq!(app.confirmation.is_some(), arrival == 1);
+            assert_eq!(app.hardware.arriving, (arrival == 2).then_some(DOCK));
+            assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn failed_inventory_preserves_the_receiver_comparison_only_until_recovery() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut browser = Browser::default();
+        let mut scan = Inventory {
+            usb: vec![DOCK, WIRED],
+            arrivals: [
+                (DOCK, Unit::new(DOCK, b"dock", 1)),
+                (WIRED, Unit::new(WIRED, b"mouse", 1)),
+            ]
+            .into(),
+            radios: [(0xe3, DOCK)].into(),
+            ..Default::default()
+        };
+        browser.refresh(Ok(scan.clone()), false);
+        for _ in 0..2 {
+            browser.refresh(Err("Scan failed".into()), false);
+            assert!(browser.connected.is_empty() && browser.radios.is_empty());
+            assert!(browser.lost_connections(&scan).is_empty());
+        }
+        scan.shared_dock = true;
+        scan.radios.insert(0x290, DOCK);
+        assert_eq!(browser.lost_connections(&scan), [DOCK, 0xe3]);
+        browser.refresh(Ok(scan.clone()), false);
+        assert!(browser.lost_connections(&scan).is_empty());
+        browser.refresh(Err("Scan failed".into()), false);
+        scan.radios.remove(&0x290);
+        assert_eq!(browser.lost_connections(&scan), [0x290]);
+        browser.refresh(Ok(scan.clone()), false);
+        assert!(browser.lost_connections(&scan).is_empty());
     }
 
     #[test]

@@ -158,6 +158,9 @@ impl App {
         })
     }
     pub(in crate::ui) fn active_catalog_slot(&self, pid: u16) -> Option<u8> {
+        if self.hardware.inventory_failed() {
+            return None;
+        }
         self.switching.observed.get(&pid).copied().or_else(|| {
             self.product
                 .opened(pid)

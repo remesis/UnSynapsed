@@ -370,6 +370,9 @@ impl App {
         }
     }
     fn resolve_confirmation(&mut self, yes: bool) {
+        if yes && self.hardware.inventory_failed() {
+            return;
+        }
         let Some(mut job) = self.confirmation.take() else {
             return;
         };
@@ -696,7 +699,7 @@ impl App {
         self.hardware.message = reason.into();
     }
     fn ready(&self) -> bool {
-        self.online && self.pending.is_none()
+        self.online && !self.hardware.inventory_failed() && self.pending.is_none()
     }
     fn complete(&self, area: Section) -> bool {
         self.ready() && self.snap.complete(area)
@@ -1201,9 +1204,13 @@ impl App {
                     if let Some(pid) = reconnect {
                         self.hardware.queue_read(pid);
                     }
-                    self.switching
-                        .observed
-                        .retain(|pid, _| self.hardware.connected.contains(pid));
+                    // A failed enumeration cannot establish a disconnect.
+                    // Keep the comparison baseline for physical slot changes.
+                    if !self.hardware.inventory_failed() {
+                        self.switching
+                            .observed
+                            .retain(|pid, _| self.hardware.connected.contains(pid));
+                    }
                     if detect && self.pending.is_none() {
                         if let Some(r) = self.hardware.editor_route() {
                             self.hardware.arriving = None;
@@ -1393,7 +1400,7 @@ impl App {
                         self.stop_playback(pid);
                     }
                     self.catalog_slot(pid, slot, key);
-                    if changed {
+                    if changed && !self.hardware.inventory_failed() {
                         self.remember_physical(pid);
                         self.polling_profile_selected(pid);
                     }
@@ -2743,7 +2750,7 @@ impl App {
                         preview = Some((request.plan().pid, name.to_owned()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary(ui, tr("Confirm"), if let Job::StoreButton(plan) = job {
+                        if primary(ui, tr("Confirm"), !self.hardware.inventory_failed() && if let Job::StoreButton(plan) = job {
                             self.current_button_store(plan)
                         } else if matches!(job, Job::ActivateButtons(_)) {
                             activation_current

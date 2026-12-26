@@ -91,6 +91,14 @@ fn a_receiver_profile_follows_only_the_verified_child_and_its_own_wake() -> anyh
     };
     observe(&mut app, &awake);
     assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    // A failed scan suspends the pending selection. If recovery finds
+    // competing receivers, revoke it even though the old route still exists.
+    app.hardware.refresh(Err("Scan failed".into()), false);
+    app.poll_resume(&Context::default());
+    assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    observe(&mut app, &awake);
+    assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    app.hardware.refresh(Err("Scan failed".into()), false);
     let mut duplicate = awake.clone();
     duplicate.usb.push(crate::pairing::DOCK_PRO);
     observe(&mut app, &duplicate);

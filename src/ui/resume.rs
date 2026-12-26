@@ -340,16 +340,16 @@ impl App {
     ) {
         // A queued restore may outlive a successful scan. Cancel it when
         // another receiver or a missing slot makes the old route ambiguous.
-        let stale = self
-            .hardware
-            .radios
+        let previous = self.hardware.previous_radios();
+        let stale = previous
             .keys()
             .copied()
             .chain((self.online && self.pid == DOCK).then_some(DOCK))
             .filter(|&pid| {
                 self.hardware
-                    .arrival(pid)
-                    .is_none_or(|unit| !self.reconnect.verified(pid, unit))
+                    .arrivals
+                    .get(previous.get(&pid).unwrap_or(&pid))
+                    .is_none_or(|&unit| !self.reconnect.verified(pid, unit))
             })
             .collect::<Vec<_>>();
         for pid in stale {
@@ -385,6 +385,7 @@ impl App {
     }
     pub(super) fn poll_resume(&mut self, ctx: &Context) {
         if self.resume.due.is_empty()
+            || self.hardware.inventory_failed()
             || self.closing
             || self.stopped
             || self.load_error.is_some()

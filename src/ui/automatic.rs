@@ -627,6 +627,18 @@ impl App {
             self.writes = Writes::default();
             return;
         }
+        if self.hardware.inventory_failed() && (self.close_after_edits || self.exit_after_io) {
+            // Local changes were saved above. An outage must not strand an
+            // exit request behind a write we cannot safely dispatch.
+            self.writes = Writes::default();
+            self.close_after_edits = false;
+            self.exit_after_io = false;
+            self.info(trf!(
+                "Device update cancelled. {0}",
+                tr("Device unavailable. Reconnect it and refresh.")
+            ));
+            return;
+        }
         if !self.ready() || self.confirmation.is_some() || self.desk.message.is_some() {
             return;
         }
@@ -772,6 +784,26 @@ mod tests {
             panic!("Unexpected job")
         };
         (scope, p, fields)
+    }
+
+    #[test]
+    fn failed_inventory_holds_unsent_edits_until_recovery_or_close() {
+        let ctx = Context::default();
+        for exit in [true, false] {
+            let mut app = connected(&ctx);
+            let before = app.p.clone();
+            app.p.mode = 2;
+            app.queue_edit(Section::Wheel, before);
+            app.hardware.refresh(Err("Scan failed".into()), false);
+            app.flush_edits(&ctx);
+            assert!(app.edits_pending() && app.pending.is_none());
+            app.close_after_edits = !exit;
+            app.exit_after_io = exit;
+            app.flush_edits(&ctx);
+            assert!(!app.edits_pending() && app.pending.is_none());
+            assert!(app.desk.message.is_some());
+            assert!(!app.close_after_edits && !app.exit_after_io);
+        }
     }
 
     #[test]

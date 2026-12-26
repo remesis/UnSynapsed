@@ -310,7 +310,7 @@ impl Window {
         let retained = match self.main.hardware.units.as_slice() {
             [u] if self.allow_retained
                 && !self.main.devices.desktop_unavailable
-                && !self.main.hardware.inventory_failed
+                && !self.main.hardware.inventory_failed()
                 && !u.bluetooth
                 && self.peers.get(u).is_some_and(|app| {
                     app.hardware.connected.contains(&u.pid)

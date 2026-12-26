@@ -273,7 +273,10 @@ impl App {
                 .is_some_and(|n| n == &self.p.name)
     }
     pub(super) fn local_mouse_request(&self, name: &str) -> anyhow::Result<Local> {
-        let Some(from) = self.current_mouse_slot() else {
+        let Some(from) = self
+            .current_mouse_slot()
+            .filter(|_| !self.hardware.inventory_failed())
+        else {
             anyhow::bail!("Refresh the mouse to identify the active profile.");
         };
         Local::prepare(self.pid, from, &self.library, name)
@@ -604,6 +607,9 @@ impl App {
         self.switching.queue.push_back(choice);
     }
     fn ticket(&self, s: &Selection) -> Option<Switch> {
+        if self.hardware.inventory_failed() {
+            return None;
+        }
         let bluetooth = s.model == WIRED && s.pid == NAGA_BLE;
         let mouse = s.model == WIRED && !bluetooth;
         let restoring = s.origin == Origin::Restore && s.from.is_some();
@@ -688,6 +694,9 @@ impl App {
         }
     }
     pub(super) fn poll_switches(&mut self, ctx: &Context) {
+        if self.hardware.inventory_failed() {
+            return;
+        }
         self.poll_profile_lighting(ctx);
         if self.closing
             || self.stopped
@@ -869,6 +878,30 @@ mod tests {
             origin: Origin::Manual,
         }
     }
+    #[test]
+    fn failed_inventory_holds_queued_switches_and_blocks_immediate_shortcuts() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.pid = DOCK;
+        app.online = true;
+        let choice = Selection {
+            model: WIRED,
+            pid: DOCK,
+            name: String::new(),
+            from: Some(pick(2).slot),
+            origin: Origin::Restore,
+            ..pick(1)
+        };
+        assert!(app.ticket(&choice).is_some());
+        app.request_switch(choice.clone());
+        app.hardware.refresh(Err("Scan failed".into()), false);
+        assert!(app.ticket(&choice).is_none());
+        app.poll_switches(&ctx);
+        assert!(app.switching_busy() && app.pending.is_none());
+        app.disconnect_mouse();
+        assert!(!app.switching_busy());
+    }
+
     #[test]
     fn naga_bluetooth_uses_slot_numbers_and_restores_the_verified_previous_slot() {
         let mut app = App::workspace(&Context::default());
