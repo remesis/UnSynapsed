@@ -5918,6 +5918,7 @@
   "Play on dock": "도크에서 재생",
   "Play on mouse": "마우스에서 재생",
   "Play on {0}": "{0}에서 재생",
+  "Play on {0} when UnSynapsed opens": "UnSynapsed를 열 때 {0}에서 재생",
   "Play once": "한 번 재생",
   "Play preview": "미리 보기 재생",
   "Play selected": "선택 항목 재생",

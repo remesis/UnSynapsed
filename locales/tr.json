@@ -5918,6 +5918,7 @@
   "Play on dock": "İstasyonda oynat",
   "Play on mouse": "Farede oynat",
   "Play on {0}": "{0} üzerinde oynat",
+  "Play on {0} when UnSynapsed opens": "UnSynapsed açıldığında {0} üzerinde oynat",
   "Play once": "Bir kez oynat",
   "Play preview": "Önizlemeyi oynat",
   "Play selected": "Seçimi oynat",

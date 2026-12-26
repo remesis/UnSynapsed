@@ -143,6 +143,18 @@ impl Browser {
             &self.batteries,
         )
     }
+    // A dongle stays enumerated while its device runs on the cable, but it
+    // no longer answers. Never pick it over that cable by default.
+    pub(super) fn receiver_beside_cable(&self, pid: u16) -> bool {
+        PRODUCTS.get(&pid).is_some_and(|p| {
+            p.variant == "Receiver"
+                && self.connected.iter().any(|id| {
+                    PRODUCTS
+                        .get(id)
+                        .is_some_and(|q| q.model == p.model && q.variant == "Main" && !q.bluetooth)
+                })
+        })
+    }
     // A model can expose several connection IDs. Keep the current transport
     // when possible, then prefer a connected one over the offline editor.
     pub(super) fn profile_connection(&self, model: u16) -> Option<u16> {
@@ -154,7 +166,13 @@ impl Browser {
         let current = self.selected.filter(usable);
         current
             .filter(|pid| self.connected.contains(pid))
-            .or_else(|| self.connected.iter().copied().filter(usable).min())
+            .or_else(|| {
+                self.connected
+                    .iter()
+                    .copied()
+                    .filter(usable)
+                    .min_by_key(|&pid| (self.receiver_beside_cable(pid), pid))
+            })
             .or(current)
             .or_else(|| Some(model).filter(usable))
             .or_else(|| PRODUCTS.keys().copied().find(usable))
@@ -351,7 +369,11 @@ impl Browser {
             vec![]
         });
         if self.selected.is_none() {
-            self.selected = self.connected.first().copied()
+            self.selected = self
+                .connected
+                .iter()
+                .copied()
+                .find(|&pid| !self.receiver_beside_cable(pid))
         }
     }
     pub fn received(&mut self, pid: u16, result: Result<Readings, String>) {
@@ -5480,6 +5502,28 @@ mod tests {
         browser.received(mouse, read());
         browser.refresh(Err("Scan failed".into()), false);
         assert!(browser.readings.is_empty());
+    }
+
+    #[test]
+    fn a_dongle_is_not_the_default_while_the_cable_is_connected() {
+        const MODEL: u16 = 0x298;
+        for connected in [vec![0x296, 0x298], vec![0x298, 0x296]] {
+            let mut browser = Browser::default();
+            browser.discovered(Ok(connected));
+            assert_eq!(browser.selected, Some(0x298));
+            assert_eq!(browser.profile_connection(MODEL), Some(0x298));
+        }
+        let mut browser = Browser::default();
+        browser.discovered(Ok(vec![0x46, 0x296, 0x298]));
+        assert_eq!(browser.profile_connection(MODEL), Some(0x298));
+        // Choosing the dongle by hand still works.
+        browser.select(0x296);
+        assert_eq!(browser.profile_connection(MODEL), Some(0x296));
+        // Without the cable, the dongle is the connection.
+        let mut wireless = Browser::default();
+        wireless.discovered(Ok(vec![0x296]));
+        assert_eq!(wireless.selected, Some(0x296));
+        assert_eq!(wireless.profile_connection(MODEL), Some(0x296));
     }
 
     #[test]

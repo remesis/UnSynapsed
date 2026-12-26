@@ -387,6 +387,10 @@ The library, button labels, desktop settings and Wi-Fi light list use separate w
 
 If you remove the profile open in the dedicated mouse or dock editor, that editor returns to the last device read. Cancel the removal and save a copy first to keep unsaved changes. Choosing **Remove and discard edits** clears the unsaved changes as well. The last removal clears the saved group. A catalog editor may show a temporary **Default** until you save a new profile.
 
+## Lighting at startup
+
+Studio scenes play while UnSynapsed runs. To start one automatically, save the timeline in **Studio** and check **Play on … when UnSynapsed opens** for each device. The device keeps its stored lighting while the app is closed. Turn on start at login as well to have the scene after signing in.
+
 ## Linked Games
 
 Use a different set of buttons in each program, even if your device has no free onboard slots.

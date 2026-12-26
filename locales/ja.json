@@ -5918,6 +5918,7 @@
   "Play on dock": "ドックで再生",
   "Play on mouse": "マウスで再生",
   "Play on {0}": "{0} で再生",
+  "Play on {0} when UnSynapsed opens": "UnSynapsed の起動時に {0} で再生",
   "Play once": "1 回再生",
   "Play preview": "プレビューを再生",
   "Play selected": "選択項目を再生",

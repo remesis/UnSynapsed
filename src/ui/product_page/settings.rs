@@ -1239,6 +1239,7 @@ impl App {
                         ui,
                         tr("Create custom lighting effects in UnSynapsed Studio."),
                     );
+                    self.device_scene_controls(ui, p.model);
                     if primary(ui, tr("Open Studio"), true) {
                         self.open_studio(crate::studio::Output::Product(p.model));
                     }

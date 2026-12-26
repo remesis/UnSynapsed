@@ -5918,6 +5918,7 @@
   "Play on dock": "Reproducir en la base",
   "Play on mouse": "Reproducir en el ratón",
   "Play on {0}": "Reproducir en {0}",
+  "Play on {0} when UnSynapsed opens": "Reproducir en {0} al abrir UnSynapsed",
   "Play once": "Reproducir una vez",
   "Play preview": "Reproducir vista previa",
   "Play selected": "Reproducir selección",

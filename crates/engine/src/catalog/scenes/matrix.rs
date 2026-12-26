@@ -136,7 +136,15 @@ fn verify(
             // but sends six. Neither reply order changes LED addresses.
             let keyboard = id == 5 && PRODUCTS[&l.pid].family == "Keyboard" && layout.rows > 1;
             let dimensions = [r[3], r[4]];
+            // The wired DeathStalker V2 Pro TKL gives rows first with the
+            // full-size column count, and its LEDs sit in the first 17. The
+            // Tartarus V2 also reports rows first.
+            let captured = matches!(
+                (l.pid, dimensions, layout.rows, layout.cols),
+                (0x298, [6, 22], 6, 17) | (0x22b, [4, 6], 4, 6)
+            );
             if (keyboard || !dimensions.contains(&0))
+                && !captured
                 && dimensions != [layout.cols, layout.rows]
                 && !(keyboard && dimensions == [layout.rows, layout.cols])
             {
@@ -727,5 +735,66 @@ mod tests {
         player.restore()?;
         assert!(state.borrow().writes.is_empty());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    use super::*;
+
+    struct Reply([u8; 5], [u8; 90]);
+    impl crate::link::Transport for Reply {
+        fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+            assert_eq!(&packet[5..7], &[80, 15], "Only lighting reads");
+            // Regions, then the keyboard's effect list.
+            let data: &[u8] = match packet[7] {
+                0x80 => &self.0,
+                0x81 => &[5, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+                op => panic!("Unexpected request {op:02X}"),
+            };
+            let mut reply = *packet;
+            reply[0] = 2;
+            reply[5] = data.len() as u8;
+            reply[8..8 + data.len()].copy_from_slice(data);
+            reply[88] = reply[2..88].iter().fold(0, |a, b| a ^ b);
+            self.1 = reply;
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            Ok(self.1)
+        }
+    }
+
+    #[test]
+    fn rows_first_dimensions_are_accepted_only_as_captured() {
+        let zones = BTreeMap::from([(
+            5,
+            Region {
+                id: 5,
+                tx: 0x1f,
+                mask: 0x3ff,
+            },
+        )]);
+        let layout = layout::find(0x298, 1).unwrap();
+        assert_eq!((layout.rows, layout.cols), (6, 17));
+        let check = |pid, reply| {
+            let mut link = Link {
+                pid,
+                io: Box::new(Reply(reply, [0; 90])),
+            };
+            verify(&mut link, 0x1f, &zones, layout).is_ok()
+        };
+        // Captured from a wired 0298.
+        assert!(check(0x298, [5, 0x19, 3, 6, 22]));
+        assert!(check(0x298, [5, 0x19, 3, 17, 6]));
+        assert!(!check(0x298, [5, 0x19, 3, 6, 21]));
+        assert!(!check(0x295, [5, 0x19, 3, 6, 22]));
+        // Captured from a Tartarus V2.
+        let layout = layout::find(0x22b, 0).unwrap();
+        let mut link = Link {
+            pid: 0x22b,
+            io: Box::new(Reply([5, 0x19, 3, 4, 6], [0; 90])),
+        };
+        assert!(verify(&mut link, 0x1f, &zones, layout).is_ok());
     }
 }

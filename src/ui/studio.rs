@@ -76,6 +76,10 @@ pub(super) struct State {
     paused: BTreeMap<Output, Run>,
     pending: Option<Pending>,
     requested: BTreeMap<Output, Link>,
+    // Startup scenes are tried once, so a manual stop stays stopped.
+    launched: BTreeSet<Output>,
+    // A device page asked for this connection's lighting capabilities.
+    wanted: Option<u16>,
 }
 impl State {
     fn running(&self, t: Output) -> Option<(u64, &Run)> {
@@ -239,6 +243,11 @@ impl App {
             Screen::GamerRoom | Screen::Shortcuts | Screen::Games | Screen::LinkedDevices
         ) || self.desk.games_open;
         for &pid in &self.hardware.connected {
+            if self.hardware.receiver_beside_cable(pid) {
+                // Drop an error cached before the cable was plugged in.
+                self.studio.panels.remove(&pid);
+                continue;
+            }
             let resume = self.battery_due(pid);
             if self.studio.panels.contains_key(&pid) {
                 if let Some((unit, name)) = resume {
@@ -253,7 +262,9 @@ impl App {
             let output = Output::Product(PRODUCTS[&pid].model);
             let accessory = self.page == Screen::Product
                 && self.product.opened(pid)
-                && (crate::studio::quick::handles(pid) || scenes::dock::supported(pid));
+                && (self.studio.wanted == Some(pid)
+                    || crate::studio::quick::handles(pid)
+                    || scenes::dock::supported(pid));
             if !editing
                 && !accessory
                 && resume.is_none()
@@ -263,14 +274,12 @@ impl App {
                             || r.profile_lighting.contains_key(&output))
                 })
                 && !self.global_links().iter().any(|l| l.uses_output(output))
+                && (!self.startup_lighting().contains_key(&output)
+                    || self.studio.launched.contains(&output))
             {
                 continue;
             }
-            if self
-                .playback
-                .get(&pid)
-                .is_some_and(|s| s.replacing() != 0 && s.needs_mode())
-            {
+            if self.playback.get(&pid).is_some_and(|s| s.blocks_inspect()) {
                 continue;
             }
             let Some(unit) = self.hardware.arrival(pid) else {
@@ -587,6 +596,126 @@ impl App {
             );
         }
     }
+    /// Start the scenes chosen for app startup as their devices become ready.
+    pub(super) fn poll_startup_lighting(&mut self) {
+        if self.closing
+            || self.stopped
+            || self.welcome.is_some()
+            || self.devices.current.is_some()
+            || !self.scene_ready()
+        {
+            return;
+        }
+        let next = self
+            .startup_lighting()
+            .iter()
+            .find(|&(&t, _)| !self.studio.launched.contains(&t) && self.can_play_target(t))
+            .map(|(&t, name)| (t, name.clone()));
+        let Some((target, name)) = next else {
+            return;
+        };
+        self.studio.launched.insert(target);
+        if self.playing_on(target) {
+            return;
+        }
+        if let Some(program) = self
+            .room_scenes()
+            .remove(&name)
+            .filter(|p| self.scene_supported(p, target))
+        {
+            self.start_scene(name, BTreeMap::from([(target, program)]), false);
+        }
+    }
+    pub(super) fn startup_lighting_controls(
+        &mut self,
+        ui: &mut Ui,
+        saved: Option<String>,
+        program: &Program,
+    ) {
+        let targets: Vec<_> = self
+            .scene_outputs()
+            .into_iter()
+            .filter(|&t| self.can_play_target(t) && self.scene_supported(program, t))
+            .collect();
+        for target in targets {
+            self.startup_checkbox(ui, target, saved.clone());
+        }
+    }
+    fn startup_checkbox(&mut self, ui: &mut Ui, target: Output, saved: Option<String>) {
+        let mut on = saved.is_some() && self.startup_lighting().get(&target) == saved.as_ref();
+        let label = trf!("Play on {0} when UnSynapsed opens", output_name(target));
+        if ui
+            .add_enabled(saved.is_some(), Checkbox::new(&mut on, label))
+            .changed()
+        {
+            // Ticking it must not start a second copy during this run.
+            self.studio.launched.insert(target);
+            self.save_startup_lighting(target, saved.filter(|_| on));
+        }
+    }
+    /// Play saved Studio timelines from a device's own Lighting page.
+    pub(super) fn device_scene_controls(&mut self, ui: &mut Ui, model: u16) {
+        if self.timelines().is_empty() {
+            return;
+        }
+        let target = Output::Product(model);
+        if self.panel(model).is_none() {
+            self.studio.wanted = self.hardware.profile_connection(model);
+            if let Some(pid) = self.studio.wanted {
+                self.studio.show_panel_error(ui, pid);
+            }
+            return;
+        }
+        let names: Vec<String> = self
+            .timelines()
+            .iter()
+            .filter(|&(_, t)| self.scene_supported(&Program::Layers(t.clone()), target))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let playing = self
+            .studio
+            .running(target)
+            .map(|(_, run)| run.title.clone());
+        let id = Id::new(("device-scene", model));
+        let Some(mut name) = ui
+            .data(|d| d.get_temp::<String>(id))
+            .or_else(|| playing.clone())
+            .or_else(|| self.startup_lighting().get(&target).cloned())
+            .filter(|name| names.contains(name))
+            .or_else(|| names.first().cloned())
+        else {
+            return;
+        };
+        ComboBox::from_id_salt(id)
+            .width(220.)
+            .truncate()
+            .selected_text(name.as_str())
+            .show_ui(ui, |ui| {
+                for n in &names {
+                    ui.selectable_value(&mut name, n.clone(), n);
+                }
+            });
+        ui.data_mut(|d| d.insert_temp(id, name.clone()));
+        ui.horizontal_wrapped(|ui| {
+            let label = trf!("Play on {0}", output_name(target));
+            if ui
+                .add_enabled(self.scene_ready(), Button::new(label))
+                .clicked()
+                && let Some(t) = self.timelines().get(&name).cloned()
+            {
+                let targets = BTreeMap::from([(target, Program::Layers(t))]);
+                self.start_scene(name.clone(), targets, false);
+            }
+            if playing.is_some()
+                && ui
+                    .add_enabled(self.pending.is_none(), Button::new(tr("Stop")))
+                    .clicked()
+            {
+                self.stop_playing_on(target);
+            }
+        });
+        self.startup_checkbox(ui, target, Some(name));
+    }
     pub(super) fn can_play_target(&self, t: Output) -> bool {
         if self.hardware.lighting_disabled {
             return false;
@@ -869,6 +998,61 @@ mod tests {
         assert!(app.pending.is_none());
     }
 
+    #[test]
+    fn panels_are_not_probed_through_an_idle_dongle() {
+        use crate::catalog::units::Unit;
+        let mut app = App::workspace(&Context::default());
+        app.page = Screen::GamerRoom;
+        app.hardware.connected = vec![0x296, 0x298];
+        for pid in [0x296, 0x298] {
+            let unit = Unit::new(pid, b"keyboard", 1);
+            app.hardware.arrivals.insert(pid, unit);
+        }
+        app.poll_panels(&Context::default());
+        assert_eq!(app.studio.probing.map(|(pid, _)| pid), Some(0x298));
+    }
+    #[test]
+    fn a_lighting_page_asks_for_capabilities_only_when_timelines_exist() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.hardware.connected = vec![0x22b];
+        let frame = |app: &mut App| {
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                app.device_scene_controls(ui, 0x22b)
+            });
+        };
+        frame(&mut app);
+        assert_eq!(app.studio.wanted, None);
+        app.add_test_timeline("Stars");
+        frame(&mut app);
+        assert_eq!(app.studio.wanted, Some(0x22b));
+        assert!(app.studio.pending.is_none(), "Opening a page plays nothing");
+    }
+    #[test]
+    fn a_startup_scene_starts_once_when_its_device_is_ready() {
+        use crate::catalog::units::Unit;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::workspace(&Context::default());
+        app.test_desktop(&dir);
+        app.save_startup_lighting(Output::Mouse, Some("Stars".into()));
+        app.add_test_timeline("Stars");
+        let pid = route(app.pid).pid;
+        app.hardware
+            .arrivals
+            .insert(pid, Unit::new(pid, b"mouse", 1));
+        // Not ready: nothing is attempted, so it can still start later.
+        app.poll_startup_lighting();
+        assert!(app.studio.launched.is_empty());
+        app.online = true;
+        app.snap.slot = 1;
+        app.pending = None;
+        app.poll_startup_lighting();
+        assert!(matches!(app.studio.pending, Some(Pending::Start(..))));
+        app.studio.pending = None;
+        app.pending = None;
+        app.poll_startup_lighting();
+        assert!(app.studio.pending.is_none());
+    }
     #[test]
     fn focus_changes_use_saved_dock_light_independently_of_unsupported_mouse_effects() {
         use crate::games::{Game, Games, effective};

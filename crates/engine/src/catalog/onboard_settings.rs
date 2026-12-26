@@ -164,7 +164,7 @@ impl Plan {
 /// flag of Breathing and Starlight. Restore the shape it was sent.
 fn tartarus_v2_effect(b: &mut Vec<u8>) {
     match b[..] {
-        [0, 5, 0 | 3] => b.resize(6, 0),
+        [0, 5, 0 | 3 | 8] => b.resize(6, 0),
         [0, 5, 4, _, _] => b.push(0),
         [0, 5, 2, 0, 0, count @ 1..=2, ..] | [0, 5, 7, 0, _, count @ 1..=2, ..]
             if b.len() == 6 + 3 * usize::from(count) =>
@@ -863,6 +863,11 @@ mod tests {
             let decoded = presets::decode(&report(0x22b, bytes)?, 0x1ff, 0, 5)?;
             assert_eq!(decoded, value, "{bytes:02X?}");
         }
+        // The reply after selecting live frames, also captured.
+        assert_eq!(
+            presets::decode(&report(0x22b, &[0, 5, 8])?, 0x1ff, 0, 5)?,
+            Value::Effect(8, [0; 3])
+        );
         // Other shapes, and other keypads, stay untouched.
         assert_eq!(report(0x22b, &[0, 5, 1])?, [0, 5, 1]);
         assert_eq!(report(0x244, &[0, 5, 3])?, [0, 5, 3]);

@@ -5918,6 +5918,7 @@
   "Play on dock": "在底座上播放",
   "Play on mouse": "在滑鼠上播放",
   "Play on {0}": "在 {0} 上播放",
+  "Play on {0} when UnSynapsed opens": "開啟 UnSynapsed 時在 {0} 上播放",
   "Play once": "播放一次",
   "Play preview": "播放預覽",
   "Play selected": "播放所選項目",
