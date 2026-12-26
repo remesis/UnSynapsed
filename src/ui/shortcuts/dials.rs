@@ -63,6 +63,15 @@ struct Preview {
     onboard: bool,
 }
 
+impl Preview {
+    fn replaces_volume_turns(&self, p: &Product) -> bool {
+        self.rows.iter().any(|(input, binding)| {
+            inputs::route(p, input)
+                .is_some_and(|r| matches!(r, inputs::Route::Volume(_)) && !r.native_volume(binding))
+        })
+    }
+}
+
 impl Wheel {
     pub(in crate::ui) fn detect(p: &Product, source: &Input) -> Option<Self> {
         let menu = defaults::menu(p.model, &source.id)?;
@@ -486,21 +495,28 @@ impl App {
                         "For custom playback, connect the device by USB or use its original receiver.",
                     ),
                 );
-            } else if plan.local && mode != Mode::Volume {
+            } else if plan.local && plan.replaces_volume_turns(p) {
                 caption(
                     ui,
                     tr(
                         "Save starts local playback. If prompted, turn the wheel once to identify its input.",
                     ),
                 );
-                if cfg!(windows)
-                    && inputs::route(p, wheel.up).is_some_and(|r| r.windows_filter(p.pid))
-                {
+                if cfg!(windows) {
                     caption(
                         ui,
                         tr("Replacing volume on Windows requires a device filter."),
                     );
+                    #[cfg(windows)]
+                    self.windows_support_button(ui, p.pid);
                 }
+            } else if plan.local && mode != Mode::Volume {
+                caption(
+                    ui,
+                    tr(
+                        "Save starts local playback for this control while UnSynapsed runs. Release the control before saving.",
+                    ),
+                );
             }
             if plan.onboard {
                 caption(
@@ -551,6 +567,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn elite_click_has_its_own_mic_shortcut_and_does_not_require_wheel_isolation() -> Result<()> {
+        use crate::catalog::levels::MicAction;
+        let app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0x0228];
+        let wheel = p
+            .layout()
+            .buttons
+            .iter()
+            .find_map(|b| Wheel::detect(p, b))
+            .unwrap();
+        let plan = app.wheel_preview(p, wheel, Mode::Microphone)?;
+        assert!(plan.local && !plan.onboard && plan.replaces_volume_turns(p));
+        assert_eq!(plan.rows.len(), 3);
+        for ((input, binding), action) in
+            plan.rows
+                .iter()
+                .zip([MicAction::Down, MicAction::Toggle, MicAction::Up])
+        {
+            assert!(plan.links.iter().any(|l| l.enabled
+                && l.chord.binding() == *binding
+                && l.action == Destination::Mic(action)));
+            let route = inputs::route(p, input).unwrap();
+            assert_eq!(route.windows_filter(p.pid), action != MicAction::Toggle);
+            if action == MicAction::Toggle {
+                assert_eq!(input.id, "DKM_KBMK_04");
+                assert_eq!(route, inputs::Route::Special);
+            }
+        }
+        let click = app.wheel_preview(p, wheel, Mode::Switch)?;
+        assert_eq!(click.rows.len(), 1);
+        assert!(!click.replaces_volume_turns(p));
+        assert!(
+            !app.wheel_preview(p, wheel, Mode::Volume)?
+                .replaces_volume_turns(p)
+        );
+        Ok(())
+    }
+
     #[test]
     fn dial_preset_never_assigns_the_recording_shortcut() -> Result<()> {
         let mut app = App::workspace(&Context::default());

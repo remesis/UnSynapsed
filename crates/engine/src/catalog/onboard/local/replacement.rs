@@ -17,6 +17,8 @@ mod protocol;
 #[cfg(windows)]
 pub(crate) use windows::check_desktop;
 #[cfg(windows)]
+pub(super) use windows::missing_wheel_filter;
+#[cfg(windows)]
 pub use windows::windows_support;
 
 #[cfg(any(not(windows), test))]

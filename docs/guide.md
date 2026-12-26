@@ -336,7 +336,11 @@ The check reads driver information without opening the controls or changing the 
 
 Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. **UnSynapsed Controls** is a development driver. There is no signed driver download. The app does not install drivers.
 
-If **Check Windows support** detects a compatible Razer filter, Synapse can stay closed. If only the keys and thumbstick pass, test them without a wheel assignment. Removing the filter can stop those remaps from working. **No compatible filter found** means the assignment stays saved but inactive and the control keeps its original action. **Keep original actions too**, where offered, lets the native action run alongside the new one.
+If **Check Windows support** detects a compatible Razer filter, Synapse can stay closed. If only the keys and thumbstick pass, test them without a wheel assignment. Removing the filter can stop those remaps from working. **No compatible filter found** means the assignment that needs that filter stays saved but inactive. **Keep original actions too**, where offered, lets the native action run alongside the new one.
+
+On keyboards such as the BlackWidow Elite, the wheel turns and center click use separate inputs. Turning the wheel needs a filter for replacement. The center click and three media buttons can use the keyboard’s private key reports when UnSynapsed can also check for duplicate media actions. For example, the **Microphone** preset can still toggle mute on a click when both mic volume directions are unavailable.
+
+Expand **Local playback · Some controls inactive** to see which assignments started and why others stayed inactive. Software mode for special keys can make the volume wheel scroll. Choose **Stop playback** to release the controls or **Retry playback** to check the saved assignments again. An ambiguous device, failed mode change or unexpected original media action stops the session.
 
 **Tartarus V2 or Pro without a filter** · For ordinary keys, save a profile without switch travel settings. In [Linked Games](#linked-games), choose the program and select the keypad profile under **Local profiles**. Review the assignments and skipped controls before enabling the link. While that program has focus, mapping **Key 01** to **F** also turns the regular keyboard’s **1** into **F**. The wheel, thumbstick, modifier keys and Caps Lock are unavailable through this option. Some games ignore software input.
 

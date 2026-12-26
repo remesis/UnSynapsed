@@ -927,6 +927,238 @@ fn manual_special_key_and_stick_tests_require_a_complete_vendor_cycle() -> Resul
 }
 
 #[test]
+fn keyboard_wheel_preflight_is_independent_of_approved_keys_across_the_catalog() -> Result<()> {
+    let mut models = std::collections::BTreeSet::new();
+    for p in PRODUCTS
+        .values()
+        .filter(|p| p.family == "Keyboard" && supported(p.pid))
+    {
+        let Some(wheel) = inputs::volume_wheel(p) else {
+            continue;
+        };
+        let mut lib = Library::default();
+        let set = lib.products.entry(p.model).or_default();
+        let layer = &mut set.entries.get_mut("Default").unwrap()[0];
+        let mut ids = wheel.to_vec();
+        ids.extend(
+            p.layout()
+                .buttons
+                .iter()
+                .filter(|b| b.assignment_allowed(p) && inputs::route(p, b) == Some(Route::Special))
+                .map(|b| b.id.as_str()),
+        );
+        for &id in &ids {
+            layer.insert(
+                id.into(),
+                Assignment {
+                    binding: Binding {
+                        mods: 1,
+                        value: 0x6f,
+                        ..Binding::new(ActionKind::Shortcut)
+                    },
+                    name: None,
+                },
+            );
+        }
+        let mut plan = Automatic::default();
+        plan.record(p, &lib, false, &ids)?;
+        let (rules, warnings, _) = selected_rules(p, &lib, false, Some(&plan));
+        assert!(warnings.is_empty(), "{:04X} {warnings:?}", p.pid);
+        assert_eq!(rules.len(), ids.len(), "{:04X}", p.pid);
+        let mask = u32::MAX >> (32 - rules.len());
+        let turns = replacement::wheel_mask(&rules);
+        assert_eq!(turns.count_ones(), 2);
+        let ctl = Control::automatic(mask);
+        let opened = ctl.open_inputs(
+            p.pid,
+            &rules,
+            |_| Ok(Some("missing filter")),
+            Ok,
+            |_, _| None,
+        );
+        if turns == mask {
+            let error = opened.unwrap_err().to_string();
+            assert!(error.contains("missing filter"));
+            assert!(rules.iter().all(|r| error.contains(r.input)));
+            assert_eq!(ctl.armed.load(Ordering::Acquire), 0);
+            continue;
+        }
+        models.insert(p.model);
+        let keys = opened?;
+        assert!(keys.iter().all(|t| matches!(t, Trigger::Special(_))));
+        assert_eq!(ctl.inactive.get().unwrap(), &[(turns, "missing filter")]);
+        ctl.select_auto(turns, None);
+        assert!(!ctl.identifying.load(Ordering::Acquire));
+        assert_eq!(ctl.replace.load(Ordering::Acquire), mask & !turns);
+        let selection = Selection::new(&rules, ctl.available(), &ctl, false)?;
+        assert!(selection.wheel.is_none());
+        assert!(matches!(
+            selection.mode,
+            Some(crate::input_mode::Mode::Buttons {
+                special: true,
+                media_wheel: false
+            })
+        ));
+        ctl.activate_auto();
+        assert_eq!(ctl.armed.load(Ordering::Acquire), 0);
+        ctl.isolated.store(true, Ordering::Release);
+        ctl.activate_auto();
+        assert_eq!(ctl.armed.load(Ordering::Acquire), mask & !turns);
+        let mut gates: Vec<_> = rules.iter().map(|_| Gate::default()).collect();
+        let log = Log::default();
+        let mut player = Player::new(&log, rules.len());
+        let mut send =
+            |kind, sample| dispatch(&rules, &mut gates, &ctl, Some(&mut player), kind, sample);
+        send(Signal::Wheel, Sample::Pulse(1))?;
+        send(Signal::Consumer, Sample::Media(-1))?;
+        assert!(log.0.borrow().is_empty());
+        for (i, t) in keys.iter().enumerate() {
+            let Trigger::Special(code) = t else {
+                unreachable!()
+            };
+            send(Signal::Special, Sample::Keys(std::slice::from_ref(code)))?;
+            send(Signal::Special, Sample::Keys(&[]))?;
+            assert_eq!(
+                &log.0.borrow()[4 * i..],
+                &[(224, true), (111, true), (111, false), (224, false)]
+            );
+        }
+        // Retry must use the same saved approvals and prove the wheel route again.
+        assert_eq!(selected_rules(p, &lib, false, Some(&plan)).0, rules);
+        let retry = Control::automatic(mask);
+        let all = retry.open_inputs(p.pid, &rules, |_| Ok(None), Ok, |_, _| None)?;
+        assert_eq!(all.len(), ids.len());
+        retry.select_auto(turns, None);
+        assert!(retry.identifying.load(Ordering::Acquire));
+        assert_eq!(retry.armed.load(Ordering::Acquire), 0);
+        retry.select_auto(turns, Some(true));
+        assert_eq!(retry.replace.load(Ordering::Acquire), mask);
+    }
+    assert!([0x0228, 0x0295].iter().all(|id| models.contains(id)));
+    Ok(())
+}
+
+#[test]
+fn keyboard_preflight_rejects_ambiguous_routes_and_never_falls_back_to_native_keys() -> Result<()> {
+    let rules = [
+        Rule {
+            input: "Mute",
+            trigger: Trigger::Special(0x52),
+            caption: Caption::Default(None),
+            program: Program::Chord(vec![4]),
+        },
+        Rule {
+            input: "Up",
+            trigger: Trigger::Volume {
+                up: true,
+                increment: true,
+            },
+            caption: Caption::Default(None),
+            program: Program::Chord(vec![5]),
+        },
+    ];
+    for ctl in [Control::automatic(0), Control::automatic(3)] {
+        let pid = if ctl.automatic == 0 { 0x0228 } else { 0x022b };
+        assert_eq!(
+            ctl.open_inputs(pid, &rules, |_| panic!(), Ok, |_, _| panic!())?
+                .len(),
+            2
+        );
+        assert!(ctl.inactive.get().is_none());
+    }
+    let ctl = Control::automatic(3);
+    assert!(
+        ctl.open_inputs(
+            0x0228,
+            &rules,
+            |_| anyhow::bail!("ambiguous"),
+            Ok,
+            |_, _| None
+        )
+        .is_err()
+    );
+    assert!(ctl.inactive.get().is_none());
+    assert_eq!(ctl.replace.load(Ordering::Acquire), 0);
+    let blocked = ctl
+        .open_inputs(
+            0x0228,
+            &rules,
+            |_| Ok(Some("no filter")),
+            Ok,
+            |_, _| Some("no key report"),
+        )
+        .unwrap_err();
+    for expected in ["Mute", "Up", "no filter", "no key report"] {
+        assert!(blocked.to_string().contains(expected));
+    }
+    assert_eq!(ctl.armed.load(Ordering::Acquire), 0);
+    let ctl = Control::automatic(3);
+    ctl.open_inputs(
+        0x0228,
+        &rules,
+        |_| Ok(None),
+        Ok,
+        |_, _| Some("no key report"),
+    )?;
+    assert_eq!(ctl.inactive.get().unwrap(), &[(1, "no key report")]);
+    ctl.select_auto(2, Some(false));
+    ctl.isolated.store(true, Ordering::Release);
+    ctl.activate_auto();
+    assert_eq!(ctl.armed.load(Ordering::Acquire), 2);
+    let mut gates = [Gate::default(), Gate::default()];
+    let log = Log::default();
+    let mut player = Player::new(&log, 2);
+    let mut send =
+        |kind, sample| dispatch(&rules, &mut gates, &ctl, Some(&mut player), kind, sample);
+    send(Signal::Consumer, Sample::Media(2))?;
+    send(Signal::Special, Sample::Keys(&[0x52]))?;
+    assert!(log.0.borrow().is_empty());
+    send(Signal::Replaced, Sample::Pulse(1))?;
+    assert_eq!(*log.0.borrow(), [(5, true), (5, false)]);
+    Ok(())
+}
+
+#[test]
+fn private_media_keys_wait_for_the_native_report_check_in_either_order() -> Result<()> {
+    let rules = [Rule {
+        input: "Mute",
+        caption: Caption::Default(None),
+        trigger: Trigger::Special(0x52),
+        program: Program::Chord(vec![104]),
+    }];
+    for native_first in [false, true] {
+        let ctl = Control::automatic(1);
+        ctl.select_auto(0, None);
+        ctl.isolated.store(true, Ordering::Release);
+        ctl.activate_auto();
+        let mut gates = [Gate::default()];
+        let log = Log::default();
+        let mut player = Player::new(&log, 1);
+        let mut batch = |consumer| {
+            check_media_first(
+                |receive| {
+                    if native_first {
+                        receive(Signal::Consumer, Sample::Media(consumer))?;
+                    }
+                    receive(Signal::Special, Sample::Keys(&[0x52]))?;
+                    receive(Signal::Special, Sample::Keys(&[]))?;
+                    if !native_first {
+                        receive(Signal::Consumer, Sample::Media(consumer))?;
+                    }
+                    Ok(())
+                },
+                |kind, sample| dispatch(&rules, &mut gates, &ctl, Some(&mut player), kind, sample),
+            )
+        };
+        assert!(batch(2).unwrap_err().to_string().contains("Mute"));
+        assert!(log.0.borrow().is_empty());
+        batch(1)?;
+        assert_eq!(*log.0.borrow(), [(104, true), (104, false)]);
+    }
+    Ok(())
+}
+
+#[test]
 fn mute_and_wheel_share_one_mode_and_native_mute_can_never_arm_or_play() -> Result<()> {
     let mut s = wheel_session(vec![
         Rule {

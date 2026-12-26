@@ -54,7 +54,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn windows_support_button(&mut self, ui: &mut Ui, pid: u16) {
+    pub(in crate::ui) fn windows_support_button(&mut self, ui: &mut Ui, pid: u16) {
         let unavailable = self.input_support_unavailable(pid);
         let check = ui.add_enabled(
             unavailable.is_none(),
@@ -307,8 +307,9 @@ impl App {
             }
             let running = self.playback.contains_key(&p.pid);
             let title = match self.playback.get(&p.pid) {
-                Some(s) if s.playing() => "Local playback · On",
                 Some(s) if s.identifying() => "Local playback · Turn the wheel once",
+                Some(s) if !s.inactive().is_empty() => "Local playback · Some controls inactive",
+                Some(s) if s.playing() => "Local playback · On",
                 Some(s) if s.automatic() || s.armed() != 0 => "Local playback · Starting",
                 Some(s) if s.replacing() != 0 => "Local playback · Testing replacement",
                 Some(_) => "Local playback · Testing inputs",
