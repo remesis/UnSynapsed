@@ -152,6 +152,7 @@ impl App {
         self.flush_polling_edits(ctx);
         self.poll_controls(ctx);
         self.poll_panels(ctx);
+        self.poll_startup_lighting();
         self.poll_playback(ctx);
     }
 

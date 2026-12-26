@@ -5918,6 +5918,7 @@
   "Play on dock": "Auf dem Dock abspielen",
   "Play on mouse": "Auf der Maus abspielen",
   "Play on {0}": "Auf {0} abspielen",
+  "Play on {0} when UnSynapsed opens": "Beim Start von UnSynapsed auf {0} abspielen",
   "Play once": "Einmal abspielen",
   "Play preview": "Vorschau abspielen",
   "Play selected": "Auswahl abspielen",

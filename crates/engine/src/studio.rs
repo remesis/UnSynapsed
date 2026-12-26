@@ -55,6 +55,15 @@ fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
         (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t.clamp(0., 1.)).round() as u8
     })
 }
+/// Two unrelated angles for each light. Evenly stepped seeds make neighboring
+/// keys twinkle together. Light 0, which the timeline strip shows, stays at 0.
+fn scatter(index: usize) -> [f32; 2] {
+    let mut h = (index as u32).wrapping_mul(0x9E37_79B9);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    [h & 0xffff, h >> 16].map(|v| v as f32 / 65536. * std::f32::consts::TAU)
+}
 pub(crate) fn rainbow(phase: f32) -> Rgb {
     const HUES: [Rgb; 7] = [
         [255, 0, 0],
@@ -249,8 +258,8 @@ impl Layer {
                 (wave - index as f32 * 1.15).cos().max(0.).powi(3),
             ),
             Kind::Starlight => {
-                let seed = index as f32 * 3.35;
-                let pulse = ((wave * 3. + seed).sin() * (wave * 7. + seed * 2.).cos())
+                let [a, b] = scatter(index);
+                let pulse = ((wave * 3. + a).sin() * (wave * 7. + b).cos())
                     .abs()
                     .powi(6);
                 let pulse = (pulse * f32::from(self.motion.density)).min(1.);
@@ -671,6 +680,24 @@ pub struct Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starlight_neighbors_twinkle_on_their_own() {
+        let mut layer = Layer::new(Kind::Starlight, 4000);
+        layer.stops = BTreeMap::from([(0, [255; 3]), (1000, [255; 3])]);
+        let (mut lit, mut together) = (0, 0);
+        for step in 0..200 {
+            let on = |index| layer.sample(step as f32 / 200., index, None, 0.).unwrap()[0] > 100;
+            for index in 1..100 {
+                if on(index) {
+                    lit += 1;
+                    together += u32::from(on(index + 1));
+                }
+            }
+        }
+        // Keys still light, and a lit key says little about the one beside it.
+        assert!(lit > 500, "{lit}");
+        assert!(together * 4 < lit, "{together} of {lit}");
+    }
     #[test]
     fn layer_routes_distinguish_equal_zone_ids_without_mutating_the_source() {
         let mut t = Timeline::default();

@@ -134,6 +134,9 @@ struct Preferences {
     stand: shortcuts::stand::Book,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     timelines: BTreeMap<String, crate::studio::Timeline>,
+    // Timelines the user asked to play on a device when the app opens.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    startup_lighting: BTreeMap<crate::studio::Output, String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -173,10 +176,18 @@ impl Default for Preferences {
             speaker_pairs: Default::default(),
             stand: Default::default(),
             timelines: Default::default(),
+            startup_lighting: Default::default(),
         }
     }
 }
 
+#[cfg(test)]
+impl App {
+    pub(in crate::ui) fn add_test_timeline(&mut self, name: &str) {
+        let timelines = &mut self.desk.prefs.data.timelines;
+        timelines.insert(name.into(), Default::default());
+    }
+}
 impl Preferences {
     fn read(path: &Path) -> Result<Self> {
         Self::decode(crate::storage::read_optional(path)?.as_deref())
@@ -888,6 +899,21 @@ impl App {
         let mut next = self.desk.prefs.data.clone();
         next.mixer = bank.clone();
         next.global.retain(|link| link.mixer_is_present(bank));
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn startup_lighting(&self) -> &BTreeMap<crate::studio::Output, String> {
+        &self.desk.prefs.data.startup_lighting
+    }
+    pub(in crate::ui) fn save_startup_lighting(
+        &mut self,
+        target: crate::studio::Output,
+        name: Option<String>,
+    ) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        match name {
+            Some(name) => next.startup_lighting.insert(target, name),
+            None => next.startup_lighting.remove(&target),
+        };
         self.store_preferences(next)
     }
     pub(in crate::ui) fn global_links(&self) -> &[shortcuts::Link] {

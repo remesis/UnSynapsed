@@ -21,6 +21,7 @@ impl Preferences {
     fn remove_timeline(&mut self, name: &str) {
         self.timelines.remove(name);
         self.hue.retarget(name, None);
+        self.startup_lighting.retain(|_, s| s != name);
         self.global.retain(|link| !link.uses_scene(name));
         for game in self.games.values_mut() {
             game.scenes.retain(|_, s| s != name);
@@ -37,6 +38,9 @@ impl Preferences {
                 "The original timeline has changed."
             );
             self.hue.retarget(old, Some(name));
+            for scene in self.startup_lighting.values_mut().filter(|s| *s == old) {
+                *scene = name.into();
+            }
             for link in &mut self.global {
                 link.rename_scene(old, name);
             }
@@ -218,7 +222,8 @@ impl App {
             let mut proceed = false;
             let mut save = false;
             let mut cancel = false;
-            let state = &self.desk.prefs.studio;
+            let prefs = &mut self.desk.prefs;
+            let state = &mut prefs.studio;
             let m = Modal::new(Id::new("studio-change")).show(ctx, |ui| {
                 ui.set_width(420.);
                 if let Intent::Delete(name) = &action {
@@ -231,7 +236,17 @@ impl App {
                 } else {
                     heading(ui, tr("Save lighting changes?"));
                     ui.label(tr("The current Studio timeline has unsaved changes."));
-                    let valid = state.validate(&self.desk.prefs.data);
+                    // A new timeline has no name yet. Ask for it here, so that
+                    // saving does not abandon what the user was switching to.
+                    let mut entered = false;
+                    if state.loaded.is_none() {
+                        let field = title_field(ui, &mut state.name, "Timeline name", 260.);
+                        entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if !entered && ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
+                        }
+                    }
+                    let valid = state.validate(&prefs.data);
                     if let Err(e) = &valid {
                         caption(ui, notice(e.to_string()));
                     }
@@ -240,6 +255,7 @@ impl App {
                         proceed = command(ui, tr("Discard changes")).clicked();
                         cancel = command(ui, tr("Cancel")).clicked();
                     });
+                    save |= entered && valid.is_ok();
                 }
             });
             if proceed || save && self.store_timeline() {
@@ -297,7 +313,11 @@ impl App {
             } else {
                 state.name.clone()
             };
-            self.scene_play_controls(ui, &name, Program::Layers(state.draft.clone()));
+            let program = Program::Layers(state.draft.clone());
+            // Only a saved timeline can be found again at the next start.
+            let saved = state.loaded.clone().filter(|_| !self.studio_dirty());
+            self.scene_play_controls(ui, &name, program.clone());
+            self.startup_lighting_controls(ui, saved, &program);
         }
         self.studio_ambient(ui, &positions);
     }
@@ -320,6 +340,7 @@ mod tests {
             .scenes
             .insert(Output::Mouse, "Stars".into());
         p.scenes.insert("Reserved".into(), Light::default());
+        p.startup_lighting.insert(Output::Mouse, "Stars".into());
         e.load("Stars", p.timelines["Stars"].clone());
         assert!(!e.changed(&p));
         e.name = "Reserved".into();
@@ -329,9 +350,49 @@ mod tests {
         e.name = "Sky".into();
         p.write_timeline(&e).unwrap();
         assert_eq!(p.games["game.exe"].scenes[&Output::Mouse], "Sky");
+        assert_eq!(p.startup_lighting[&Output::Mouse], "Sky");
         assert!(!p.timelines.contains_key("Stars"));
         p.remove_timeline("Sky");
         assert!(p.games["game.exe"].scenes.is_empty());
+        assert!(p.startup_lighting.is_empty());
+    }
+
+    #[test]
+    fn a_new_timeline_can_be_named_and_saved_from_the_switch_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        app.open_studio(Output::Dock);
+        app.desk.prefs.studio.draft.level = 88;
+        app.open_studio(Output::Mouse);
+        let mut frame = |events| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.studio_dialog(ui.ctx()),
+            );
+        };
+        let enter = || Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![]);
+        // The dialog opens with the name field ready for typing.
+        frame(vec![Event::Text("Stars".into())]);
+        frame(vec![enter()]);
+        assert!(app.desk.prefs.data.timelines.contains_key("Stars"));
+        assert!(app.desk.prefs.studio.pending.is_none());
+        // The switch the user asked for went through.
+        assert_eq!(app.desk.prefs.studio.origin, Some(Output::Mouse));
     }
 
     #[test]

@@ -5918,6 +5918,7 @@
   "Play on dock": "Відтворити на док-станції",
   "Play on mouse": "Відтворити на миші",
   "Play on {0}": "Відтворити на {0}",
+  "Play on {0} when UnSynapsed opens": "Відтворювати на {0} під час запуску UnSynapsed",
   "Play once": "Відтворити один раз",
   "Play preview": "Відтворити попередній перегляд",
   "Play selected": "Відтворити вибране",
