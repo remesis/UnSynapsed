@@ -1314,7 +1314,7 @@ impl App {
                                 Control::Pump | Control::Radiator => tr("Read the cooler to check temperatures and fan speed."),
                                 Control::Fan(_) | Control::SystemFans => tr("Read the controller to see measured RPM."),
                                 Control::PerformanceMode => tr("Connect power and read the system to change its performance mode and fan controls."),
-                                Control::Battery(_) => tr("Connect the device to read the charge level."),
+                                Control::Battery(_) | Control::EarbudLevels => tr("Connect the device to read the charge level."),
                                 Control::Laptop(f) => tr(f.hint()),
                                 Control::Timer(crate::catalog::timers::Field::GlobalDim, _) => tr("Connect the device to change idle dimming across all profiles."),
                                 Control::System(crate::catalog::system::Field::AutoPair) => {

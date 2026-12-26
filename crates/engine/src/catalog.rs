@@ -212,6 +212,7 @@ pub enum Control {
         extended: bool,
         zone: u8,
     },
+    EarbudLevels,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
@@ -304,8 +305,17 @@ pub enum Value {
     Brightness(u8),
     Effect(u8, [u8; 3]),
     Preset(presets::Preset),
+    EarbudLevels([Option<u8>; 2]),
 }
 impl Value {
+    pub fn earbud_display(
+        levels: [Option<u8>; 2],
+        [left, right, unavailable]: [&str; 3],
+    ) -> String {
+        let [a, b] = levels.map(|n| n.map_or_else(|| unavailable.to_owned(), |n| format!("{n}%")));
+        format!("{left} {a} · {right} {b}")
+    }
+
     pub fn receiver_label(mode: u8) -> &'static str {
         match mode {
             0 => "Off",
@@ -457,6 +467,9 @@ impl Value {
             Self::Polling(rate) => format!("{rate} Hz"),
             Self::Battery(level, charging) => {
                 format!("{level}%{}", if charging { " • charging" } else { "" })
+            }
+            Self::EarbudLevels(levels) => {
+                Self::earbud_display(levels, ["Left", "Right", "Unavailable"])
             }
             Self::Preset(p) => p.summary(),
             Self::Effect(id, [r, g, b]) => match id {
@@ -961,7 +974,9 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                 "headset" if family == "Audio" => {
                     controls.extend(audio::headset_controls(pid, variant)?)
                 }
-                "earbuds" if audio::earbuds(pid) => controls.push(Control::DoNotDisturb),
+                "earbuds" if audio::earbuds(pid) => {
+                    controls.extend([Control::DoNotDisturb, Control::EarbudLevels])
+                }
                 "camera" if family == "Camera" && variant == "Main" && camera::known(pid) => {
                     if camera::supported(pid) {
                         controls.extend(camera::controls(pid));
@@ -1156,7 +1171,7 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                 family == "Earbuds"
                     && variant == "Main"
                     && options == "earbuds"
-                    && controls == [Control::DoNotDisturb]
+                    && controls == [Control::DoNotDisturb, Control::EarbudLevels]
             } else if matches!(pid, 0x5b6 | 0x5b9 | 0x59f) {
                 variant == "Main" && primary == "E1F00" && options == "-"
             } else if audio::valkyrie(pid) {
@@ -1337,7 +1352,7 @@ impl Control {
             | Self::Radiator => true,
             #[cfg(not(target_os = "macos"))]
             Self::BoardLeds => true,
-            Self::PodBattery => true,
+            Self::PodBattery | Self::EarbudLevels => true,
             _ => false,
         }
     }
@@ -1380,7 +1395,7 @@ impl Control {
             #[cfg(not(target_os = "macos"))]
             Self::BoardColor(_) => "Lighting",
             Self::StreamFirmware | Self::StreamBrightness => "Home",
-            Self::PodBattery => "Power",
+            Self::PodBattery | Self::EarbudLevels => "Power",
             Self::BluetoothLight => "Lighting",
             Self::BluetoothSleep => "Power",
             Self::Mixer(_) | Self::Pad(_) => "Lighting",
@@ -1577,7 +1592,7 @@ impl Control {
             Self::BoardColor(_) => "ARGB 2 static color",
             Self::StreamFirmware => "Firmware version",
             Self::StreamBrightness => "Screen brightness",
-            Self::PodBattery => "Battery level",
+            Self::PodBattery | Self::EarbudLevels => "Battery level",
             Self::BluetoothLight => "Brightness",
             Self::BluetoothSleep => "Turn off after inactivity",
             Self::Mixer(zone) => mixer::label(zone),
@@ -1934,7 +1949,20 @@ impl Control {
                 polling::decode(l.pid, self, divisor)?
             }
             Self::ProfilePolling(profile) => profile.read(l)?,
-            Self::Battery(_) if sound::has_battery(l.pid) => {
+            Self::EarbudLevels => {
+                ensure!(audio::earbuds(l.pid), "Unsupported connection");
+                let &[left, right] = l.request(31, 7, 0x80, 2, &[])?.as_slice() else {
+                    bail!("Invalid headset battery")
+                };
+                let data = [left, right];
+                ensure!(
+                    data.iter().all(|&n| n <= 100 || n == 255),
+                    "Invalid headset battery percentage"
+                );
+                ensure!(data != [255; 2], "Battery temporarily unavailable");
+                Value::EarbudLevels(data.map(|n| (n != 255).then_some(n)))
+            }
+            Self::Battery(_) if sound::has_battery(l.pid) || audio::earbuds(l.pid) => {
                 bail!("Use the headset output and input reports")
             }
             Self::Battery(_) if gamepad::layout(l.pid).is_some() => gamepad::battery(l)?,
@@ -5946,7 +5974,8 @@ mod tests {
                         assert_eq!((level, charging), (100, true));
                         continue;
                     }
-                    Value::Laptop(_)
+                    Value::EarbudLevels(_)
+                    | Value::Laptop(_)
                     | Value::PerformanceMode(_)
                     | Value::SystemFans(_)
                     | Value::FanSpeed(_)

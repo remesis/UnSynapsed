@@ -94,6 +94,9 @@ pub(in crate::ui) fn control_value(value: Value) -> String {
     }
     match value {
         Value::Battery(level, true) => trf!("{0}% • charging", level),
+        Value::EarbudLevels(levels) => {
+            Value::earbud_display(levels, [tr("Left"), tr("Right"), tr("Unavailable")])
+        }
         Value::Vent(Reading::PadUnknown(bytes)) => {
             let [a, b, c] = bytes.map(|byte| format!("{byte:02X}"));
             trf!(
@@ -216,6 +219,10 @@ mod tests {
         assert_eq!(
             control_value(Value::Battery(86, true)),
             trf!("{0}% • charging", 86)
+        );
+        assert_eq!(
+            control_value(Value::EarbudLevels([None, Some(0)])),
+            format!("{} {} · {} 0%", tr("Left"), tr("Unavailable"), tr("Right"))
         );
         let raw = control_value(Value::Vent(Reading::PadUnknown([0xA2, 0x06, 0x0D])));
         assert!(raw.contains("0D/90 A2 06 0D") && !raw.contains("Power on"));

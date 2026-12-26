@@ -459,12 +459,14 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
             });
         }
     };
+    let mut battery_error = false;
     if app.hardware.selected != Some(p.pid) || app.hardware.readings.is_empty() {
         for &c in &p.controls {
             include(c);
         }
     } else {
-        for (c, _, _) in &app.hardware.readings {
+        for (c, value, _) in &app.hardware.readings {
+            battery_error |= matches!(c, crate::catalog::Control::Battery(_)) && value.is_err();
             include(*c);
         }
     }
@@ -564,6 +566,7 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
     // saved values or a different control must survive even on the same card.
     if section == "Power"
         && !app.stopped
+        && !battery_error
         && !crate::catalog::room_lights::supported(p.pid)
         && p.pid != 0x301
         && app.hardware.catalog_charge(p.pid).is_some()
@@ -1746,6 +1749,36 @@ mod tests {
             );
         }
         assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn a_fresh_charge_in_the_header_cannot_hide_a_failed_receiver_restore() {
+        use crate::catalog::{Control, Value, sound};
+        use crate::worker::Inventory;
+        let mut app = App::workspace(&Context::default());
+        let pid = 0x53a;
+        let p = &PRODUCTS[&pid];
+        let scan = || Inventory {
+            usb: vec![pid],
+            battery: [(pid, (80, true))].into_iter().collect(),
+            ..Default::default()
+        };
+        app.hardware.refresh(Ok(scan()), true);
+        app.hardware.select(pid);
+        let c = Control::Battery(0);
+        app.hardware
+            .received(pid, Ok(vec![(c, Err(sound::RESTORE_FAILED.to_owned()))]));
+        app.hardware.refresh(Ok(scan()), false);
+        let card = |app: &App| {
+            groups(app, p, "Power")
+                .iter()
+                .any(|g| g.hardware == Some("Battery"))
+        };
+        assert_eq!(app.hardware.catalog_charge(pid), Some((80, true)));
+        assert!(card(&app));
+        app.hardware
+            .received(pid, Ok(vec![(c, Ok(Value::Battery(80, true)))]));
+        assert!(!card(&app));
     }
 
     #[test]
