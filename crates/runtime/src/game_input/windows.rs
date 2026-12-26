@@ -74,6 +74,11 @@ impl Block {
         self.0 & mask != 0 && held.stop(mask, down, mask < 8 || alt)
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+enum Exit {
+    LostFocus,
+    OutputFailed,
+}
 struct Filter {
     target: Target,
     process: u32,
@@ -81,7 +86,7 @@ struct Filter {
     keys: State,
     block: Block,
     stopped: Held,
-    failed: bool,
+    exit: Option<Exit>,
 }
 fn owner(window: u64) -> u32 {
     let mut pid = 0;
@@ -92,11 +97,24 @@ fn owner(window: u64) -> u32 {
     pid
 }
 impl Filter {
-    fn focused(&self) -> bool {
-        self.target.focused() && owner(self.target.window) == self.process
+    fn stop(&mut self, reason: Exit) {
+        self.exit = Some(reason);
+        self.keys.routing.cancel();
+    }
+    fn active(&mut self) -> bool {
+        self.exit.is_none()
+            && self.observe(self.target.focused() && owner(self.target.window) == self.process)
+    }
+    fn observe(&mut self, focused: bool) -> bool {
+        // A callback may pass a release to an overlay that is gone by
+        // the next pump iteration. Only a new listener can resume safely.
+        if self.exit.is_none() && !focused {
+            self.stop(Exit::LostFocus);
+        }
+        self.exit.is_none()
     }
     fn handle(&mut self, event: &KBDLLHOOKSTRUCT) -> Change {
-        if self.failed || !self.focused() {
+        if !self.active() {
             return Change::Pass;
         }
         self.handle_focused(event)
@@ -151,7 +169,7 @@ unsafe extern "system" fn priority(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     FILTER.with(|state| {
                         if let Some(f) = state.borrow_mut().as_mut() {
-                            f.failed = true;
+                            f.stop(Exit::OutputFailed);
                         }
                     });
                 }
@@ -203,7 +221,7 @@ unsafe extern "system" fn pointer_event(n: i32, w: WPARAM, l: LPARAM) -> LRESULT
             && FILTER.with(|s| {
                 s.try_borrow_mut().ok().and_then(|mut f| {
                     let f = f.as_mut()?;
-                    (!f.failed && f.focused())
+                    f.active()
                         .then(|| pointer_action(&mut f.keys, w as u32, event.mouseData))
                 }) == Some(Change::Consume)
             })
@@ -253,20 +271,20 @@ impl Guard {
             "The game lost focus"
         );
         let keyboard = !codes.is_empty() || config.block != Block::default();
-        let filter = Filter {
+        let mut filter = Filter {
             target: target.clone(),
             process,
             codes,
             keys: State::open(config, target)?,
             block: config.block,
             stopped: Held::default(),
-            failed: false,
+            exit: None,
         };
         let (start, wait) = mpsc::sync_channel(1);
         let (tx, rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new().name("game-keys".into()).spawn(
             crate::catalog::units::scoped(move || {
-                if !filter.focused() {
+                if !filter.active() {
                     return Ok(());
                 }
                 FILTER.with(|f| f.replace(Some(filter)));
@@ -316,9 +334,9 @@ impl Guard {
                         PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE);
                     }
                     if !FILTER.with(|s| {
-                        s.borrow()
-                            .as_ref()
-                            .is_some_and(|f| !f.failed && f.focused() && f.keys.routing.healthy())
+                        s.borrow_mut()
+                            .as_mut()
+                            .is_some_and(|f| f.active() && f.keys.routing.healthy())
                     }) {
                         break;
                     }
@@ -352,7 +370,7 @@ impl Guard {
                 if let Some(mut f) = FILTER.with(|s| s.take()) {
                     let mut out = Output::open(false, false)?;
                     finish_keys(&mut f.keys, |key| out.key(key, false))?;
-                    if f.failed {
+                    if f.exit == Some(Exit::OutputFailed) {
                         bail!("Windows declined the key change. Local key playback stopped.");
                     }
                 }
@@ -377,6 +395,13 @@ impl Guard {
                 .map_err(|_| anyhow::anyhow!("Game input thread stopped"))??;
         }
         Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn failed_release() -> Self {
+        Self {
+            ping: None,
+            join: Some(thread::spawn(|| bail!("Failed release"))),
+        }
     }
     pub(super) fn running(&mut self) -> Result<bool> {
         if self.join.as_ref().is_some_and(|j| !j.is_finished()) {
@@ -506,14 +531,8 @@ mod tests {
         assert_ne!(on.approval(&game)?, changed.approval(&game)?);
         Ok(())
     }
-    #[test]
-    fn chroma_never_consumes_strategy_game_modifier_clicks() {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT,
-        };
-        // Run the real foreground decision path, including an unrelated
-        // active A/D rule and all Gaming Mode shortcut blocks. No OS hooks.
-        let mut filter = Filter {
+    fn listener() -> Filter {
+        Filter {
             target: Target {
                 app: "Strategy".into(),
                 window: 0,
@@ -526,8 +545,44 @@ mod tests {
             }),
             block: Block(u8::MAX),
             stopped: Held::default(),
-            failed: false,
+            exit: None,
+        }
+    }
+    #[test]
+    fn missed_release_during_a_brief_overlay_ends_the_listener() {
+        let mut filter = listener();
+        assert!(filter.observe(true));
+        assert_eq!(filter.keys.change(4, true), Change::Pass);
+        assert_eq!(filter.keys.change(7, true), Change::Swap { up: 4, down: 7 });
+        // The release belongs to the overlay. PeekMessage can dispatch
+        // several callbacks before the owner next checks the foreground.
+        assert!(!filter.observe(false));
+        assert!(
+            !filter.observe(true),
+            "listener resumed after missing the release"
+        );
+        assert_eq!(filter.exit, Some(Exit::LostFocus));
+        let mut released = Vec::new();
+        finish_keys(&mut filter.keys, |key| {
+            released.push(key);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(released, [7]);
+        let mut fresh = listener();
+        assert!(fresh.observe(true));
+        fresh.stop(Exit::OutputFailed);
+        assert!(!fresh.observe(false));
+        assert_eq!(fresh.exit, Some(Exit::OutputFailed));
+    }
+    #[test]
+    fn chroma_never_consumes_strategy_game_modifier_clicks() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT,
         };
+        // Run the real foreground decision path, including an unrelated
+        // active A/D rule and all Gaming Mode shortcut blocks. No OS hooks.
+        let mut filter = listener();
         let modifier = |vk: u16, up: bool| {
             let (scan, ext) = match vk {
                 VK_LSHIFT => (0x2a, 0),

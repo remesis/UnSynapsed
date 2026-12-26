@@ -7,7 +7,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,6 +23,8 @@ use windows as platform;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(any(target_os = "macos", test))]
+mod carbon;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -58,18 +64,115 @@ impl Chord {
     }
 }
 
+/// A registered shortcut can sit in the UI queue while another window
+/// takes focus. Only compare the transient identity of the original window.
+/// We don't read titles or log input.
+#[derive(Clone, Copy)]
+pub struct Press {
+    pub key: Chord,
+    pub at: Instant,
+    window: Option<u64>,
+    #[cfg(target_os = "macos")]
+    mouse_app: Option<i32>,
+}
+
+/// Only a fresh press can start an action. An expired stop request
+/// carries no key or window that a caller could dispatch as a new action.
+pub enum Dispatch {
+    Press(Press),
+    Stop,
+}
+
+impl Press {
+    fn new(key: Chord, at: Instant) -> Self {
+        // Already expired in the native queue. A delayed stop doesn't
+        // need another focus lookup and must not carry a usable target.
+        if at.elapsed() >= TRIGGER_LIFETIME {
+            return Self {
+                key,
+                at,
+                window: None,
+                #[cfg(target_os = "macos")]
+                mouse_app: None,
+            };
+        }
+        // Resolve the application and window in the same AX query. Never
+        // retry a failed window lookup against a different application.
+        #[cfg(target_os = "macos")]
+        let focus = crate::foreground::macos::shortcut_focus();
+        Self {
+            key,
+            at,
+            #[cfg(not(target_os = "macos"))]
+            window: crate::foreground::shortcut_window(),
+            #[cfg(target_os = "macos")]
+            window: focus.and_then(crate::foreground::macos::Focus::window),
+            #[cfg(target_os = "macos")]
+            mouse_app: focus.and_then(crate::foreground::macos::Focus::mouse_app),
+        }
+    }
+
+    /// A delayed desktop press cannot arm a recording or type into an
+    /// unrelated foreground window. A slow foreground lookup also counts
+    /// against the same lifetime as a delayed UI frame.
+    pub fn target(&self) -> Option<crate::foreground::Target> {
+        self.window?;
+        let target = crate::foreground::target()?;
+        self.matches_window(&target, Instant::now())
+            .then_some(target)
+    }
+
+    fn matches_window(&self, target: &crate::foreground::Target, now: Instant) -> bool {
+        self.window == Some(target.window) && self.fresh(now)
+    }
+
+    fn fresh(&self, now: Instant) -> bool {
+        now.checked_duration_since(self.at)
+            .is_some_and(|age| age < TRIGGER_LIFETIME)
+    }
+
+    /// Direct mouse output only. A press captured with a window cannot
+    /// downgrade to an application target after the original window closes.
+    #[cfg(target_os = "macos")]
+    pub fn mouse_app(&self) -> Option<i32> {
+        let pid = self.mouse_app?;
+        (self.window.is_none()
+            && crate::foreground::macos::windowless_pid() == Some(pid)
+            && self.fresh(Instant::now()))
+        .then_some(pid)
+    }
+}
+
 struct Events {
     wake: Wake,
-    tx: mpsc::SyncSender<(Chord, Instant)>,
+    tx: mpsc::SyncSender<Press>,
+    overflow: Arc<AtomicBool>,
 }
 impl Events {
-    fn notify(&self, key: Chord) {
-        if self.tx.try_send((key, Instant::now())).is_ok() {
-            self.wake.now();
+    fn notify_at(&self, key: Chord, at: Instant) {
+        self.offer(Press::new(key, at));
+    }
+    fn offer(&self, press: Press) {
+        if self.overflow.load(Ordering::Acquire) {
+            return;
         }
+        match self.tx.try_send(press) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => self.overflow.store(true, Ordering::Release),
+            Err(mpsc::TrySendError::Disconnected(_)) => return,
+        }
+        self.wake.now();
     }
 }
 type Errors = BTreeMap<Chord, String>;
+
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum End {
+    #[cfg(target_os = "linux")]
+    Layout,
+    Lost,
+}
 
 // A reviewed desktop mouse action needs all modifier combinations of exactly
 // one extended function key. Other shortcuts always match their exact chord.
@@ -99,11 +202,39 @@ pub struct Registry {
     owner: Option<platform::Owner>,
     requested: BTreeSet<Chord>,
     mouse: BTreeSet<Chord>,
-    input: Option<mpsc::Receiver<(Chord, Instant)>>,
+    input: Option<mpsc::Receiver<Press>>,
+    overflow: Arc<AtomicBool>,
+    discarded_through: Option<Instant>,
     pub errors: Errors,
 }
+const PRESS_CAPACITY: usize = 16;
 pub const TRIGGER_LIFETIME: Duration = Duration::from_millis(250);
+pub(crate) const ACCESS_ENDED: &str =
+    "Desktop shortcut access ended. Enable the shortcut again to reconnect.";
 impl Registry {
+    fn channel(&mut self, wake: &Wake) -> (Events, mpsc::Receiver<Press>) {
+        let (tx, rx) = mpsc::sync_channel(PRESS_CAPACITY);
+        // A late callback from a retired owner cannot interrupt a new one.
+        self.overflow = Arc::default();
+        (
+            Events {
+                wake: wake.clone(),
+                tx,
+                overflow: self.overflow.clone(),
+            },
+            rx,
+        )
+    }
+
+    fn retire_input(&mut self) {
+        // A listener rebuild drops its queue, possibly including a stop
+        // press. A toggle from that listener must end even if the new
+        // listener immediately registers the same key.
+        if self.input.take().is_some() {
+            self.discarded_through = Some(Instant::now());
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub fn prepare_portal(&mut self, wake: &Wake, routes: BTreeSet<(Chord, wayland::Kind)>) {
         let keys = routes
@@ -114,22 +245,20 @@ impl Registry {
             return;
         }
         self.portal = None;
-        self.input = None;
+        self.retire_input();
         if !keys.is_empty() {
-            let (tx, rx) = mpsc::sync_channel(16);
-            self.portal = Some(wayland::Listener::start(
-                keys,
-                Events {
-                    wake: wake.clone(),
-                    tx,
-                },
-            ));
+            let (events, rx) = self.channel(wake);
+            self.portal = Some(wayland::Listener::start(keys, events));
             self.input = Some(rx);
         }
     }
     #[cfg(target_os = "linux")]
     pub fn portal(&self, chord: Chord) -> Option<wayland::Access> {
         self.portal.as_ref()?.access(chord)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn unavailable_wayland_keys(&self) -> Option<&BTreeSet<u8>> {
+        self.portal.as_ref()?.unavailable()
     }
     #[cfg(target_os = "linux")]
     pub fn approved(&self, chord: Chord, kind: wayland::Kind) -> bool {
@@ -166,10 +295,15 @@ impl Registry {
             return;
         }
         if self.requested == keys && self.mouse == mouse {
+            #[cfg(any(windows, target_os = "linux"))]
+            if self.keep_listener() {
+                return;
+            }
+            #[cfg(target_os = "macos")]
             return;
         }
         self.owner = None;
-        self.input = None;
+        self.retire_input();
         self.errors.clear();
         self.requested = keys;
         self.mouse = mouse;
@@ -178,14 +312,8 @@ impl Registry {
             if keys.is_empty() {
                 return;
             }
-            let (tx, rx) = mpsc::sync_channel(16);
-            let (owner, errors) = match platform::Owner::new(
-                keys,
-                Events {
-                    wake: wake.clone(),
-                    tx,
-                },
-            ) {
+            let (events, rx) = self.channel(wake);
+            let (owner, errors) = match platform::Owner::new(keys, events) {
                 Ok(r) => r,
                 Err(e) => {
                     self.errors = self.requested.iter().map(|k| (*k, e.to_string())).collect();
@@ -213,22 +341,100 @@ impl Registry {
             }
         }
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    fn keep_listener(&mut self) -> bool {
+        match self.owner.as_ref().and_then(platform::Owner::ended) {
+            None => true,
+            // Rebuild the exact passive grabs after a lock mapping change.
+            #[cfg(target_os = "linux")]
+            Some(End::Layout) => false,
+            Some(End::Lost) => {
+                // Fail closed, discard queued presses and wait for explicit
+                // re-enablement instead of retrying a dead connection each frame.
+                self.owner = None;
+                self.retire_input();
+                for &key in &self.requested {
+                    self.errors
+                        .entry(key)
+                        .or_insert_with(|| ACCESS_ENDED.into());
+                }
+                true
+            }
+        }
+    }
     pub fn poll(&mut self) -> Option<Chord> {
-        self.poll_timed().map(|(key, _)| key)
+        self.poll_press().map(|press| press.key)
+    }
+    pub fn overflowed(&self) -> bool {
+        self.overflow.load(Ordering::Acquire)
+    }
+    /// Free the queue without resetting registrations or portal approvals.
+    /// A listener may still be resolving a press's original window.
+    pub fn discard_pending(&mut self) {
+        if let Some(input) = &self.input {
+            for _ in input.try_iter().take(PRESS_CAPACITY) {}
+        }
+        self.discarded_through = Some(Instant::now());
+        self.overflow.store(false, Ordering::Release);
     }
     pub fn registered(&self, key: Chord) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self
+            .owner
+            .as_ref()
+            .and_then(platform::Owner::ended)
+            .is_some()
+        {
+            return false;
+        }
         self.requested.contains(&key) && !self.errors.contains_key(&key)
     }
-    pub fn poll_timed(&mut self) -> Option<(Chord, Instant)> {
+    pub fn poll_press(&mut self) -> Option<Press> {
+        match self.poll_or_stop(None)? {
+            Dispatch::Press(press) => Some(press),
+            Dispatch::Stop => None,
+        }
+    }
+    /// Only the matching key after an active recording or toggle started
+    /// can stop it when the UI processes that press past its deadline.
+    pub fn poll_or_stop(&mut self, active: Option<(Chord, Instant)>) -> Option<Dispatch> {
+        // A full queue can lose the matching stop press. Discard the
+        // whole burst before allowing any new action, even if idle.
+        if self.overflowed() {
+            self.discard_pending();
+            return Some(Dispatch::Stop);
+        }
+        if let (Some((_, start)), Some(cutoff)) = (active, self.discarded_through)
+            && start <= cutoff
+        {
+            return Some(Dispatch::Stop);
+        }
         // Key-repeat suppression belongs to the desktop listener, where
         // releases and repeats can be distinguished. Never replay a backlog
         // into a new foreground application after a suspended UI.
+        #[cfg(any(windows, target_os = "linux"))]
+        if self
+            .owner
+            .as_ref()
+            .and_then(platform::Owner::ended)
+            .is_some()
+        {
+            return None;
+        }
         let rx = self.input.as_ref()?;
-        while let Ok((key, at)) = rx.try_recv() {
-            if at.elapsed() < TRIGGER_LIFETIME {
+        while let Ok(press) = rx.try_recv() {
+            if self.discarded_through.is_some_and(|t| press.at <= t) {
+                continue;
+            }
+            if press.at.elapsed() < TRIGGER_LIFETIME {
                 // Keep the registered modifier bits through dispatch. A user
                 // can release Shift before the desktop click worker starts.
-                return Some((key, at));
+                return Some(Dispatch::Press(press));
+            }
+            // X11 timestamps a whole drain together. FIFO order still makes
+            // a second tap in that drain a stop, even across a stalled frame.
+            if active.is_some_and(|(key, start)| key == press.key && start <= press.at) {
+                return Some(Dispatch::Stop);
             }
         }
         None
@@ -237,6 +443,39 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn press(key: Chord, at: Instant) -> Press {
+        Press {
+            key,
+            at,
+            window: Some(125),
+            #[cfg(target_os = "macos")]
+            mouse_app: None,
+        }
+    }
+
+    #[test]
+    fn a_desktop_macro_cannot_follow_a_hotkey_into_another_window() {
+        let mut p = press(
+            Chord {
+                usage: 104,
+                mods: 0,
+            },
+            Instant::now(),
+        );
+        let mut target = crate::foreground::Target {
+            window: 125,
+            app: "editor.exe".into(),
+        };
+        assert!(p.matches_window(&target, p.at));
+        assert!(p.matches_window(&target, p.at + Duration::from_millis(249)));
+        assert!(!p.matches_window(&target, p.at + TRIGGER_LIFETIME));
+        // Even another window of the same process must not receive output.
+        target.window = 126;
+        assert!(!p.matches_window(&target, p.at));
+        p.window = None;
+        assert!(!p.matches_window(&target, p.at));
+    }
     #[test]
     fn modifier_variants_only_cover_the_reserved_mouse_key() {
         let base = Chord {
@@ -267,9 +506,143 @@ mod tests {
             ..Default::default()
         };
         let held = Chord { mods: 3, ..base };
-        tx.send((held, Instant::now())).unwrap();
+        tx.send(press(held, Instant::now())).unwrap();
         assert_eq!(registry.poll(), Some(held));
     }
+    #[test]
+    fn discarding_backlog_rejects_late_notifications_but_keeps_the_registration() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let (tx, rx) = mpsc::sync_channel(PRESS_CAPACITY);
+        let mut registry = Registry {
+            requested: BTreeSet::from([key]),
+            input: Some(rx),
+            ..Default::default()
+        };
+        let early = Instant::now();
+        for _ in 0..PRESS_CAPACITY {
+            tx.try_send(press(key, early)).unwrap();
+        }
+        registry.discard_pending();
+        assert!(registry.registered(key));
+        // A notification can reach the UI after cancellation even though
+        // the desktop recorded the physical press before the error.
+        let cutoff = registry.discarded_through.unwrap();
+        for at in [early, cutoff, cutoff + Duration::from_millis(1)] {
+            tx.try_send(press(key, at)).unwrap();
+        }
+        assert_eq!(
+            registry.poll_press().unwrap().at,
+            cutoff + Duration::from_millis(1)
+        );
+        assert_eq!(registry.poll(), None);
+    }
+    #[test]
+    fn a_full_queue_cannot_hide_a_toggle_stop_or_replay_a_missed_start() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let other = Chord {
+            usage: 105,
+            mods: 0,
+        };
+        let mut registry = Registry {
+            requested: BTreeSet::from([key, other]),
+            ..Default::default()
+        };
+        let (events, rx) = registry.channel(&Wake::default());
+        registry.input = Some(rx);
+        let toggle = Some((key, Instant::now() - Duration::from_secs(1)));
+        for active in [toggle, None] {
+            for _ in 0..PRESS_CAPACITY {
+                events.offer(press(other, Instant::now()));
+            }
+            events.offer(press(key, Instant::now()));
+            assert!(registry.overflowed());
+            assert!(matches!(
+                registry.poll_or_stop(active),
+                Some(Dispatch::Stop)
+            ));
+            assert!(!registry.overflowed());
+            assert!(registry.poll_press().is_none());
+            // Only a new deliberate press may start another action.
+            let cutoff = registry.discarded_through.unwrap();
+            events.offer(press(key, cutoff));
+            assert!(registry.poll_press().is_none());
+            events.offer(press(key, cutoff + Duration::from_millis(1)));
+            assert_eq!(registry.poll(), Some(key));
+        }
+    }
+
+    #[test]
+    fn native_queue_delays_keep_only_the_stop_for_an_existing_action() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let submitted = Instant::now() - Duration::from_secs(1);
+        let late = Press::new(key, submitted);
+        assert!(late.window.is_none());
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut registry = Registry {
+            input: Some(rx),
+            ..Default::default()
+        };
+        tx.send(late).unwrap();
+        assert!(registry.poll_or_stop(None).is_none());
+        tx.send(late).unwrap();
+        assert!(matches!(
+            registry.poll_or_stop(Some((key, submitted - Duration::from_secs(1)))),
+            Some(Dispatch::Stop)
+        ));
+    }
+
+    #[test]
+    fn an_expired_press_may_only_stop_its_own_earlier_toggle() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let other = Chord { mods: 1, ..key };
+        let start = Instant::now() - Duration::from_secs(2);
+        let stale = start + Duration::from_millis(500);
+        let mut registry = Registry {
+            requested: BTreeSet::from([key, other]),
+            input: Some(rx),
+            ..Default::default()
+        };
+        let toggle = Some((key, start));
+        for (key, at) in [(key, start - Duration::from_millis(1)), (other, stale)] {
+            tx.send(press(key, at)).unwrap();
+            assert!(registry.poll_or_stop(toggle).is_none());
+        }
+        tx.send(press(key, start)).unwrap();
+        assert!(matches!(
+            registry.poll_or_stop(toggle),
+            Some(Dispatch::Stop)
+        ));
+        tx.send(press(key, stale)).unwrap();
+        tx.send(press(other, Instant::now())).unwrap();
+        assert!(matches!(
+            registry.poll_or_stop(toggle),
+            Some(Dispatch::Stop)
+        ));
+        assert_eq!(registry.poll(), Some(other));
+        tx.send(press(key, stale)).unwrap();
+        assert!(registry.poll_press().is_none());
+        registry.retire_input();
+        assert!(registry.registered(key));
+        assert!(matches!(
+            registry.poll_or_stop(toggle),
+            Some(Dispatch::Stop)
+        ));
+        assert!(registry.poll_press().is_none());
+    }
+
     #[test]
     fn separate_taps_survive_but_old_notifications_expire() {
         let (tx, rx) = mpsc::sync_channel(4);
@@ -289,7 +662,7 @@ mod tests {
             Instant::now(),
             Instant::now(),
         ] {
-            tx.send((key, t)).unwrap();
+            tx.send(press(key, t)).unwrap();
         }
         assert_eq!(registry.poll(), Some(key));
         assert_eq!(registry.poll(), Some(key));

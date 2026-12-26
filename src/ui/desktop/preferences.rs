@@ -1,6 +1,7 @@
 //! User-controlled desktop settings. No listeners or services outside the app.
 use super::*;
 use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
+use crate::ui::units::LightingPreference;
 mod timeline;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -551,6 +552,9 @@ impl App {
 
     pub(in crate::ui) fn init_desktop(&mut self, startup: DesktopStartup) -> bool {
         self.desk.prefs.api_suspended = startup.0.is_err().then_some(ApiSuspension::Unavailable);
+        // A failed read cannot prove whether the main library reserved a
+        // shortcut or paused automatic mappings in a retained workspace.
+        self.devices.desktop_unavailable = startup.0.is_err();
         match startup.0 {
             Ok(data) => {
                 if self.devices.current.is_none() {
@@ -620,10 +624,10 @@ impl App {
     pub(in crate::ui) fn save_lighting_management(&mut self, enabled: bool) -> bool {
         let mut next = self.desk.prefs.data.clone();
         next.manage_lighting = enabled;
-        if !enabled {
+        if !enabled || self.devices.lighting_retry.is_some() {
             next.game_lighting = false;
         }
-        self.store_preferences(next)
+        self.persist_preferences(next)
     }
 
     #[cfg(windows)]
@@ -639,13 +643,15 @@ impl App {
     }
 
     pub(in crate::ui) fn game_lighting_enabled(&self) -> bool {
-        !self.hardware.lighting_disabled && self.desk.prefs.data.game_lighting
+        !self.hardware.lighting_disabled
+            && self.devices.lighting_retry.is_none()
+            && self.desk.prefs.data.game_lighting
     }
 
     pub(in crate::ui) fn save_game_lighting(&mut self, enabled: bool) -> bool {
         let mut next = self.desk.prefs.data.clone();
         next.game_lighting = enabled && next.manage_lighting;
-        self.store_preferences(next)
+        self.persist_preferences(next)
     }
 
     pub(in crate::ui) fn finish_welcome(&mut self) -> bool {
@@ -905,7 +911,18 @@ impl App {
     pub(in crate::ui) fn global_links(&self) -> &[shortcuts::Link] {
         &self.desk.prefs.data.global
     }
+    // The editor saves on a later frame and the write can fail. Do not
+    // let a new global action take the key that would return on restart.
+    pub(in crate::ui) fn record_reservations(&self) -> [Option<crate::hotkeys::Chord>; 2] {
+        [
+            self.editor.record.shortcut,
+            self.desk.prefs.data.record.shortcut,
+        ]
+    }
     pub(in crate::ui) fn save_global_links(&mut self, links: Vec<shortcuts::Link>) -> bool {
+        if !self.check_recording_reservation(&links) {
+            return false;
+        }
         let mut next = self.desk.prefs.data.clone();
         next.global = links;
         self.store_preferences(next)
@@ -1022,6 +1039,8 @@ impl App {
         self.persist_preferences(data)
     }
 
+    // Lighting switches call this directly. After a failed opt-out, the
+    // cached settings can still say "on" while the runtime is already off.
     fn persist_preferences(&mut self, data: Preferences) -> bool {
         match self
             .desk
@@ -1031,10 +1050,11 @@ impl App {
         {
             Ok(()) => {
                 let previous = &self.desk.prefs.data;
-                if previous.global != data.global
-                    || previous.stand != data.stand
-                    || previous.games != data.games
-                {
+                let links_changed = previous.global != data.global;
+                if links_changed {
+                    self.shortcuts.links_changed(&previous.global, &data.global);
+                }
+                if links_changed || previous.stand != data.stand || previous.games != data.games {
                     self.shortcuts.revoke_launches();
                 }
                 self.desk.hide_notices = data.hide_notices;
@@ -1317,7 +1337,7 @@ impl App {
                 )
                 .changed()
             {
-                self.devices.lighting_request = Some(enabled);
+                self.devices.lighting_request = Some((LightingPreference::Management, enabled));
             }
             caption(
                 ui,
@@ -1334,7 +1354,7 @@ impl App {
                 )
                 .changed()
             {
-                self.devices.game_request = Some(games);
+                self.devices.lighting_request = Some((LightingPreference::Games, games));
             }
             caption(
                 ui,
@@ -1342,6 +1362,21 @@ impl App {
                     "Let local games and apps using the Chroma REST API temporarily control supported lights. Keep UnSynapsed running, even in the tray.",
                 ),
             );
+            if let Some(preference) = self.devices.lighting_retry {
+                ui.horizontal_wrapped(|ui| {
+                    caption(ui, tr(preference.failure()));
+                    if ui
+                        .add_enabled(ready, Button::new(tr("Retry save")))
+                        .clicked()
+                    {
+                        self.devices.lighting_request = Some((preference, false));
+                    }
+                });
+            }
+            #[cfg(windows)]
+            ui.collapsing("Wallpaper Engine", |ui| {
+                caption(ui, tr("Wallpaper Engine’s iCUE & Chroma SDK plugin needs vendor software. To avoid conflicts, turn off Manage device lighting here."));
+            });
             if games
                 && enabled
                 && let Some(feed) = self.worker.chroma.get()
@@ -1863,13 +1898,19 @@ impl App {
 #[cfg(windows)]
 impl App {
     fn lighting_owner_settings(&mut self, ui: &mut Ui) {
-        use crate::catalog::dynamic_lighting::Owner;
         ui.label(tr("Windows Dynamic Lighting"));
         if self.hardware.owners.is_empty() {
             caption(
                 ui,
                 tr(
                     "Windows can control compatible USB lights. Connect a device with Dynamic Lighting support to switch controllers here.",
+                ),
+            );
+        } else if self.hardware.lighting_disabled {
+            caption(
+                ui,
+                tr(
+                    "This operation includes lighting. Enable Manage device lighting in Settings → UnSynapsed first.",
                 ),
             );
         } else {
@@ -1886,24 +1927,92 @@ impl App {
             };
             ui.push_id(pid, |ui| {
                 ui.add_space(9.);
-                ui.label(product.name);
-                let selected = usize::from(mode == Owner::Windows);
-                let mut next = selected;
-                let (rect, _) = ui
-                    .allocate_exact_size(vec2(ui.available_width().min(337.), 36.), Sense::hover());
-                selectable_segments(
-                    ui,
-                    rect,
-                    "lighting-owner",
-                    &["UnSynapsed", tr("Dynamic Lighting")],
-                    &mut next,
-                    |_| self.pending.is_none(),
-                );
-                if selected != next {
-                    self.send(Job::LightingOwner(pid, mode));
-                }
+                let connection = if product.variant == "Receiver" || product.mouse_receiver() {
+                    tr("Receiver")
+                } else {
+                    "USB"
+                };
+                ui.label(format!("{} · {connection} · 1532:{pid:04X}", product.name));
+                self.lighting_owner_control(ui, pid, mode);
             });
         }
+        self.lighting_owner_links(ui);
+    }
+
+    fn lighting_owner_control(
+        &mut self,
+        ui: &mut Ui,
+        pid: u16,
+        mode: crate::catalog::dynamic_lighting::Owner,
+    ) {
+        use crate::catalog::dynamic_lighting::Owner;
+        if mode == Owner::Unverified {
+            caption(
+                ui,
+                tr("Could not verify the lighting controller. Refresh the device."),
+            );
+            return;
+        }
+        if !self.hardware.connected.contains(&pid)
+            || self.hardware.radios.contains_key(&pid)
+            || self
+                .hardware
+                .arrival(pid)
+                .is_none_or(|unit| unit.bluetooth || unit.pid != pid)
+        {
+            caption(ui, tr("Reconnect one compatible USB device, then refresh."));
+            return;
+        }
+        let selected = usize::from(mode == Owner::Windows);
+        let mut next = selected;
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width().min(337.), 36.), Sense::hover());
+        let ready = !self.hardware.lighting_disabled
+            && self.pending.is_none()
+            && !self.writes.in_progress();
+        selectable_segments(
+            ui,
+            rect,
+            "lighting-owner",
+            &["UnSynapsed", tr("Dynamic Lighting")],
+            &mut next,
+            |_| ready,
+        );
+        if ready && selected != next {
+            self.send(Job::LightingOwner(pid, mode));
+        }
+    }
+
+    pub(in crate::ui) fn device_lighting_owner(&mut self, ui: &mut Ui, pid: u16) -> bool {
+        use crate::catalog::dynamic_lighting::Owner;
+        let Some(&mode) = self.hardware.owners.get(&pid) else {
+            return false;
+        };
+        ui.add_space(18.);
+        card(ui, |ui| {
+            heading(ui, tr("Windows Dynamic Lighting"));
+            if mode == Owner::App {
+                caption(
+                    ui,
+                    tr(
+                        "Choosing Windows stops this device’s live scene and dimming rules. Turn on Dynamic Lighting in Windows Settings to use it.",
+                    ),
+                );
+            } else if mode == Owner::Windows {
+                caption(
+                    ui,
+                    tr(
+                        "Windows is selected for this device. Choose UnSynapsed under Device lighting to edit its effects here.",
+                    ),
+                );
+            }
+            self.lighting_owner_control(ui, pid, mode);
+            self.lighting_owner_links(ui);
+        });
+        mode != Owner::App
+    }
+
+    fn lighting_owner_links(&mut self, ui: &mut Ui) {
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             if ui.link(tr("Windows Dynamic Lighting settings")).clicked()
@@ -2091,6 +2200,94 @@ mod tests {
             assert!(app.api_config() == &config);
         }
         Language::English.activate();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dynamic_lighting_shows_each_direct_connection_and_never_offers_a_blind_switch() {
+        use crate::catalog::{dynamic_lighting::Owner, units::Unit};
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        let (cable, receiver, legacy) = (0x025a, 0x025c, 0x011a);
+        app.hardware.connected = vec![cable, receiver, legacy];
+        app.hardware.owners = [(cable, Owner::App), (receiver, Owner::Windows)].into();
+        for pid in [cable, receiver] {
+            app.hardware.arrivals.insert(pid, Unit::new(pid, b"usb", 1));
+        }
+        assert!(app.hardware.allows_lighting(cable));
+        assert!(app.hardware.allows_lighting(legacy));
+        assert!(!app.hardware.allows_lighting(receiver));
+        let paused = "Paused";
+        assert!(app.hardware.lighting_save_warning(cable, paused).is_none());
+        assert!(
+            app.hardware
+                .lighting_save_warning(receiver, paused)
+                .unwrap()
+                .contains("Windows")
+        );
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            for scale in [1., 1.5] {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390., 640.))),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let frame = offscreen_frame(&ctx, input, |ui| {
+                    card(ui, |ui| app.lighting_owner_settings(ui));
+                });
+                let mut labels = vec![];
+                for shape in &frame.shapes {
+                    if let Shape::Text(t) = &shape.shape {
+                        assert!(
+                            shape
+                                .clip_rect
+                                .expand(1.)
+                                .contains_rect(t.visual_bounding_rect()),
+                            "{language:?} {}",
+                            t.galley.text()
+                        );
+                        labels.push(t.galley.text());
+                    }
+                }
+                assert!(labels.contains(&tr("Windows Dynamic Lighting")));
+                assert!(labels.contains(&tr("Windows Dynamic Lighting settings")));
+                assert!(labels.iter().any(|label| label.ends_with("1532:025A")));
+                assert!(labels.iter().any(|label| label.ends_with("1532:025C") && label.contains(tr("Receiver"))));
+                assert!(!labels.iter().any(|label| label.ends_with("1532:011A")));
+            }
+        }
+        Language::English.activate();
+        configure_fonts(&ctx);
+        app.hardware.owners.insert(cable, Owner::Unverified);
+        assert!(!app.hardware.allows_lighting(cable));
+        let reason = app.hardware.lighting_save_warning(cable, paused).unwrap();
+        assert!(reason.contains("Refresh"));
+        let out = offscreen_frame(&ctx, RawInput::default(), |ui| {
+            assert!(app.device_lighting_owner(ui, cable));
+        });
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text()==reason))
+        );
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text()=="Dynamic Lighting"))
+        );
+        app.hardware.lighting_disabled = true;
+        assert_eq!(
+            app.hardware.lighting_save_warning(legacy, paused),
+            Some(paused)
+        );
+        assert!(app.pending.is_none());
     }
 
     #[cfg(windows)]

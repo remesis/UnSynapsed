@@ -258,7 +258,7 @@ impl App {
             .keys()
             .filter_map(|&t| self.studio_map(t).map(|layout| (t, layout)))
             .collect();
-        self.panel_status(ui);
+        self.studio.panel_status(ui);
         let prefs = &mut self.desk.prefs;
         let mut request = None;
         let mut save = false;
@@ -290,6 +290,7 @@ impl App {
         }
         self.scene_stop_controls(ui);
         let state = &self.desk.prefs.studio;
+        let positions = state.canvas.origins(&state.draft, &zones);
         if state.draft.validate().is_ok() {
             let name = if state.name.is_empty() {
                 tr("Timeline").to_owned()
@@ -298,6 +299,7 @@ impl App {
             };
             self.scene_play_controls(ui, &name, Program::Layers(state.draft.clone()));
         }
+        self.studio_ambient(ui, &positions);
     }
 }
 

@@ -2,7 +2,54 @@
 //! Never create a slot, assign a key or upload a missing macro from playback.
 use super::*;
 use crate::bindings::switch::{Action, scene_revision};
+use crate::{catalog::units::Unit, studio::Output};
 use anyhow::{Context as _, Result, bail, ensure};
+
+// Keep the logical connection ID and its physical arrival together. A
+// receiver child uses the receiver's Unit. A slot is intentionally absent:
+// an earlier step can change it before a later Navigate or Lighting row.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Devices(BTreeMap<Output, Option<(u16, Unit)>>);
+
+impl Devices {
+    fn capture(app: &App) -> Self {
+        let mut devices = Self::default();
+        let hw = &app.hardware;
+        if hw.inventory_failed() {
+            return devices;
+        }
+        for &pid in &hw.connected {
+            let Some(p) = PRODUCTS
+                .get(&pid)
+                .filter(|p| !p.dedicated() && p.variant != "Shared")
+            else {
+                continue;
+            };
+            // A model-only row cannot choose between two live connections.
+            devices
+                .0
+                .entry(Output::Product(p.model))
+                .and_modify(|entry| *entry = None)
+                .or_insert_with(|| hw.arrival(pid).map(|unit| (pid, unit)));
+        }
+        if app.online
+            && hw.connected.contains(&app.pid)
+            && let Some(unit) = hw.arrival(app.pid)
+            && (route(app.pid).paired().is_none() || hw.paired_routes.contains(&app.pid))
+        {
+            devices.0.insert(Output::Mouse, Some((app.pid, unit)));
+            if route(app.pid).paired().is_some() {
+                devices.0.insert(Output::Dock, Some((app.pid, unit)));
+            }
+        }
+        devices
+    }
+
+    pub(super) fn accepts(&self, app: &App, target: Output) -> bool {
+        matches!(self.0.get(&target), Some(Some(_)))
+            && self.0.get(&target) == Self::capture(app).0.get(&target)
+    }
+}
 
 impl State {
     pub(in crate::ui) fn finish_device_step(&mut self, id: RequestId, r: &Reply) {
@@ -22,6 +69,26 @@ impl State {
 }
 
 impl App {
+    // Bind at the original press, before an item can wait in the queue.
+    // A nested macro may also contain a device row. Plain taps need no map.
+    pub(super) fn macro_devices(&self, name: &str) -> Devices {
+        if self
+            .library
+            .macros
+            .iter()
+            .find(|m| m.name == name)
+            .is_some_and(|m| {
+                m.steps
+                    .iter()
+                    .any(|s| matches!(s, Step::Switch(_) | Step::Macro(_)))
+            })
+        {
+            Devices::capture(self)
+        } else {
+            Devices::default()
+        }
+    }
+
     pub(super) fn perform_macro_control(&mut self, r: playback::controls::Request, focused: bool) {
         if self.hardware.lighting_disabled && r.action.lighting() {
             r.complete(Ok(()));
@@ -45,6 +112,10 @@ impl App {
         ensure!(
             self.can_play_target(target) && self.scene_supported(&scene, target),
             "Connect the selected lighting device first."
+        );
+        ensure!(
+            self.shortcuts.devices.accepts(self, target),
+            "Lighting target changed. Refresh the device"
         );
         ensure!(
             scene_revision(&scene)? == revision,
@@ -129,6 +200,12 @@ impl App {
                 navigate(&choices, active, *backward, *wrap)?
             }
         };
+        ensure!(
+            self.shortcuts
+                .devices
+                .accepts(self, Output::model(choice.model)),
+            "The profile or device changed. Choose a stored profile again."
+        );
         self.games.manual(choice.model);
         self.begin_switch(choice);
         self.pending.context("The profile could not be switched.")
@@ -153,6 +230,130 @@ fn navigate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_navigation_follows_intentional_slots_but_not_a_new_receiver() -> Result<()> {
+        use crate::pairing::DOCK_PRO;
+        let mut app = App::workspace(&Context::default());
+        let pid = 0x00a8; // Naga V2 Pro through Mouse Dock Pro
+        let model = PRODUCTS[&pid].model;
+        let output = Output::Product(model);
+        app.hardware.connected = vec![DOCK_PRO, pid];
+        app.hardware.radios.insert(pid, DOCK_PRO);
+        let receiver = |n| Unit::new(DOCK_PRO, b"dock", n);
+        app.hardware.arrivals.insert(DOCK_PRO, receiver(1));
+        let profiles = app.library.products.entry(model).or_default();
+        for (id, name) in [(1, "One"), (2, "Two")] {
+            profiles.entries.insert(name.into(), Default::default());
+            profiles.link_slot(id, None, name.into());
+        }
+        let action = Action::Navigate {
+            model,
+            backward: false,
+            wrap: true,
+        };
+        app.library.macros = vec![
+            Sequence {
+                name: "Next".into(),
+                steps: vec![Step::Delay(250), Step::Switch(Box::new(action.clone()))],
+            },
+            Sequence {
+                name: "Nested".into(),
+                steps: vec![Step::Macro("Next".into())],
+            },
+            Sequence {
+                name: "Tap".into(),
+                steps: vec![Step::Down(4), Step::Up(4)],
+            },
+        ];
+        let choices = app.stored_choices();
+        assert_eq!(choices.len(), 2);
+        app.switching.observe(pid, 1, Some(choices[0].slot.clone()));
+        app.shortcuts.devices = app.macro_devices("Nested");
+        assert!(app.macro_devices("Tap").0.is_empty());
+        assert!(app.macro_devices("Next").accepts(&app, output));
+        // Advance the first row, then resolve the second against the new slot.
+        app.switching.observe(pid, 2, Some(choices[1].slot.clone()));
+        let active = app.switching.identities[&pid].clone();
+        assert_eq!(navigate(&choices, active, false, true)?.slot.id, 1);
+        assert!(app.shortcuts.devices.accepts(&app, output));
+        app.hardware.arrivals.insert(DOCK_PRO, receiver(2));
+        assert_eq!(
+            app.issue_macro_control(&action, true)
+                .unwrap_err()
+                .to_string(),
+            "The profile or device changed. Choose a stored profile again."
+        );
+        assert!(app.pending.is_none() && !app.switching_busy());
+        // Restoring the original receiver elsewhere cannot authorize a direct USB route.
+        app.hardware.arrivals.insert(DOCK_PRO, receiver(1));
+        app.hardware.radios.clear();
+        app.hardware
+            .arrivals
+            .insert(pid, Unit::new(pid, b"direct", 1));
+        assert!(!app.shortcuts.devices.accepts(&app, output));
+        Ok(())
+    }
+
+    #[test]
+    fn profile_and_lighting_steps_recheck_the_same_paired_mouse() -> Result<()> {
+        let mut app = App::workspace(&Context::default());
+        let dir = tempfile::tempdir()?;
+        let scene = Light::default();
+        let prefs = serde_json::json!({"scenes":{"Desk":scene}});
+        std::fs::write(dir.path().join("desktop.json"), serde_json::to_vec(&prefs)?)?;
+        app.test_desktop(&dir);
+        app.online = true;
+        app.pid = DOCK;
+        app.snap.slot = 1;
+        app.hardware.connected.push(DOCK);
+        app.hardware.paired_routes.insert(DOCK);
+        let dock = Unit::new(DOCK, b"desk", 1);
+        app.hardware.arrivals.insert(DOCK, dock);
+        app.shortcuts.devices = Devices::capture(&app);
+        let revision = scene_revision(&crate::studio::Program::Preset(scene))?;
+        for target in [Output::Mouse, Output::Dock] {
+            app.checked_macro_scene(target, "Desk", revision)?;
+        }
+        // A slot change and an unrelated hotplug leave both targets intact.
+        app.snap.slot = 2;
+        app.hardware.connected.push(0x008f);
+        app.hardware
+            .arrivals
+            .insert(0x008f, Unit::new(0x008f, b"other", 1));
+        app.checked_macro_scene(Output::Mouse, "Desk", revision)?;
+        app.hardware.paired_routes.clear();
+        assert!(
+            app.checked_macro_scene(Output::Dock, "Desk", revision)
+                .is_err()
+        );
+        app.hardware.paired_routes.insert(DOCK);
+        app.hardware
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"new", 1));
+        let link = crate::bindings::switch::Scene {
+            target: Output::Mouse,
+            name: "Desk".into(),
+            revision,
+        };
+        let profile = Action::Profile {
+            model: WIRED,
+            slot: Slot::named(2, "Work"),
+            name: "Work".into(),
+            scene: Some(link.clone()),
+        };
+        for action in [profile, link.action()] {
+            assert_eq!(
+                app.issue_macro_control(&action, true)
+                    .unwrap_err()
+                    .to_string(),
+                "Lighting target changed. Refresh the device"
+            );
+            assert!(app.pending.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn macro_navigation_respects_boundaries_and_identity() -> Result<()> {
         let choices = [1, 3].map(|id| switching::Selection {

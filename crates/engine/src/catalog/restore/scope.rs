@@ -111,7 +111,7 @@ pub fn eligible(pid: u16, c: Control) -> bool {
     if product.dedicated() || c.read_only() {
         return false;
     }
-    if c.live_only() {
+    if c.live_only_for(pid) {
         // This toggle has no profile draft. Only the device-wide
         // dimLighting setting is replayable, never other live actions.
         return product.model == 0xf66 && matches!(c, Timer(catalog::timers::Field::GlobalDim, _));
@@ -215,8 +215,10 @@ pub fn eligible(pid: u16, c: Control) -> bool {
         // Keep explicit confirmation for fan/performance modes, source
         // changes, privacy, host mixer controls and write-only commands.
         System(_) | Laptop(_) | PerformanceMode | SystemFans | MicMute | StreamFirmware
-        | StreamBrightness | PodBattery | MicrophoneMute | MicrophoneVolume | Pump | Ports
-        | Radiator | Cooler(_) | Fan(_) | Vent(_) | DischargeCurve | Battery(_) => false,
+        | StreamBrightness | PodBattery | EarbudLevels | MicrophoneMute | MicrophoneVolume
+        | Pump | Ports | Radiator | Cooler(_) | Fan(_) | Vent(_) | DischargeCurve | Battery(_) => {
+            false
+        }
         SmartDimming => catalog::smart_dimming::model(pid),
     }
 }

@@ -37,6 +37,10 @@ pub(super) enum Destination {
     MouseButton6 {
         model: u16,
     },
+    HorizontalScroll {
+        model: u16,
+        right: bool,
+    },
     Mic(crate::catalog::levels::MicAction),
     Speakers(crate::catalog::levels::outputs::Action),
     Profile {
@@ -155,6 +159,11 @@ impl Link {
                                         l.enabled && l.chord.usage as u16 == c.keyboard.value
                                     }))
                         }
+                        Destination::HorizontalScroll { model, .. } => {
+                            e.chord.mods == 0
+                                && (104..=115).contains(&e.chord.usage)
+                                && PRODUCTS.get(model).is_some_and(|p| p.model == *model)
+                        }
                         Destination::MouseButton6 { model } => {
                             e.chord.mods == 0
                                 && (104..=115).contains(&e.chord.usage)
@@ -190,22 +199,41 @@ impl Link {
             })
     }
 }
+pub(super) fn macro_notice(ui: &mut Ui) {
+    caption(
+        ui,
+        tr(
+            "Some games ignore software input or prohibit macros. Check the game’s rules before playing.",
+        ),
+    );
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub registry: Registry,
     held_sensitivity: BTreeMap<Chord, sensitivity::Registration>,
     editing: Option<Draft>,
     inline: assignments::Inline,
+    scroll: Option<Box<assignments::PendingScroll>>,
     unavailable: BTreeSet<Chord>,
     launching: launch::Running,
     clipboard: Option<arboard::Clipboard>,
     playing: Option<playback::Session>,
+    toggle_at: Option<std::time::Instant>,
+    last_macro: Option<play::Report>,
+    macro_attempt: u64,
+    stop_error: Option<String>,
     // Mouse Button 6 has its own down/up lifetime. Macro cancellation,
     // sequencing and queue advancement must never release this button.
     button6: Option<playback::Session>,
     #[cfg(any(windows, target_os = "macos"))]
     fly: Option<on_the_fly::Gesture>,
+    #[cfg(any(windows, target_os = "macos"))]
+    fly_profiles: BTreeMap<u16, sensitivity::Scope>,
+    #[cfg(any(windows, target_os = "macos"))]
+    fly_resume: Option<std::sync::Arc<()>>,
     device_step: Option<(RequestId, playback::controls::Request)>,
+    devices: controls::Devices,
     queue: play::Queue,
     waiting: VecDeque<Waiting>,
     levels: brightness::Pending,
@@ -222,16 +250,23 @@ impl State {
         self.launching.revoke();
     }
 
+    fn discard_pending(&mut self) {
+        self.waiting.clear();
+        self.levels.clear();
+        self.registry.discard_pending();
+    }
+
     // Only the active workspace polls these system-wide listeners. Releasing
     // them also discards queued input before another workspace claims a key.
     // This is independent of the window's visibility and local device playback.
     pub(super) fn suspend(&mut self) {
         self.revoke_launches();
         self.cancel_playback();
-        self.button6 = None;
+        self.cancel_button6();
         #[cfg(any(windows, target_os = "macos"))]
         {
             self.fly = None;
+            self.fly_resume = None;
         }
         self.waiting.clear();
         self.levels.clear();
@@ -256,6 +291,7 @@ impl State {
     fn awaiting_approval(&self) -> bool {
         #[cfg(target_os = "linux")]
         if crate::hotkeys::wayland::session()
+            && !self.inline.waiting_for_button
             && let Some(l) = &self.inline.link
             && let Some(kind) = l.action.portal_kind()
             && !self.registry.approved(l.chord, kind)
@@ -265,6 +301,11 @@ impl State {
         false
     }
     pub(super) fn blocker(&self) -> Option<&str> {
+        if self.inline.waiting_for_button {
+            return Some(tr(
+                "Read the button on the active mouse before saving this shortcut.",
+            ));
+        }
         if self.awaiting_approval() {
             return self
                 .inline
@@ -363,6 +404,7 @@ fn windows_shortcuts() -> Vec<OptionRow> {
 impl App {
     pub(super) fn macro_library_changed(&mut self) {
         self.shortcuts.cancel_playback();
+        self.shortcuts.last_macro = None;
         self.shortcuts.revisions.take();
         self.editor.playback_summary = None;
         self.shortcuts.sequences.clear();
@@ -383,6 +425,7 @@ impl App {
     }
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn stop_fly(&mut self) {
+        self.shortcuts.fly_resume = None;
         if let Some(gesture) = self.shortcuts.fly.take()
             && self.hardware.selected == Some(gesture.pid())
         {
@@ -404,14 +447,32 @@ impl App {
         }
     }
     fn button6_available(&self, model: u16) -> bool {
-        playback::Session::supports_button6()
-            && ((model == WIRED && self.online)
-                || self.hardware.connected.iter().any(|pid| {
-                    PRODUCTS
-                        .get(pid)
-                        .is_some_and(|p| p.model == model && !p.dedicated())
-                }))
+        playback::Session::supports_button6() && self.shortcut_model_online(model)
     }
+    fn shortcut_model_online(&self, model: u16) -> bool {
+        (model == WIRED && self.online)
+            || self.hardware.connected.iter().any(|pid| {
+                PRODUCTS
+                    .get(pid)
+                    .is_some_and(|p| p.model == model && !p.dedicated())
+            })
+    }
+    // A registered key can go to the global listener instead of the field
+    // or recorder. Keep portal grants, but discard their events.
+    fn shortcut_requests(&mut self, ctx: &Context, portal: bool) -> (BTreeSet<Chord>, bool) {
+        let capturing = self.refresh_macro_key_entry()
+            || self.recorder.is_some()
+            || self.product.calibrating_switch()
+            || keyboard::listening(ctx);
+        let (keys, held) = if !portal && capturing {
+            Default::default()
+        } else {
+            self.active_shortcuts()
+        };
+        self.shortcuts.held_sensitivity = held;
+        (keys, capturing)
+    }
+
     fn available_chords(&self) -> BTreeSet<Chord> {
         self.active_shortcuts().0
     }
@@ -426,6 +487,9 @@ impl App {
                     && match &l.action {
                         Destination::Keymap { pid, .. } => self.hardware.connected.contains(pid),
                         Destination::MouseButton6 { model } => self.button6_available(*model),
+                        Destination::HorizontalScroll { model, .. } => {
+                            self.shortcut_model_online(*model)
+                        }
                         Destination::Mixer(id) => {
                             self.mixer_available() && self.mixer_presets().presets.contains_key(id)
                         }
@@ -462,6 +526,7 @@ impl App {
                     }
             })
             .map(|l| l.chord)
+            .chain(self.shortcuts.scroll.as_ref().map(|s| s.link.chord))
             .collect();
         (keys, held)
     }
@@ -471,10 +536,50 @@ impl App {
             .find(|l| l.enabled && blocked(l.chord.usage))
             .map(|l| l.chord.label())
     }
+    pub(super) fn enabled_shortcut_keys(&self) -> BTreeSet<u8> {
+        self.global_links()
+            .iter()
+            .filter_map(|link| link.enabled.then_some(link.chord.usage))
+            .collect()
+    }
     pub(super) fn assigned_shortcut(&self, k: Chord) -> bool {
         self.global_links()
             .iter()
             .any(|l| l.enabled && l.conflicts(k, false))
+    }
+    // Older settings can contain both shortcuts. Leave the global action
+    // and the stored recording preference intact until the user edits one.
+    pub(super) fn recording_conflict(&self) -> Option<Chord> {
+        self.editor
+            .record
+            .shortcut
+            .filter(|&key| self.assigned_shortcut(key))
+    }
+    fn recording_reservation(key: Chord) -> String {
+        format!(
+            "{} · {} · {}",
+            tr("RECORD"),
+            key.label(),
+            tr("That shortcut is already in use.")
+        )
+    }
+    pub(super) fn check_recording_reservation(&mut self, links: &[Link]) -> bool {
+        // Allow an unrelated edit or a repair in a pre-existing file. Never
+        // reserve a new colliding trigger with the OS, even temporarily.
+        for key in self.record_reservations().into_iter().flatten() {
+            if links.iter().any(|l| {
+                l.enabled
+                    && l.conflicts(key, false)
+                    && !self
+                        .global_links()
+                        .iter()
+                        .any(|old| old.enabled && old.chord == l.chord && old.conflicts(key, false))
+            }) {
+                self.info(Self::recording_reservation(key));
+                return false;
+            }
+        }
+        true
     }
     pub(super) fn macro_trigger(&self, name: &str) -> Option<String> {
         self.global_links().iter().find_map(|l| {
@@ -661,15 +766,19 @@ impl App {
         }
         items
     }
-    // Polling consumes a hotkey. Launches run on their own thread and do
-    // not need the hardware worker's pending request to finish.
+    // Polling consumes a hotkey. A launch or local desktop action does not
+    // need the hardware worker. Keep its original press and focus checks.
     fn dispatch_ready(action: &Destination, pending: bool, dimming: bool) -> bool {
         !pending
             || matches!(
                 action,
                 Destination::Launch(_)
                     | Destination::Macro { .. }
+                    | Destination::Combined(_)
+                    | Destination::Text(_)
+                    | Destination::Mixer(_)
                     | Destination::MouseButton6 { .. }
+                    | Destination::HorizontalScroll { .. }
             )
             || (dimming && matches!(action, Destination::GlobalBrightness(_)))
     }
@@ -679,15 +788,16 @@ impl App {
         key: Chord,
         action: Destination,
         at: std::time::Instant,
+        expected: Option<&playback::Target>,
     ) {
         use Destination::*;
         if self.hardware.lighting_disabled && action.lighting_only() {
             return;
         }
-        let options = self.stored_choices();
         let selected = match action {
             Profile { model, slot, scene } => {
-                let mut matched = options
+                let mut matched = self
+                    .stored_choices()
                     .into_iter()
                     .filter(|s| s.model == model && slot.matches(&s.slot));
                 let mut found = matched.next().filter(|_| matched.next().is_none());
@@ -756,6 +866,7 @@ impl App {
                         trigger: crate::catalog::sensitivity::Trigger::Key(key.usage),
                         expected,
                         expected_key,
+                        fly_profile: None,
                     }));
                 }
                 return;
@@ -787,19 +898,29 @@ impl App {
             Text(block) => {
                 if self.shortcuts.playing.is_none()
                     && block.allowed(key, self.global_links())
-                    && let Err(e) = block.paste(&mut self.shortcuts.clipboard)
+                    && let Err(e) = block.paste(&mut self.shortcuts.clipboard, expected)
                 {
-                    self.info(format!("{e:#}"));
+                    self.shortcuts.playback_failed(format!("{e:#}"));
                 }
                 return;
             }
             Combined(c) => {
-                self.start_combination(key, c);
+                self.start_combination(key, c, expected);
+                return;
+            }
+            HorizontalScroll { model, right } => {
+                if self.shortcut_model_online(model)
+                    && at.elapsed() <= Duration::from_millis(250)
+                    && let Err(e) =
+                        playback::horizontal_scroll(right, key, &self.shortcuts.registry, expected)
+                {
+                    self.info(e.to_string());
+                }
                 return;
             }
             MouseButton6 { model } => {
                 if self.button6_available(model) && self.shortcuts.button6.is_none() {
-                    match playback::Session::button6(key, &self.wake) {
+                    match playback::Session::button6(key, &self.wake, expected) {
                         Ok(s) => self.shortcuts.button6 = Some(s),
                         Err(e) => self.info(e.to_string()),
                     }
@@ -811,12 +932,19 @@ impl App {
                 revision,
                 method,
             } => {
-                self.play_link(play::Request {
-                    key,
-                    name,
-                    revision,
-                    method,
-                });
+                self.play_link(
+                    play::Request {
+                        key,
+                        devices: self.macro_devices(&name),
+                        name,
+                        revision,
+                        method,
+                    },
+                    expected,
+                );
+                if method == Playback::Toggle && self.shortcuts.playing.is_some() {
+                    self.shortcuts.toggle_at = Some(at);
+                }
                 return;
             }
         };
@@ -831,6 +959,7 @@ impl App {
             #[cfg(any(windows, target_os = "macos"))]
             {
                 self.shortcuts.fly = None;
+                self.shortcuts.fly_resume = None;
             }
             return;
         }
@@ -838,9 +967,9 @@ impl App {
             self.shortcuts.suspend();
             return;
         }
-        if self.recorder.is_some() {
+        if self.recorder.is_some() || self.editor.game_take.is_some() {
             self.shortcuts.cancel_playback();
-            self.shortcuts.button6 = None;
+            self.shortcuts.cancel_button6();
         }
         if let Some(error) = self.shortcuts.launching.error() {
             self.info(error);
@@ -858,8 +987,9 @@ impl App {
         if own_window {
             self.shortcuts.cancel_playback();
         }
-        self.poll_button6(ctx);
-        self.poll_shortcut_playback(ctx);
+        if self.halt_on_failure() {
+            return;
+        }
         if let Some(take) = &mut self.editor.game_take {
             #[cfg(any(windows, target_os = "macos"))]
             {
@@ -870,21 +1000,26 @@ impl App {
             self.shortcuts
                 .registry
                 .set(&self.wake, BTreeSet::from([take.key]));
-            if self.shortcuts.registry.poll() == Some(take.key) {
-                take.trigger(crate::foreground::target());
+            if let Some(event) = self.shortcuts.registry.poll_or_stop(take.stop_trigger()) {
+                // A stale start is ignored. An active recorder must still
+                // stop if the original window closed or input overflowed.
+                match event {
+                    crate::hotkeys::Dispatch::Press(press) if press.key == take.key => {
+                        // A stop never needs a slow foreground lookup.
+                        if take.active() {
+                            take.trigger(None);
+                        } else {
+                            take.trigger(press.target().map(|target| (target, press.at)));
+                        }
+                    }
+                    crate::hotkeys::Dispatch::Stop => take.trigger(None),
+                    _ => return,
+                }
                 ctx.request_repaint();
             }
             return;
         }
-        // Keep portal grants across temporary pauses. The blocked branch
-        // below drains notifications without dispatching them.
-        let (keys, held) =
-            if !portal && (keyboard::listening(ctx) || self.product.calibrating_switch()) {
-                Default::default()
-            } else {
-                self.active_shortcuts()
-            };
-        self.shortcuts.held_sensitivity = held;
+        let (keys, capturing) = self.shortcut_requests(ctx, portal);
         #[cfg(target_os = "linux")]
         let keys = if portal {
             // The desktop must approve a proposed trigger before Save can
@@ -896,9 +1031,17 @@ impl App {
                 .filter(|l| l.enabled && keys.contains(&l.chord))
                 .filter_map(|l| Some((l.chord, l.action.portal_kind()?)))
                 .collect();
-            if let Some(l) = &self.shortcuts.inline.link
-                && let Some(kind) = l.action.portal_kind()
+            for l in self
+                .shortcuts
+                .inline
+                .link
+                .iter()
+                .filter(|_| !self.shortcuts.inline.waiting_for_button)
+                .chain(self.shortcuts.scroll.iter().map(|s| &s.link))
             {
+                let Some(kind) = l.action.portal_kind() else {
+                    continue;
+                };
                 keys.insert(l.chord);
                 routes.retain(|(key, _)| *key != l.chord);
                 routes.insert((l.chord, kind));
@@ -912,8 +1055,11 @@ impl App {
         self.shortcuts
             .registry
             .set_with_mouse(&self.wake, keys, mouse);
-        let blocked = self.recorder.is_some()
-            || self.product.calibrating_switch()
+        // A listener rebuild can lose a previously registered key. Check
+        // the new registrations before advancing a queue or device step.
+        self.poll_button6(ctx);
+        let blocked = capturing
+            || self.shortcuts.registry.overflowed()
             || self.macro_update_open()
             || self.welcome.is_some()
             || self.import_modal()
@@ -925,21 +1071,31 @@ impl App {
             || self.pair.busy()
             || self.desk.assignment
             || (self.page == Screen::Product && self.product.assigning())
-            || (self.page == Screen::Shortcuts && self.shortcuts.editing.is_some())
-            || keyboard::listening(ctx);
+            || (self.page == Screen::Shortcuts && self.shortcuts.editing.is_some());
         if blocked {
+            // We discard presses while an editor or confirmation is open.
+            // A toggle must not outlive its user's ability to stop it.
             self.shortcuts.revoke_launches();
+            self.shortcuts.cancel_playback();
+        } else if self.shortcuts.stop_error.is_none() {
+            self.poll_shortcut_playback(ctx);
+        }
+        if self.halt_on_failure() {
+            return;
         }
         self.poll_speakers(ctx, blocked || own_window);
         self.poll_stand(ctx, blocked || own_window);
+        if self.halt_on_failure() {
+            return;
+        }
         if blocked {
             #[cfg(any(windows, target_os = "macos"))]
             self.stop_fly();
-            self.shortcuts.waiting.clear();
-            self.shortcuts.levels.clear();
-            while self.shortcuts.registry.poll().is_some() {}
+            self.shortcuts.discard_pending();
             return;
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        self.poll_fly_profile();
         // Only device commands wait for the hardware worker. A macro or
         // mouse action must not sit behind a device read and then run in
         // a different foreground app.
@@ -952,14 +1108,35 @@ impl App {
                 self.shortcuts.waiting.push_front(waiting);
                 break;
             }
-            self.run_shortcut(ctx, waiting.link.chord, waiting.link.action, waiting.at);
+            self.run_shortcut(
+                ctx,
+                waiting.link.chord,
+                waiting.link.action,
+                waiting.at,
+                None,
+            );
             device_dispatched = true;
             ctx.request_repaint();
             break;
         }
-        // Coalesce consecutive detents while a prior adjustment is in
-        // flight. Other commands still run at most once per frame.
-        while let Some((key, at)) = self.shortcuts.registry.poll_timed() {
+        // Drain a small burst of wheel detents per frame without holding
+        // up rendering. Other commands still run at most once per frame.
+        let mut wheel_budget = 8;
+        let toggle = self
+            .shortcuts
+            .playing
+            .as_ref()
+            .filter(|s| s.method == Playback::Toggle)
+            .and_then(|s| s.trigger.zip(self.shortcuts.toggle_at));
+        while self.shortcuts.stop_error.is_none()
+            && let Some(event) = self.shortcuts.registry.poll_or_stop(toggle)
+        {
+            let crate::hotkeys::Dispatch::Press(press) = event else {
+                self.shortcuts.cancel_playback();
+                ctx.request_repaint();
+                break;
+            };
+            let (key, at) = (press.key, press.at);
             if self
                 .shortcuts
                 .held_sensitivity
@@ -973,7 +1150,25 @@ impl App {
                 .iter()
                 .find(|l| l.enabled && l.conflicts(key, false))
             {
-                if own_window && matches!(link.action, Destination::Macro { .. }) {
+                if matches!(
+                    link.action,
+                    Destination::Sensitivity {
+                        action: Adjustment::Clutch(_) | Adjustment::OnTheFly,
+                        ..
+                    }
+                ) && !self.shortcuts.held_sensitivity.contains_key(&key)
+                {
+                    continue;
+                }
+                if own_window
+                    && matches!(
+                        link.action,
+                        Destination::Macro { .. }
+                            | Destination::HorizontalScroll { .. }
+                            | Destination::Combined(_)
+                            | Destination::Text(_)
+                    )
+                {
                     continue;
                 }
                 #[cfg(target_os = "linux")]
@@ -986,6 +1181,7 @@ impl App {
                     continue;
                 }
                 let is_dial = matches!(link.action, Destination::GlobalBrightness(_));
+                let is_wheel = matches!(link.action, Destination::HorizontalScroll { .. });
                 if link.action.must_wait(
                     device_dispatched || !self.shortcuts.waiting.is_empty(),
                     self.scene_ready(),
@@ -1006,13 +1202,72 @@ impl App {
                     self.pending.is_some(),
                     self.shortcuts.levels.running,
                 ) {
-                    self.run_shortcut(ctx, key, link.action.clone(), at);
+                    // A registered key can arrive while the UI is busy. Pin
+                    // the original window through startup and queue playback.
+                    let needs_window = matches!(
+                        link.action,
+                        Destination::Macro { .. }
+                            | Destination::HorizontalScroll { .. }
+                            | Destination::Combined(_)
+                            | Destination::Text(_)
+                            | Destination::MouseButton6 { .. }
+                    );
+                    let target = if !portal && needs_window {
+                        let target = press.target().map(playback::Target::Window);
+                        #[cfg(target_os = "macos")]
+                        let target = target.or_else(|| {
+                            if link.mouse6() {
+                                press.mouse_app().map(playback::Target::MouseApp)
+                            } else {
+                                None
+                            }
+                        });
+                        let Some(target) = target else {
+                            if let Destination::Macro {
+                                revision, method, ..
+                            } = &link.action
+                            {
+                                self.shortcuts.stop_for_press(key, *revision, *method);
+                            }
+                            #[cfg(target_os = "macos")]
+                            if self.shortcuts.stop_error.is_none()
+                                && !unsynapsed_engine::TEST_SUPPORT
+                                && !crate::foreground::macos::trusted()
+                            {
+                                self.info("To send local shortcuts, request Accessibility in Settings → General.");
+                                ctx.request_repaint();
+                            }
+                            continue;
+                        };
+                        Some(target)
+                    } else {
+                        None
+                    };
+                    #[cfg(target_os = "linux")]
+                    let target = if portal && matches!(link.action, Destination::Macro { .. }) {
+                        let Some(access) = self.shortcuts.registry.portal(key) else {
+                            continue;
+                        };
+                        Some(playback::Target::Portal(access.for_press(press)))
+                    } else {
+                        target
+                    };
+                    self.run_shortcut(ctx, key, link.action.clone(), at, target.as_ref());
                     ctx.request_repaint();
                 }
-                if !is_dial {
+                if is_wheel {
+                    wheel_budget -= 1;
+                    if wheel_budget == 0 {
+                        ctx.request_repaint();
+                        break;
+                    }
+                } else if !is_dial {
                     break;
                 }
             }
+        }
+        if self.halt_on_failure() {
+            return;
         }
         if !self.shortcuts.waiting.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(15));
@@ -1023,6 +1278,8 @@ impl App {
     }
     pub(super) fn global_shortcuts(&mut self, ui: &mut Ui) {
         let mut next = self.global_links().to_vec();
+        let record = self.editor.record.shortcut;
+        let reserved = self.record_reservations();
         let actions = self.destinations();
         #[cfg(target_os = "linux")]
         let portal = crate::hotkeys::wayland::session();
@@ -1074,6 +1331,7 @@ impl App {
                     Destination::AudioEq(a) => notice(a.choice.label()),
                     Destination::Speakers(action) => tr(action.label()).to_owned(),
                     Destination::Combined(c) => combined::title(c),
+                    Destination::HorizontalScroll {model,right} => format!("{} · {}", games::device_name(*model),assignment::scroll_label(*right)),
                     Destination::MouseButton6 { model } => trf!("{0} · Mouse Button 6 · All modifiers", games::device_name(*model)),
                     Destination::GlobalBrightness(action) => tr(brightness::label(*action)).into(),
                     Destination::Backlight { model, action } => {
@@ -1128,6 +1386,28 @@ impl App {
                     ),
                 );
             }
+            if next
+                .iter()
+                .any(|l| matches!(l.action, Destination::Macro { .. }))
+            {
+                macro_notice(ui);
+            }
+            #[cfg(windows)]
+            if next.iter().any(|l| {
+                l.enabled
+                    && l.chord.mods == 0
+                    && matches!(
+                        l.action,
+                        Destination::Macro { .. } | Destination::HorizontalScroll { .. }
+                    )
+            }) {
+                caption(
+                    ui,
+                    tr(
+                        "Shortcuts without modifiers may not work while you hold Shift, Ctrl, Alt or Win.",
+                    ),
+                );
+            }
             for (i, l) in next.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -1136,7 +1416,11 @@ impl App {
                         if let Destination::Launch(a) = &l.action {
                             label.on_hover_text(a.display());
                         }
-                        if !l.mouse6() && small(ui, tr("Edit")).clicked() {
+                        if !matches!(
+                            l.action,
+                            Destination::MouseButton6 { .. } | Destination::HorizontalScroll { .. }
+                        ) && small(ui, tr("Edit")).clicked()
+                        {
                             self.shortcuts.editing = Some(Draft {
                                 old: Some(l.chord),
                                 key: l.chord,
@@ -1148,8 +1432,16 @@ impl App {
                             remove = Some(i);
                         }
                     });
+                    if let Some(report) = &self.shortcuts.last_macro
+                        && let Some(message) = report.message(l)
+                    {
+                        caption(ui, format!("#{} · {message}", self.shortcuts.macro_attempt));
+                    }
                     if l.mouse6() && !playback::Session::supports_button6() {
                         caption(ui, tr("Mouse Button 6 needs macOS or a local X11 session."));
+                    }
+                    if let Some(key) = record.filter(|&key| l.enabled && l.conflicts(key, false)) {
+                        ui.colored_label(Color32::LIGHT_RED, macros::record_conflict_warning(key));
                     }
                     if let Some(e) = self.shortcuts.registry.errors.get(&l.chord) {
                         #[cfg(target_os = "linux")]
@@ -1168,10 +1460,12 @@ impl App {
             if let Some(d) = &mut self.shortcuts.editing {
                 ui.separator();
                 let mut close = false;
-                if let Some((usage, mods)) = keyboard::field(ui, &d.key.label(), |usage, mods| {
-                    Chord { usage, mods }.valid()
-                        && crate::catalog::onboard::local::supports_key(usage)
-                }) {
+                if let Some((usage, mods)) =
+                    keyboard::global_field(ui, &d.key.label(), |usage, mods| {
+                        Chord { usage, mods }.valid()
+                            && crate::catalog::onboard::local::supports_key(usage)
+                    })
+                {
                     d.key = Chord { usage, mods };
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -1243,6 +1537,7 @@ impl App {
                 let used = next
                     .iter()
                     .any(|l| Some(l.chord) != d.old && l.conflicts(d.key, false));
+                let recording = reserved.contains(&Some(d.key));
                 let macro_approved = if let Some(Destination::Macro {
                     name,
                     revision,
@@ -1334,9 +1629,21 @@ impl App {
                 if used {
                     ui.label(tr("This key combination already has an action."));
                 }
+                if recording {
+                    ui.colored_label(Color32::LIGHT_RED, Self::recording_reservation(d.key));
+                }
                 if !d.key.valid() {
                     ui.label(tr("Use Ctrl, Alt or Super with letters and numbers."));
                 }
+                #[cfg(target_os = "macos")]
+                let approved = if crate::catalog::onboard::local::supports_key(d.key.usage) {
+                    approved
+                } else {
+                    // A saved shortcut from another desktop can still be
+                    // reviewed and reassigned to a local key.
+                    ui.label(tr("This key has no macOS equivalent."));
+                    false
+                };
                 #[cfg(target_os = "linux")]
                 let approved = approved
                     && (!portal
@@ -1355,6 +1662,7 @@ impl App {
                             && approved
                             && d.key.valid()
                             && !used
+                            && !recording
                             && d.action.is_some(),
                     ) && let Some(a) = &d.action
                     {
@@ -1382,6 +1690,7 @@ impl App {
                     .flat_map(|mods| (104..=115).map(move |usage| Chord { mods, usage }))
                     .find(|k| {
                         crate::catalog::onboard::local::supports_key(k.usage)
+                            && !reserved.contains(&Some(*k))
                             && !next.iter().any(|l| l.conflicts(*k, false))
                     })
                     .unwrap_or(Chord { usage: 58, mods: 7 });
@@ -1393,9 +1702,8 @@ impl App {
                 });
             }
         });
-        if next != self.global_links() && Link::valid(&next) {
+        if next != self.global_links() && Link::valid(&next) && self.save_global_links(next) {
             self.shortcuts.sequences.clear();
-            self.save_global_links(next);
         }
     }
 }
@@ -1423,7 +1731,7 @@ impl Destination {
     fn portal_kind(&self) -> Option<crate::hotkeys::wayland::Kind> {
         use crate::hotkeys::wayland::Kind;
         match self {
-            Self::Macro { .. } => Some(Kind::Macro),
+            Self::Macro { .. } | Self::HorizontalScroll { .. } => Some(Kind::Macro),
             Self::Profile { .. } | Self::Cycle { .. } => Some(Kind::Profile),
             _ if self.lighting_only() => Some(Kind::Lighting),
             _ => None,
@@ -1492,6 +1800,111 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_enabled_shortcut_cannot_take_the_record_key_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let link = Link {
+            chord: key,
+            action: Destination::Cycle {
+                model: WIRED,
+                backward: false,
+            },
+            enabled: true,
+        };
+        let mut first = App::workspace(&ctx);
+        first.test_desktop(&dir);
+        first.editor.record.shortcut = Some(key);
+        first.store_record_settings();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        assert_eq!(app.editor.record.shortcut, Some(key));
+        let path = dir.path().join("desktop.json");
+        let before = std::fs::read(&path).unwrap();
+        assert!(!app.save_global_links(vec![link.clone()]));
+        assert!(
+            app.desk
+                .message
+                .as_ref()
+                .is_some_and(|m| m.contains(&key.label()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(app.global_links().is_empty());
+        let mut disabled = link.clone();
+        disabled.enabled = false;
+        assert!(app.save_global_links(vec![disabled.clone()]));
+        assert!(!app.save_global_links(vec![link.clone()]));
+        assert_eq!(app.global_links(), &[disabled]);
+        for method in [Playback::Held, Playback::Queue] {
+            assert!(!app.save_global_links(vec![Link {
+                action: Destination::Macro {
+                    name: "Example".into(),
+                    revision: [7; 32],
+                    method
+                },
+                ..link.clone()
+            }]));
+        }
+        // A distinct modified chord remains available, except for the
+        // Mouse Button 6 action that registers all modifier combinations.
+        let modified = Chord { mods: 1, ..key };
+        assert!(app.save_global_links(vec![Link {
+            chord: modified,
+            ..link.clone()
+        }]));
+        assert!(app.save_global_links(vec![]));
+        app.editor.record.shortcut = Some(modified);
+        assert!(!app.save_global_links(vec![link.clone()]));
+        app.store_record_settings();
+        assert!(!app.save_global_links(vec![Link {
+            action: Destination::MouseButton6 { model: WIRED },
+            ..link.clone()
+        }]));
+        assert!(app.save_global_links(vec![link]));
+        assert!(app.assigned_shortcut(key));
+        assert!(app.recording_conflict().is_none());
+        assert_eq!(
+            app.shortcut_requests(&ctx, false),
+            (BTreeSet::from([key]), false)
+        );
+        assert_eq!(
+            app.shortcut_requests(&ctx, true),
+            (BTreeSet::from([key]), false)
+        );
+    }
+
+    #[test]
+    fn editor_recording_releases_global_shortcuts_without_losing_saved_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        let chord = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        assert!(app.save_global_links(vec![Link {
+            chord,
+            action: Destination::Cycle {
+                model: WIRED,
+                backward: false,
+            },
+            enabled: true,
+        }]));
+        // Inspect the registration plan only. Never register a real OS key.
+        let keys = BTreeSet::from([chord]);
+        assert_eq!(app.shortcut_requests(&ctx, false), (keys.clone(), false));
+        app.recorder = Some(Recorder::new(0));
+        assert_eq!(app.shortcut_requests(&ctx, false), (BTreeSet::new(), true));
+        assert_eq!(app.shortcut_requests(&ctx, true), (keys.clone(), true));
+        app.recorder = None;
+        assert_eq!(app.shortcut_requests(&ctx, false), (keys, false));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn wayland_device_shortcuts_exclude_launch_text_mouse_and_other_controls() {
@@ -1516,7 +1929,7 @@ mod tests {
         }
     }
     #[test]
-    fn launch_hotkeys_survive_an_unrelated_device_request() {
+    fn desktop_shortcuts_survive_an_unrelated_device_request() {
         let launch = Destination::Launch(Launch::Program {
             file: std::path::PathBuf::from("viewer.exe"),
             revision: [1; 32],
@@ -1525,12 +1938,31 @@ mod tests {
             model: 0xcc,
             backward: false,
         };
+        let combo = Combined {
+            keyboard: Chord { usage: 4, mods: 1 }.binding(),
+            mouse: Binding {
+                value: 1,
+                ..Binding::new(ActionKind::Mouse)
+            },
+        };
+        let block: text::Block = serde_json::from_value(serde_json::json!({
+            "name": "Greeting", "body": "Hello"
+        }))
+        .unwrap();
+        assert!(combo.valid() && block.valid());
         assert!(App::dispatch_ready(&launch, true, false));
         assert!(!launch.device_shortcut());
         assert!(cycle.device_shortcut());
         for independent in [
             launch,
+            Destination::Combined(combo),
+            Destination::Text(block),
+            Destination::Mixer(1),
             Destination::MouseButton6 { model: 0xcc },
+            Destination::HorizontalScroll {
+                model: 0xcc,
+                right: false,
+            },
             Destination::Macro {
                 name: "Tap".into(),
                 revision: [1; 32],
@@ -1539,6 +1971,7 @@ mod tests {
         ] {
             assert!(!independent.must_wait(true, false, false));
             assert!(App::dispatch_ready(&independent, true, false));
+            assert!(App::dispatch_ready(&independent, true, true));
         }
         assert!(cycle.must_wait(true, true, false));
         assert!(cycle.must_wait(false, false, false));

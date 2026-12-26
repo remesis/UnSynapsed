@@ -3,10 +3,13 @@
 //! devices with a known layout and release sequence have dedicated players.
 pub mod adaptive;
 mod ambient;
+pub use ambient::plan as ambient_plan;
 mod cooler;
 pub mod dock;
 mod game;
+mod kraken;
 mod matrix;
+pub use matrix::FrameIssue;
 pub(super) mod nommo;
 mod port;
 mod profile;
@@ -83,12 +86,15 @@ fn addresses(pid: u16) -> impl Iterator<Item = u8> {
         })
 }
 pub fn candidate(pid: u16) -> bool {
-    pid == hanbo::PID || nommo::supported(pid) || addresses(pid).next().is_some()
+    pid == hanbo::PID
+        || pid == kraken::HUB
+        || nommo::supported(pid)
+        || addresses(pid).next().is_some()
 }
 /// Catalog game players still need live zone validation. Dedicated devices
 /// use the worker's current link instead of opening a catalog endpoint.
 pub fn game_candidate(pid: u16) -> bool {
-    candidate(pid) || super::nxp::known(pid)
+    (pid != kraken::HUB && candidate(pid)) || super::nxp::known(pid)
 }
 fn open(pid: u16, routes: &radio::Routes) -> Result<Link> {
     ensure!(candidate(pid), "No Chroma discovery endpoint");
@@ -96,12 +102,30 @@ fn open(pid: u16, routes: &radio::Routes) -> Result<Link> {
 }
 
 impl Panel {
+    #[cfg(feature = "test-support")]
+    pub fn static_sample(pid: u16, id: u8) -> Self {
+        let region = Region {
+            tx: addresses(pid).next().unwrap(),
+            id,
+            mask: 2,
+        };
+        Self {
+            pid,
+            receiver: None,
+            zones: [(id, region)].into(),
+            map: None,
+            wiring: None,
+        }
+    }
     pub fn probe(pid: u16, routes: &radio::Routes) -> Result<Self> {
         if pid == hanbo::PID {
             hanbo::Lights::open(None)?;
             return Ok(cooler::panel());
         }
         let mut l = open(pid, routes)?;
+        if pid == kraken::HUB {
+            return kraken::probe(&mut l, routes);
+        }
         if nommo::supported(pid) {
             return nommo::probe(&mut l, routes);
         }
@@ -175,7 +199,10 @@ impl Panel {
             .ok()
     }
     pub fn lighting_map(&self) -> Option<(u8, bool)> {
-        self.map.as_ref().map(|m| (m.id, m.frames))
+        self.map.as_ref().map(|m| (m.id, m.frames.is_ok()))
+    }
+    pub fn frame_check(&self) -> Result<(), FrameIssue> {
+        self.map.as_ref().ok_or(FrameIssue::UnknownLayout)?.frames
     }
     pub fn labels(&self) -> impl Iterator<Item = (u8, &'static str)> + '_ {
         self.zones.values().map(|r| {
@@ -183,6 +210,8 @@ impl Panel {
                 r.id,
                 if self.pid == hanbo::PID {
                     cooler::label(r.id)
+                } else if self.pid == kraken::HUB {
+                    "Headset"
                 } else if nommo::supported(self.pid) {
                     nommo::label(r.id)
                 } else {
@@ -333,6 +362,19 @@ impl Zone {
         Ok(())
     }
 }
+fn preset_rgb(l: Light, now: Duration) -> Result<[u8; 3]> {
+    let time = now.as_secs_f32();
+    Ok(match l.effect {
+        0 => [0; 3],
+        1 => l.rgb,
+        2 if !l.random => l
+            .rgb
+            .map(|v| (v as f32 * (0.5 + 0.5 * (time * std::f32::consts::PI).cos())).round() as u8),
+        3 => crate::studio::rainbow(time / 9.),
+        _ => bail!("Choose a supported Studio effect"),
+    })
+}
+
 // Frame-only accessories render the preset in software and dim the RGB
 // values directly. Keep their persistent brightness entirely independent.
 fn pixel(
@@ -344,19 +386,7 @@ fn pixel(
 ) -> Result<[u8; 3]> {
     let (color, level) = match program {
         Program::Catalog(_) | Program::Zones(_) => bail!("Use a supported pixel effect"),
-        Program::Preset(l) => {
-            let time = now.as_secs_f32();
-            let rgb = match l.effect {
-                0 => [0; 3],
-                1 => l.rgb,
-                2 if !l.random => l.rgb.map(|v| {
-                    (v as f32 * (0.5 + 0.5 * (time * std::f32::consts::PI).cos())).round() as u8
-                }),
-                3 => crate::studio::rainbow(time / 9.),
-                _ => bail!("Choose a supported Studio effect"),
-            };
-            (rgb, l.brightness())
-        }
+        Program::Preset(l) => (preset_rgb(*l, now)?, l.brightness()),
         Program::Layers(t) => (
             t.pixel(
                 (now.as_millis() % u128::from(t.length)) as u32,
@@ -383,6 +413,7 @@ struct Player {
     ambient: ambient::Ambient,
     stream: Option<matrix::Stream>,
     nommo: Option<nommo::Stream>,
+    kraken: Option<kraken::Stream>,
     game: Option<game::Layer>,
 }
 impl Player {
@@ -411,13 +442,17 @@ impl Player {
         program: Program,
         prior: Option<&Self>,
     ) -> Result<Self> {
-        let (mut fresh, key, original, nommo) = if nommo::supported(link.pid) {
+        let (mut fresh, key, original, nommo, kraken) = if link.pid == kraken::HUB {
+            ensure!(group.token != 0, "Unexpected headset lighting target");
+            let (panel, stream) = kraken::prepare(&mut link, routes, prior)?;
+            (panel, Profile(None), BTreeMap::new(), None, Some(stream))
+        } else if nommo::supported(link.pid) {
             let (panel, stream) = nommo::prepare(&mut link, routes, prior)?;
-            (panel, Profile(None), BTreeMap::new(), Some(stream))
+            (panel, Profile(None), BTreeMap::new(), Some(stream), None)
         } else {
             let (panel, key, original) =
                 Panel::capture_playing(&mut link, routes, prior.map(|p| &p.zones))?;
-            (panel, key, original, None)
+            (panel, key, original, None, None)
         };
         if let Some(w) = &panel.wiring {
             w.validate(fresh.pid)?;
@@ -433,9 +468,9 @@ impl Player {
         if let Some(old) = prior {
             old.check_previous(&fresh, &key, &original)?;
         }
-        // Nommo exposes two render targets but no readable hardware
-        // effects. Never ask the generic zone player to own those regions.
-        let stream = if nommo.is_some() {
+        // The speaker and headset targets have dedicated frame protocols.
+        // Never let the generic zone player own those regions.
+        let stream = if nommo.is_some() || kraken.is_some() {
             fresh.zones.clear();
             None
         } else {
@@ -474,19 +509,22 @@ impl Player {
             ambient: Default::default(),
             stream,
             nommo,
+            kraken,
             game: None,
             verified: Instant::now(),
             scale: 100,
         })
     }
     fn frame(&mut self) -> Result<()> {
+        self.frame_in(&mut ambient::Batch::default())
+    }
+    fn frame_in(&mut self, batch: &mut ambient::Batch) -> Result<()> {
         let full = self.verified.elapsed() >= Duration::from_secs(1);
         self.key.check(&mut self.link, full)?;
         if full {
             self.verified = Instant::now();
         }
         if self.game.is_some() {
-            #[cfg(target_os = "linux")]
             self.ambient.interrupt();
             return self.game_frame(full);
         }
@@ -496,12 +534,21 @@ impl Player {
             .map(meter::Meter::peak)
             .transpose()?
             .unwrap_or(0.);
-        #[cfg(target_os = "linux")]
         if self.scale == 0 {
             self.ambient.interrupt();
         }
-        if !self.ambient.refresh(&mut self.program)? {
+        if !self.ambient.refresh(&mut self.program, self.token, batch)? {
             return Ok(());
+        }
+        if let Some(s) = &mut self.kraken {
+            return s.show(
+                &mut self.link,
+                &self.program,
+                self.start.elapsed(),
+                peak,
+                self.scale,
+                full,
+            );
         }
         if let Some(s) = &mut self.nommo {
             let rgb = nommo::render(
@@ -515,7 +562,8 @@ impl Player {
         }
         let elapsed = self.start.elapsed().as_millis();
         if let (Some(stream), Program::Layers(t)) = (&mut self.stream, &self.program) {
-            let data = stream.render(t, (elapsed % u128::from(t.length)) as u32, peak)?;
+            let mut data = stream.render(t, (elapsed % u128::from(t.length)) as u32, peak)?;
+            ambient::adjust(t, &mut data);
             let raw = ((u16::from(t.level) * 255 + 50) / 100) as u8;
             let level = matrix::Levels {
                 override_level: (!t.layers.iter().any(|l| l.quick.is_some())).then_some(raw),
@@ -539,12 +587,17 @@ impl Player {
                     t.native_reactive()
                         .context("Reactive needs a compatible keyboard layout")?,
                 ),
-                Program::Layers(t) => Frame::from_light(Light {
-                    effect: 1,
-                    level: t.level,
-                    rgb: t.sample((elapsed % u128::from(t.length)) as u32, id, i, None, peak)?,
-                    ..Default::default()
-                }),
+                Program::Layers(t) => {
+                    let mut rgb =
+                        t.sample((elapsed % u128::from(t.length)) as u32, id, i, None, peak)?;
+                    ambient::adjust(t, &mut rgb);
+                    Frame::from_light(Light {
+                        effect: 1,
+                        level: t.level,
+                        rgb,
+                        ..Default::default()
+                    })
+                }
             };
             if matches!(&self.program,Program::Layers(t) if t.layers.iter().any(|l|l.quick.is_some()))
             {
@@ -563,6 +616,9 @@ impl Player {
         #[cfg(target_os = "linux")]
         self.ambient.interrupt();
         self.key.check(&mut self.link, true)?;
+        if let Some(s) = self.kraken.take() {
+            return s.stop(&mut self.link);
+        }
         if let Some(s) = self.nommo.take() {
             return s.stop(&mut self.link);
         }
@@ -612,6 +668,9 @@ impl Bank {
         if player.nommo.is_some() {
             return nommo::probe(&mut player.link, routes);
         }
+        if player.kraken.is_some() {
+            return kraken::probe(&mut player.link, routes);
+        }
         let (panel, key, frames) =
             Panel::capture_playing(&mut player.link, routes, Some(&player.zones))?;
         player.check_previous(&panel, &key, &frames)?;
@@ -622,6 +681,15 @@ impl Bank {
         self.0.clear();
         if let Some(mut cooler) = self.1.take() {
             cooler.relinquish();
+        }
+    }
+    /// Stop sampling before a game or dimmer is released. Either cleanup
+    /// can fail before the player is removed, or render another frame.
+    pub fn interrupt_ambient(&mut self, token: u64, only: Option<Output>) {
+        for (&target, p) in &mut self.0 {
+            if p.token == token && only.is_none_or(|t| t == target) {
+                p.ambient.interrupt();
+            }
         }
     }
     pub fn tokens(&self) -> impl Iterator<Item = (Output, u64)> + '_ {
@@ -636,6 +704,7 @@ impl Bank {
             || self.0.values().any(|p| {
                 p.game.is_some()
                     || p.nommo.is_some()
+                    || p.kraken.is_some()
                     || p.stream.is_some()
                     || matches!(&p.program, Program::Layers(t) if !t.reactive())
             })
@@ -717,6 +786,7 @@ impl Bank {
             })?;
             next.insert(target, p);
         }
+        let mut batch = ambient::Batch::default();
         for (t, mut player) in next {
             let attempt = (|| {
                 if let Some(mut old) = self.0.remove(&t) {
@@ -725,9 +795,12 @@ impl Bank {
                         // prepare transferred the checked mode and release duty.
                         old.nommo = None;
                     }
+                    if player.kraken.is_some() {
+                        old.kraken = None;
+                    }
                     old.restore()?;
                 }
-                player.frame()
+                player.frame_in(&mut batch)
             })();
             if let Err(e) = attempt {
                 let own = player.restore();
@@ -787,7 +860,8 @@ impl Bank {
             restore_failure = l.stop().err();
             self.1 = None;
         }
-        for (_, p) in self.0.extract_if(.., |t, p| match p.frame() {
+        let mut batch = ambient::Batch::default();
+        for (_, p) in self.0.extract_if(.., |t, p| match p.frame_in(&mut batch) {
             Ok(()) => {
                 #[cfg(target_os = "linux")]
                 if error.is_none() {

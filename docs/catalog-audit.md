@@ -13,21 +13,50 @@ Search for a model in **UnSynapsed → Devices & Modules** and choose the connec
 
 ## Coverage
 
-The December 2026 dashboard contains 336 models. On Windows, **333 models have a setting write or pairing path**. Two more use separate commands. The Wireless Control Pod can enter pairing or Audio mode, and the PWM PC Fan Controller can start or restore a fan program. Product 02A8 has identification metadata only.
+The December 2026 Synapse dashboard lists 336 models. On Windows and Linux, **332 models have a setting write or pairing path**. Three more have separate actions. The Wireless Control Pod can enter pairing or Audio mode, the PWM PC Fan Controller can start or restore a fan program and the Seiren Emote can drive its display. Select the [separate USB audio connection](usb-audio.md#seiren-emote) for the microphone. Product 02A8 has identification metadata only.
 
-On Linux, the compiled inventory includes 328 models with a setting write or pairing path and two with separate commands. Six have no hardware route on this platform. In addition to 02A8, these are USB Sound Card (0529), Seiren V2 Pro (0542), Seiren V2 X (0543), Hammerhead V3 (058C) and Seiren Emote (0F1B). These counts describe the software. Physical testing depends on the device, connection and host.
+Run `UnSynapsed --audit-catalog` for an offline JSON inventory. It opens neither hardware nor personal profiles. Check `platform` and the exact connection under `models`. The 336 models have 489 unambiguous connections. In the Windows and Linux inventories, 404 expose a write or pairing command, 11 offer readings or separate actions only and 74 have no hardware path. A connection still needs the right firmware, permissions and a matching response from the device.
 
-Run `UnSynapsed --audit-catalog` for an offline JSON inventory. This command opens neither hardware nor personal profiles. Check `platform` and the exact connection under `models`. Of 487 unambiguous Windows connections, 403 expose a write or pairing command, 10 expose readings without a standard setting write and 74 lack a hardware path. A model can appear on several connections.
+The [catalog](../devices/catalog.tsv) has a further 174 entries, including four shared or generic IDs. These include [classic keyboards and mice](legacy-usb.md), [USB audio devices](usb-audio.md), [controllers](controller-input.md) and [case lighting](case-lighting.md). Local assignments, operating system volume controls and input tests are separate from firmware support.
 
-`writable` counts setting writes and pairing. `read_only` lists individual readings and may coexist with writes. `separate_actions` lists other operations, including mode changes and fan sessions. `acknowledgment_only` flags writes without a value readback. The broader count in `models_with_commands_including_sessions` includes the two models with separate commands. `shared_ids` lists ambiguous identifiers. Check live availability before editing.
+`writable` counts setting writes and pairing. `read_only` lists individual readings and may coexist with writes. `separate_actions` lists other operations, including mode changes and fan sessions. `acknowledgment_only` flags writes without a value readback. `models_with_commands_including_sessions` also counts models whose only commands are separate actions. `shared_ids` lists ambiguous identifiers. Check live availability before editing.
 
 `chroma_game_candidate` means the connection has a [game lighting](guide.md#game-lighting) route. The device must still expose usable lighting zones. On Linux, `pipewire_app_audio` lists the [temporary playback and microphone routes](controls.md#linux-audio-for-other-apps) offered on that connection. The inventory never starts a session.
 
 For [Snap Tap](guide.md#snap-tap), check `snap_tap` on the exact connection. `firmware` means the app can read and edit a device table if the installed firmware supports it. `software` means reviewed pairs work while a linked game has focus. Linux requires a local X11 session for software pairs. The top-level `legacy_software_snap_tap` list covers older connection IDs from `--catalog` outside the dashboard counts. An explicit `null` means that connection has no compiled Snap Tap backend. Older releases may omit both fields; this does not establish support or lack of support. These fields describe compiled capabilities, not live device readings or successful hardware tests.
 
+The `additional_connections` list covers historical and ambiguous IDs separately. Its `desktop_inputs` are local profile triggers, `system_audio` uses the operating system mixer and `input_test` indicates a controller test without an editor. You can use `has_controls` to match the **With controls** filter. A dashboard connection can also list separate USB components under `component_ids`. These are search references only.
+
+### Additional USB functions
+
+A USB device can have several IDs. Search for any of the following in the app or on the catalog site. The result points to the connection with controls. The app never redirects a command to another ID or marks a device online based on a component. Use `--inventory` to see which IDs the operating system exposes.
+
+| Product | Component IDs | ID required for controls |
+| --- | --- | --- |
+| [Ripsaw HD](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/MSI/MS-7/MS-7A38/C8AF69BCB282/UBUNTU-22.04/5.15.0-27-GENERIC/X86_64/C4F91167BB) | `0D01` capture, `0D02` audio | `0D03` |
+| [Base Station V2 Chroma](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/MSI/MS-7/MS-7C37/467F0880C45E/DEBIAN-11-UPDATES/5.18.0-4-AMD64/X86_64/611D7B9001) | `48F0` secondary HID | `0F20` |
+| [Thunderbolt 4 Dock](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Notebook/Razer/Blade/Blade 15 Base Model - RZ09-0410/83602EE35FAE/UBUNTU-20.04/5.13.0-28-GENERIC/X86_64/97C6DED28D) | `0F2F`, `0F30` hubs and `122E` billboard. The [Mercury edition](https://github.com/openrazer/openrazer/issues/2327) also has these IDs. | `0F21` on Chroma |
+| [Thunderbolt 5 Dock Chroma](https://github.com/openrazer/openrazer/issues/2631) | `0F53` billboard | `0F52` |
+| [Monitor Stand Chroma](https://github.com/openrazer/openrazer/issues/2648) | `0F69` billboard | `0F59` |
+
+The original [Ripsaw](https://github.com/openrazer/openrazer/issues/156) (`0D00`) and the [Unify Dongle](https://github.com/openrazer/openrazer/issues/2135) (`00FD`) have identification only. The generic dongle ID alone cannot identify or pair a mouse or keyboard. The original Ripsaw needs its own capture software.
+
+Three more USB connections support identification only.
+
+- Synapse 2 device records 3840 and 3841 identify the Lenovo ideacentre Y900 RE (`0F00`) and Y27g RE (`0F01`). [Razer lists one ChromaLink channel for each](https://developer.razer.com/works-with-chroma/razer-chroma-led-profiles/). That channel describes a color target. It does not specify the USB command to change it. The monitor is separate from the Raptor display controls.
+- The OSVR HDK (`0B00`) can appear as a [USB serial device](https://browse.dgit.debian.org/xr-hardware.git/tree/70-xrhardware.rules). UnSynapsed leaves tracking and display control to the VR software.
+
+### Kraken Kitty Edition lighting
+
+The original Kraken Kitty Edition has [two USB functions](<https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/Gigabyte%20Technology/B450/B450%20AORUS%20PRO/EB66C985D70B/MANJARO-21.3.7/5.15.60-1-MANJARO/X86_64/37695EB7E5>). The audio controls and Cosplay mode use `0521`. For live effects or Studio, choose **Kraken Kitty Edition (Chroma Control)**, `0F19`. The app addresses each controller independently. With more than one headset attached, select the intended unit. A shared product name cannot identify the matching audio interface.
+
+- Razer’s [HID class package](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=707093fe-5377-4fc2-9d9f-381293199543) lists `0F19` on interface 1. Synapse product 1313 selects a separate Chroma interface, product 3865, and opens the 2.5 protocol there. The Thunderbolt 4 Dock Chroma (`0F21`) uses a different route.
+- The [USB collection](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerControllerDetect.cpp) and [lighting map](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerDevices.cpp) identify usage `01:03`, transaction `1F` and one row of four lights. The [extended frame format](https://github.com/openrazer/openrazer/blob/master/driver/razeraccessory_driver.c) uses the live all-regions selector, a 12-byte custom effect request and a 17-byte row. Studio displays the four lights in device order.
+- Require one live RGB logo or backlight and intersect its reported effects with the [known firmware effects](https://github.com/openrazer/openrazer/issues/1520#issuecomment-859336911). A two-cell logo matching the Synapse 3 `PID0f19` logo template can use quick effects only. A second region, another matrix size or an unreadable current mode prevents takeover. [Simulated checks](../crates/engine/src/catalog/scenes/matrix/legacy.rs) cover layout changes and restoration. Physical verification is still open.
+
 ## Onboard profiles
 
-The [memory registry](../devices/onboard.tsv) covers every model. The [guide](guide.md#storing-profiles-on-the-device) explains how to review, save and switch profiles. The following counts describe implemented routes. Physical testing of standalone switching was limited to the Naga V3 Pro through the Mouse Dock V2 Pro.
+The [memory registry](../devices/onboard.tsv) covers every dashboard model. The [guide](guide.md#storing-profiles-on-the-device) explains how to review, save and switch profiles. The following counts describe implemented routes. Physical testing of standalone switching was limited to the Naga V3 Pro through the Mouse Dock V2 Pro.
 
 | Device family | One slot | Multiple slots |
 | --- | ---: | ---: |
@@ -38,6 +67,10 @@ The [memory registry](../devices/onboard.tsv) covers every model. The [guide](gu
 | **Total** | **35** | **81** |
 
 For controllers with `onboard.reported_slots_only`, the slot count is an upper bound. Saving and activation require an ID from the connected controller.
+
+On BlackWidow Elite (0228) and DeathStalker V2 (0295), the USB mode query can return one byte. Synapse products 552 and 661 (modules 2592 and 6737) check the mode and send two bytes when switching modes. Onboard review and temporary media controls on direct USB accept only normal (0) or driver (3) with a missing or zero parameter. A change in reply length invalidates the review or temporary session and prevents a restore on the changed route. Studio keeps the exact reply for the session and leaves the mode unchanged.
+
+BlackWidow V4 Pro (028D) reports capacity (`05/8A`), occupied count (`05/80`) and an ID list with its own length (`05/81`). Product 653's Synapse middleware reads the advertised list and uses only its occupied prefix. Tests simulate a padded list shorter than capacity, verify the entire reply twice and reject empty, ambiguous or changing directories. These are simulated replies, with no physical capture of the reported count error.
 
 Of the 81 multi-slot models, 56 expose programmable navigation and 79 advertise a physical switching mechanism. These groups overlap. In `onboard.navigation`, U/D means cycle up/down, N/P means next/previous and S means a specific slot. A dash means no verified programmable navigation. `profile_route` identifies how a connection accesses storage. Bluetooth supports reading slots on 12 connections and choosing an existing slot on four. A supported dock can address its paired mouse. The catalog identifies 76 models with onboard macro storage, subject to action, size and connection limits.
 
@@ -106,7 +139,7 @@ The controller editor also handles per-side deadzone, clutch, circularity and tr
 | Speaker | 13 | 13 | 0 | 0 |
 | Mouse mat | 8 | 8 | 0 | 0 |
 | Gamepad | 8 | 8 | 0 | 0 |
-| Microphone | 7 | 7 | 0 | 0 |
+| Microphone | 7 | 6 | 1 | 0 |
 | Camera | 7 | 7 | 0 | 0 |
 | Earbuds | 5 | 5 | 0 | 0 |
 | Keypad | 3 | 3 | 0 | 0 |
@@ -129,23 +162,53 @@ The controller editor also handles per-side deadzone, clutch, circularity and tr
 | Liquid controller | 1 | 1 | 0 | 0 |
 | Fan controller | 1 | 0 | 1 | 0 |
 | Arcade controller | 1 | 1 | 0 | 0 |
-| **Total** | **336** | **333** | **2** | **1** |
+| **Total** | **336** | **332** | **3** | **1** |
 
 ## What was checked
 
 - Checked the USB routing keys in all 335 available middleware modules. They combine vendor, product and device container. The desktop app groups physical interfaces using Windows containers, Linux USB parents or macOS USB registry entries. Tests cover repeated interface records, two devices with a common ID, disconnects and stale requests. These checks do not establish physical compatibility for every model.
+- Ornata Chroma (021E), BlackWidow Lite (0235), BlackWidow Essential (0237) and Cynosa V2 (025E) use interface 2 on Windows and retain interface 1 on Linux and macOS. Each Synapse device manifest specifies `claimInterface: 2` for `rzDevice25`. The Ornata and Cynosa lighting manifests independently specify the same interface.
 - Compared all 485 dashboard connection IDs to the catalog. Cross-checked the 335 available device pages and middleware manifests against local input layouts, panel fields, controls and art. Product 02A8 lacks source metadata, a usable page, a protocol and artwork. It stays identification-only.
+- Checked [battery reads](../crates/engine/src/catalog/battery.rs) against Synapse products 117/2594 and 574/2595 (Turret), 716 (BlackWidow V4 Low-profile HyperSpeed) and 717 (Joro). Simulations cover USB IDs 0075, 0A22, 023E, 0A23 and 02CC and keyboard receiver IDs 02C9 and 02DA. Both charging status and level must echo battery selector zero. Shared Turret IDs 0904 and 0A21 stay identification-only.
+- Verified the four-byte firmware query (`00/87`) for Mouse Dock Chroma (007E), both Turret keyboards (023E, 0A23), Firefly V2 (0C04), Charging Pad Chroma (0F26), Monitor Stand Chroma (0F59), Handheld Dock Chroma (0F5C) and Base Station V3 Chroma (0F6A). Each device's USB middleware calls `getExtendedFirmwareVersion`. The check requires a direct connection.
+- Compared [491 multi-row keyboard layouts on 47 models](keyboard-lighting.md) with the Synapse lighting manifests. BlackWidow Elite (0228) and Huntsman V2 (026C) both use six rows of 22 LEDs in the US wire format, even though the Elite drawing spans seven rows. The Blade 16 (029F) capture reports rows first in `0F/80`. Studio accepts either order for a single RGB keyboard backlight matching the selected edition. It still requires custom effect 8 in `0F/81`. Tests simulate both keyboards and check all six volatile `0F/03` rows and restoration.
+- The [Mamba TE](https://apps.razer.com/synapse/lighting-engine/manifest/DeviceManifest_70_0.json) (0046) and [Firefly Hard Edition](https://apps.razer.com/synapse/lighting-engine/manifest/DeviceManifest_3072_0.json) (0C00) use `rzDevice25Legacy` on USB interface 0. Synapse encodes Static, Breathing, Spectrum Cycling, Wave and Reactive as one `03/0A` command. OpenRazer's [mouse reports](https://github.com/openrazer/openrazer/blob/master/driver/razermouse_driver.c) use transaction FF except 3F for Breathing. Its [Firefly reports](https://github.com/openrazer/openrazer/blob/master/driver/razeraccessory_driver.c) use 3F except FF for Reactive. Simulations check each combination, the unchanged `03/83` backlight 5 and one attempt after explicit review. The previous effect has no verified reader. These presets stay outside Studio, automatic restoration and onboard profiles.
+- [Naga Hex V2](https://apps.razer.com/synapse/lighting-engine/manifest/DeviceManifest_80_0.json) (0050) and [Naga Chroma](https://apps.razer.com/synapse/lighting-engine/manifest/DeviceManifest_83_0.json) (0053) use `rzDevice25LegacyNoBrightness`. Their Synapse preset path also sends `03/0D` with selector 1. [OpenRGB's device table](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerDevices.cpp) specifies standard (0050) and linear (0053) matrices with transaction 3F. Its [controller](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerController/RazerController.cpp) sends standalone `03/0A` reports for Static, Breathing and Spectrum Cycling on both types. Only these whole-mouse effects are enabled after rechecking `03/83` LEDs 4, 1 and 5 (transaction 3F on 0050, FF on 0053). No `03/0D`, device mode, selector, brightness or profile changes are sent. Reactive lacks a matching standalone report. Simulations cover missing, duplicate and stale reads.
+- [DeathAdder Elite](https://apps.razer.com/synapse/lighting-engine/manifest/DeviceManifest_92_0.json) (005C) has two one-cell RGB regions, wheel 1 and logo 4. [OpenRGB's device table](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerDevices.cpp) and [reports](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerController/RazerController.cpp) confirm the extended matrix, transaction 3F and volatile storage 0. [OpenRazer](https://github.com/openrazer/openrazer/blob/master/driver/razermouse_driver.c) also exposes effects separately on each LED. The direct USB editor requires both brightness readings, exact `0F/80` geometry, `0F/81` support and canonical `0F/82` readback for both zones. Simulations cover a single `0F/02` edit, checking the other zone and both levels, restoring the previous color, a lost reply and a changed peer. No Studio frames, automatic replay or saved device settings are added. Physical firmware compatibility still needs confirmation.
 - Checked field ranges and options, input identities, tabs and panel coverage. The layout registry has 11,096 logical inputs across 213 models. The settings registry describes 5,757 fields across 332 models. A logical key can lack a writable switch ID, and a panel may depend on a live reading.
+- Checked the 12 wired keyboard routes with `analogKeyboardV3` against their Synapse `rzDevice25` modules. The Huntsman V3 Pro family (02A6, 02A7, 02B0) specifies USB interface 3. Simulated reads verify 102, 82 and 59 editable switches respectively. The diagnostic uses the editor's existing slot and key checks for 15 actuation records (`02/99`) or 13 Rapid Trigger records (`02/9A`) per full request and a separate Continuous Rapid Trigger flag (`02/A0`).
 - The connection records distinguish generic fields matched to a hardware control from the remaining profile fields. Matching uses the editor's group and visibility rules. Special editors, dynamic zones and host effects require separate checks. A match does not prove a write or readback. On a dedicated dock connection, the DPI, mapped buttons and polling fields refer to the paired mouse identified by the route. The generic field lists exclude the dedicated V3 and dock routes.
 - Parsed 335 factory templates. The compiled importer recognizes 324 models, including two with dedicated editors. Coverage varies by setting. The connections for 00B3, 00CF, 02A8, 0301, 0542, 056A, 057C, 0D06, 0D09, 0F1B, 0F45 and 1022 have no device profile importer. Check `import` for each connection.
 - [Check your migration](guide.md#first-launch) against your own profiles. Defaults alone cannot establish that a user’s custom actions, layers, timing and firmware settings will transfer.
+- Kitsune PC mode (`1013`) uses SagePC on interface 2 with report 4. All seven editions describe a single strip of 32 LEDs. Synapse reads the first reported region on selector 1 and changes brightness with region 0. UnSynapsed requires one matching RGB strip and verifies its level after the change. Other controllers and any unexpected region list are excluded.
+
+### Compare local manifests
+
+Use `UnSynapsed --check-catalog path/to/AvailableDevices.json` to check the dashboard IDs alone. To review device metadata offline, keep each capture in its original directory structure under a separate root.
+
+- `dashboard/AvailableDevices.json` lists the products and connections.
+- `products/{model}/mw/manifest.json` lists editions, firmware guidance and resource checksums.
+- `products/{model}/mw/lighting-manifests/DeviceManifest_{pid}_{edition}.json` takes precedence over the copy under `lighting-engine/manifest/`. All three numbers in these paths are decimal.
+
+From the repo root, run the following with Python 3.10 or newer. Omit `--baseline previous` for a single capture.
+
+```sh
+python -IB tools/check_manifests.py current --baseline previous
+```
+
+The report prints model and connection IDs in hex, followed by the decimal edition for lighting records. Review `?` findings such as shared firmware guides, conflicting product IDs and frame dimensions. A file can describe unused rows or share a layout with another edition. `+`, `-` and `~` mark added, missing and changed records in the supplied files. Compare captures of equal scope before treating a missing file as a removal.
+
+The tool reads local JSON and the repo's catalog and lighting tables. It never follows links, runs packages or enables controls. Use `python -IB -m unittest discover -s tools` to test it.
 
 ## Discrepancies and limits
 
+- Synapse middleware for products 3858 and 3880 identifies the Raptor 27 inputs in HDMI, DisplayPort and USB-C order. The dashboard omits RZR1400 and RZR1401 on the original model. All six EDID codes are identification only. The [display driver](../crates/engine/src/catalog/display.rs) routes a matching panel to 0F12 or 0F28. Only those main entries can address a USB lighting stand.
 - The generic stage editor supports adding and removing stages on 66 mouse models across 96 connections, in addition to the dedicated mouse editor. Writes require a valid live table. The DeathAdder V3 Pro entries 00B6/00B7 and 00C2/00C3 use 30,000 DPI.
 - The captured UI and device middleware disagree on maximum DPI for 00C4 (26,000 vs 20,000), minimum DPI for 009C (200 vs 100) and independent axes for 005C, 0065, 0073 and 0096. The editor follows the captured UI. These require hardware confirmation. Stage validation checks the model's range, increment and axis rules.
-- 17 layouts included extra default keys or mouse labels without a corresponding physical input. These are excluded from the input map. 0069 remains a distinct model. The product configuration identifies 00B5 as Bluetooth and 00B4 as the receiver. The additional IDs 0A62, 0A6D, 0F6E and 1020 are Bluetooth aliases. Shared IDs 0904, 0A21 and 0A65 have no automatic write target.
+- 17 layouts included extra default keys or mouse labels without a corresponding physical input. These are excluded from the input map. 0069 remains a distinct model. The product configuration identifies 00B5 as Bluetooth and 00B4 as the receiver. The additional IDs 0A62, 0A6D, 0F6E and 1020 are Bluetooth aliases. Shared or generic IDs 00FD, 0904, 0A21 and 0A65 have no automatic write target.
 - Three factory defaults conflict with the captured editor and are skipped. Atheris (0062) supplies 30% for a 3–10% battery setting. BlackWidow Essential (0237) and Core X V2 (0F51) supply Spectrum where the captured editor offers static and breathing. Other supported fields can still import.
+- The [Mamba Tournament Edition (0046)](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/MSI/MS/MS-7693/46D7F1FE2CE4/UBUNTU-20.04/5.4.0-31-GENERIC/X86_64/7F19BEE683) and [DeathAdder Elite (005C)](https://github.com/linuxhw/LsUSB/blob/3b1ee387e93df2a09ebc82df7a3cd0b2298a5265/Desktop/MSI/MS/MS-7821/4AC7776BF4B8/GENTOO/5.9.0-RC3/X86_64/E86BF6DFB8) USB descriptors show a 16-byte interrupt endpoint on interface 1. Their Synapse modules use private report 4 with codes 32 and 33 for the DPI buttons. On Windows, the [HID input buffer](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps) can be larger than an individual report. Tests cover both the declared array and a 16-byte buffer with zero padding. These endpoint sizes alone do not establish the actual array width on either mouse.
+- The Naga V2 Pro mapping path uses the requested layer as in the model 167 Synapse module (`02/8C`, ten bytes). Two wired captures each returned mode zero on all 180 reads across the live bank and two saved slots, including buttons with distinct Standard and HyperShift actions. The tests exercise these patterns with synthetic assignments. Verification on the included receiver and compatible docks is simulated.
 - Hardware checks were limited to the two Nagas and Mouse Dock V2 Pro. V2 standard tracking was read on a wired mouse. Asymmetric configuration replies and both V2 calibration write modes still require physical verification. The broader audit is a comparison of data and code, with simulated protocol tests. Physical pairing, Wi-Fi provisioning, other devices and the new hardware writes need independent device testing. Saving a listed local assignment opts that control into playback. Bluetooth control requires a supported, connected device. The app uses WinRT on Windows, BlueZ on Linux and Core Bluetooth on macOS. Firmware checks are manual. UnSynapsed does not use a Razer account or flash firmware.
 
 ## Selected hardware paths

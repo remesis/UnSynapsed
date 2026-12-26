@@ -1,5 +1,6 @@
 //! Layered lighting. The editor, game links and live effects all sample the
 //! same timeline. No HID requests or configuration I/O occur in this module.
+pub mod ambient;
 mod layers;
 mod motion;
 mod reactive;
@@ -127,6 +128,9 @@ pub struct Layer {
     /// Temporary device effects are constructed by an explicit gesture, never deserialized.
     #[serde(skip)]
     pub quick: Option<quick::Live>,
+    /// Live output colors are private to the rendering worker.
+    #[serde(skip)]
+    pub(crate) projection: Option<ambient::Projection>,
     pub visible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<Folder>,
@@ -155,6 +159,7 @@ impl Layer {
             name: kind.label().into(),
             kind,
             quick: None,
+            projection: None,
             visible: true,
             folder: None,
             target: None,
@@ -416,6 +421,11 @@ impl Timeline {
             let x = (x as f32 - layout.size[0] as f32 * cx as f32 / 1000.) / 4096.;
             let y = (y as f32 - layout.size[1] as f32 * cy as f32 / 1000.) / 4096.;
             let next = match l.kind {
+                Kind::Static if l.projection.is_some() => l
+                    .projection
+                    .as_ref()
+                    .and_then(|map| map.color(cell.id))
+                    .unwrap_or_else(|| l.gradient(0)),
                 Kind::Wheel => l.spectrum(p - y.atan2(x) / std::f32::consts::TAU),
                 Kind::Wave | Kind::Tidal => {
                     let (s, c) = (l.angle as f32).to_radians().sin_cos();

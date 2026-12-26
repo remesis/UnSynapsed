@@ -240,7 +240,7 @@ impl Program {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     pub dedicated: Option<(u16, u8)>,
-    pub products: BTreeMap<u16, Option<u8>>,
+    pub products: BTreeMap<u16, (crate::catalog::units::Unit, Option<u8>)>,
 }
 impl Targets {
     pub fn is_empty(&self) -> bool {

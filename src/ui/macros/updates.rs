@@ -235,13 +235,16 @@ impl App {
                 if !unchanged {
                     ui.label(tr("The device or profile changed. Review it again."));
                 }
-                let blocked = self.hardware.lighting_disabled && review.settings.has_lighting();
-                if blocked {
-                    caption(ui, tr("This update includes lighting. Enable Manage device lighting in Settings to save it to the device."));
+                let warning = self.hardware.lighting_save_warning(
+                    p.pid,
+                    tr("This update includes lighting. Enable Manage device lighting in Settings to save it to the device.")
+                ).filter(|_| review.settings.has_lighting());
+                if let Some(warning) = warning {
+                    caption(ui, warning);
                 }
                 ui.horizontal_wrapped(|ui| {
                     back = command(ui, tr("Back")).clicked();
-                    store = primary(ui, if upload { tr("Upload macros and save to device") } else { tr("Save to device") }, unchanged && !blocked);
+                    store = primary(ui, if upload { tr("Upload macros and save to device") } else { tr("Save to device") }, unchanged && warning.is_none());
                 });
                 return;
             }

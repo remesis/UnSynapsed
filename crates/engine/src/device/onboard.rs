@@ -25,6 +25,12 @@ pub struct OnboardReview {
     pid: u16,
 }
 
+impl OnboardReview {
+    pub fn pid(&self) -> u16 {
+        self.pid
+    }
+}
+
 impl OnboardRequest {
     pub fn prepared(&self) -> Profile {
         let mut p = self.profile.clone();

@@ -479,6 +479,137 @@ fn receiver_checks_precede_each_exchange_and_block_disconnected_writes() {
 }
 
 #[test]
+fn earbud_levels_use_the_declared_target_and_independent_left_and_right_percentages() {
+    use crate::catalog::{PRODUCTS, Value};
+    use crate::link::{Link, ReadOnly};
+
+    struct Receiver {
+        model: Model,
+        radio: u8,
+        levels: [u8; 2],
+        pending: Option<[u8; 90]>,
+    }
+    impl Transport for Receiver {
+        fn send(&mut self, p: &[u8; 90]) -> Result<()> {
+            assert_eq!(*p, packet([2, 7, 0x80, 0, 0, 0]));
+            let mut seq = 0;
+            let target = if self.model.pid == 0xa81 { 96 } else { 0 };
+            self.pending = Some(self.model.transact(p, |op, value| {
+                seq += 1;
+                assert_eq!(value, None);
+                let sent = self.model.frame(op, value, seq);
+                let mut wire = sent;
+                wire[1] = 2;
+                if seq == 2 {
+                    assert_eq!(op, EarbudLevels);
+                    assert_eq!(&sent[..9], &[2, 0, target | 2, 0, 0, 0, 0, 7, 0x80]);
+                    assert!(sent[9..62].iter().all(|&b| b == 0));
+                    assert_eq!(sent[62..], [0x87, 0]);
+                    wire[6] = 2;
+                    wire[9..11].copy_from_slice(&self.levels);
+                } else {
+                    assert_eq!(op, EarbudMask);
+                    assert_eq!(&sent[..10], &[2, 0, target | seq, 0, 0, 0, 1, 24, 154, 1]);
+                    wire[6] = 3;
+                    wire[9..12].copy_from_slice(&[1, self.radio, 3]);
+                }
+                wire[62] = xor(&wire[3..62]);
+                self.model.decode(op, &sent, &wire)
+            })?);
+            assert_eq!(seq, 3);
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            self.pending.take().context("Missing receiver reply")
+        }
+    }
+
+    for pid in [0xa61, 0xa64, 0xa68, 0xa6c, 0xa81] {
+        let p = &PRODUCTS[&pid];
+        let field = Control::EarbudLevels;
+        assert!(p.controls.contains(&field));
+        assert!(p.battery_control().is_none());
+        assert!(field.read_only());
+        assert_eq!(field.tab_for(pid), "Power");
+        for (radio, levels, shown) in [
+            (3, [0, 100], [Some(0), Some(100)]),
+            (3, [255, 6], [None, Some(6)]),
+            (3, [74, 255], [Some(74), None]),
+            (1, [43, 77], [Some(43), None]),
+            (2, [43, 77], [None, Some(77)]),
+        ] {
+            let mut link = Link {
+                pid,
+                io: Box::new(ReadOnly(Box::new(Receiver {
+                    model: model(pid).unwrap(),
+                    radio,
+                    levels,
+                    pending: None,
+                }))),
+            };
+            assert_eq!(field.read(&mut link).unwrap(), Value::EarbudLevels(shown));
+            assert!(Control::Battery(31).read(&mut link).is_err());
+        }
+    }
+    assert_eq!(
+        Value::EarbudLevels([Some(0), None]).display(),
+        "Left 0% · Right Unavailable"
+    );
+}
+
+#[test]
+fn earbud_levels_reject_stale_masks_incomplete_pairs_and_invalid_values() {
+    for pid in [0xa61, 0xa81] {
+        let m = model(pid).unwrap();
+        let p = packet([2, 7, 0x80, 0, 0, 0]);
+        for (before, pair, after) in [
+            (0, [52, 32], 0),
+            (3, [52, 32], 1),
+            (1, [52, 32], 2),
+            (2, [52, 32], 0),
+            (3, [255, 255], 3),
+            (1, [255, 32], 1),
+            (2, [52, 255], 2),
+        ] {
+            let mut replies = [before, u16::from_be_bytes(pair), after].into_iter();
+            assert!(m.transact(&p, |_, _| Ok(replies.next().unwrap())).is_err());
+            assert_eq!(replies.len(), if before == 0 { 2 } else { 0 });
+        }
+        let sent = m.frame(EarbudLevels, None, 3);
+        let mut reply = sent;
+        reply[1] = 2;
+        reply[6] = 2;
+        reply[9..11].copy_from_slice(&[18, 0]);
+        reply[62] = xor(&reply[3..62]);
+        for (idx, n) in [
+            (0, 1),
+            (1, 5),
+            (2, 4),
+            (6, 1),
+            (6, 3),
+            (7, 24),
+            (8, 132),
+            (9, 101),
+            (10, 254),
+        ] {
+            let mut bad = reply;
+            bad[idx] = n;
+            bad[62] = xor(&bad[3..62]);
+            assert!(m.decode(EarbudLevels, &sent, &bad).is_err());
+        }
+        reply[62] ^= 1;
+        assert!(m.decode(EarbudLevels, &sent, &reply).is_err());
+        for cmd in [
+            [2, 7, 0, 0, 0, 0],
+            [2, 7, 132, 0, 0, 0],
+            [2, 7, 128, 1, 0, 0],
+        ] {
+            assert!(m.parse(&packet(cmd)).is_err());
+        }
+    }
+}
+
+#[test]
 fn earbuds_dnd_get_requests_one_byte_and_requires_two_in_response() {
     for pid in [0xa61, 0xa64, 0xa68, 0xa6c, 0xa81] {
         let m = model(pid).unwrap();

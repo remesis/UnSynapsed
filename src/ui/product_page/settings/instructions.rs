@@ -55,7 +55,11 @@ pub(super) fn handles(model: u16, section: &str, name: &str) -> bool {
             "Activate Power Saving Mode"
         ) | (1312, "Sound", "Volume Level")
             | (3942 | 3949, "Power", "Power Source")
-            | (3942, "Sound", "Input Source")
+            | (
+                crate::catalog::speakers::v2::PRO | 3942,
+                "Sound",
+                "Input Source"
+            )
     )
 }
 
@@ -163,6 +167,12 @@ impl App {
                 let watts = if model == 3942 { 45 } else { 27 };
                 ui.label(trf!("Use a USB-C power bank or adapter with Power Delivery 2.0 or later and at least {0} W output.", watts));
             }
+            "Input Source" if model == crate::catalog::speakers::v2::PRO => {
+                ui.label(tr(
+                    "In Audio mode, press the Pod’s Source button once to switch between PC and Bluetooth.",
+                ));
+                caption(ui, tr("Device settings are unavailable over Bluetooth."));
+            }
             "Input Source" => {
                 ui.label(tr(
                     "Double-press SmartSwitch to switch between 2.4 GHz and Bluetooth.",
@@ -240,6 +250,55 @@ impl App {
             self.open_section(tab);
         }
     }
+}
+
+#[test]
+fn nommo_pro_explains_the_physical_source_switch_without_reading_or_writing() {
+    use crate::catalog::speakers::v2::{PRO, V2, X};
+    use crate::i18n::Language;
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    let original = Language::current();
+    for pid in [V2, X] {
+        assert!(
+            groups(&app, &PRODUCTS[&pid], "Sound")
+                .iter()
+                .any(|card| card.hardware == Some("Input Source"))
+        );
+    }
+    for pid in [PRO, 0x55b] {
+        let product = &PRODUCTS[&pid];
+        let cards = groups(&app, product, "Sound");
+        let mut sources = cards.iter().filter(|card| card.name == "Input Source");
+        let card = sources.next().unwrap();
+        assert!(card.hardware.is_none() && sources.next().is_none());
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            let label = tr(
+                "In Audio mode, press the Pod’s Source button once to switch between PC and Bluetooth.",
+            );
+            if language == Language::Japanese {
+                assert!(label.contains("ソースボタン"));
+            }
+            let mut form = Form::default();
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(240.);
+                app.render_group(ui, product, "Sound", card, &mut form, true);
+            });
+            assert!(
+                frame
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t)
+                if t.galley.text() == label && t.galley.size().x <= 241.)),
+                "{pid:04X} {language:?}"
+            );
+            assert!(form.draft.is_empty());
+            assert!(app.pending.is_none() && app.confirmation.is_none());
+        }
+    }
+    original.activate();
 }
 
 fn line(ui: &mut Ui, data: &[&str], title: bool) {

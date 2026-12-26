@@ -97,10 +97,13 @@ impl Link {
                 Ok(PollingReading::Live(rate))
             }
             Err(error) if error.is::<crate::link::LivePollingUnsupported>() => {
-                let shared = |l: &mut Self| -> Result<bool> {
-                    Ok((1..=5).contains(&slot) && l.polling_limit()? == 1000 && l.slot()? == slot)
-                };
-                if !shared(self)? {
+                use crate::pairing::{Inventory, Status};
+                let before = Inventory::read(self)?;
+                if before.status(DONGLE) != Status::Awake
+                    || before.devices().count() != 2
+                    || !(1..=5).contains(&slot)
+                    || self.slot()? != slot
+                {
                     return Err(error);
                 }
                 let [0, divisor @ (1 | 2 | 4 | 8)] = cmd::POLL_RATE.read(self, 2, &[0])?[..] else {
@@ -111,7 +114,10 @@ impl Link {
                     self.polling_route().rates.contains(&hz),
                     "Unexpected rate {hz}"
                 );
-                ensure!(shared(self)?, "Polling connection changed");
+                ensure!(
+                    self.slot()? == slot && Inventory::read(self)? == before,
+                    "Polling connection changed"
+                );
                 Ok(PollingReading::SharedDock(hz))
             }
             Err(error) => Err(error),

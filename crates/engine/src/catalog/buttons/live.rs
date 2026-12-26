@@ -13,8 +13,10 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 mod manual;
 mod reconnect;
+mod upload;
 pub use manual::Applied;
 pub use reconnect::ConfirmedButton;
+pub use upload::Activation;
 
 pub(super) fn side_plate(pid: u16, id: u8) -> Option<u8> {
     if !matches!(pid, 0x67 | 0x8f | 0x90 | 0xa7 | 0xa8) {
@@ -220,10 +222,11 @@ impl Plan {
                     && onboard::spec(p.pid).is_some_and(|s| s.allows_macro_bindings())
                 {
                     let name = assignment.name.as_ref().context("Missing macro name")?;
-                    let seq = macros
-                        .iter()
-                        .find(|m| m.name == *name)
+                    let mut matching = macros.iter().filter(|m| m.name == *name);
+                    let seq = matching
+                        .next()
                         .with_context(|| format!("Missing local macro “{name}”"))?;
+                    ensure!(matching.next().is_none(), "Duplicate macro name “{name}”");
                     Some(seq.playable(macros)?.into_owned())
                 } else {
                     None
@@ -311,18 +314,21 @@ struct Change {
     original_macro: Option<[u8; 32]>,
 }
 impl Change {
+    fn original_macro(link: &mut Link, old: [u8; 7]) -> Result<Option<[u8; 32]>> {
+        if ActionKind::from_report(&old).is_some_and(ActionKind::is_macro) {
+            return Ok(Some(
+                link.macro_stamp(u16::from_be_bytes([old[2], old[3]]))?,
+            ));
+        }
+        Ok(None)
+    }
     fn capture(link: &mut Link, target: Target, old: [u8; 7], new: [u8; 7]) -> Result<Self> {
-        let original_macro = if ActionKind::from_report(&old).is_some_and(ActionKind::is_macro) {
-            Some(link.macro_stamp(u16::from_be_bytes([old[2], old[3]]))?)
-        } else {
-            None
-        };
         Ok(Self {
             target,
             old,
             new,
             sibling: None,
-            original_macro,
+            original_macro: Self::original_macro(link, old)?,
         })
     }
     fn check_original(&self, link: &mut Link) -> Result<()> {

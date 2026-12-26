@@ -356,6 +356,8 @@ pub mod x11 {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod mac_focus;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]
@@ -414,6 +416,18 @@ pub fn target() -> Option<Target> {
         .to_owned();
     (!app.is_empty() && Some(window) == identity()).then_some(Target { app, window })
 }
+
+/// Transient identity at the time an approved desktop shortcut arrives.
+/// Resolve the application only on dispatch. Wayland has no window target
+/// for desktop playback, even on compositors that expose game focus.
+pub fn shortcut_window() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    if LINUX_SESSION.wayland {
+        return None;
+    }
+    identity()
+}
+
 #[cfg(windows)]
 fn identity() -> Option<u64> {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;

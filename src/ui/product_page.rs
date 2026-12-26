@@ -4,6 +4,7 @@ pub(super) mod actuation;
 mod analog;
 mod controller;
 mod emote;
+mod gamepad_input;
 mod hand;
 mod magnetic;
 mod maps;
@@ -35,7 +36,7 @@ pub(super) fn input_location(p: &Product, b: &Input) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BindingPick {
     Ordinary,
-    Button6,
+    LocalMouse(assignment::LocalMouse),
     SoftwareClutch,
     KeepClutch,
     SoftwareFly,
@@ -47,6 +48,25 @@ struct SoftwareSensitivity {
     current_clutch: bool,
     fly: bool,
     current_fly: bool,
+}
+
+const WHEEL_LINK: &str = "For one app, use Preview without switching. Choose Scroll left or Scroll right without “(local)”. Save locally and enable this profile in Linked Games.";
+
+fn linked_wheel(target: buttons::Target) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::hotkeys::wayland::session() {
+        return false;
+    }
+    !target.shift
+        && matches!(target.id, 9 | 10)
+        && PRODUCTS.get(&target.pid).is_some_and(|p| {
+            p.family == "Mouse"
+                && p.layout().buttons.iter().any(|b| {
+                    matches!(b.input.as_str(), "ScrollUp" | "ScrollDown")
+                        && buttons::physical(p, &b.input, &b.view) == Some(target.id)
+                        && crate::game_keys::assignments::usage(p, b).is_some()
+                })
+        })
 }
 
 // Macro names are user content, even if they match a localized action.
@@ -69,6 +89,7 @@ pub(super) fn assignment_text(a: &Assignment, p: &Product) -> String {
 // together so the ordinary card renderer is never used as an empty fallback.
 enum DevicePanel {
     Emote,
+    SystemAudio,
     Switchblade,
     Hue,
     Dock,
@@ -88,6 +109,9 @@ impl DevicePanel {
         };
         Some(match section {
             "Lighting" if p.pid == crate::catalog::emote::PID => Self::Emote,
+            crate::catalog::levels::SYSTEM_AUDIO if crate::catalog::levels::standalone(p.pid) => {
+                Self::SystemAudio
+            }
             "Display" if crate::catalog::switchblade::supported(p.pid) => Self::Switchblade,
             "Home" if p.pid == 0x301 => Self::Hue,
             "Customize" if p.pid == crate::pairing::DOCK_PRO => Self::Dock,
@@ -111,6 +135,7 @@ impl DevicePanel {
     fn render(self, app: &mut App, ui: &mut Ui, p: &Product) {
         match self {
             Self::Emote => app.display_emote(ui, p),
+            Self::SystemAudio => app.system_audio_panel(ui, p),
             Self::Switchblade => app.switchblade_display(ui, p),
             Self::Hue => app.hue_page(ui),
             Self::Dock => app.dock_pairing_page(ui, p),
@@ -163,6 +188,7 @@ pub(super) struct Page {
     controller: controller::Palette,
     surfaces: surfaces::Editor,
     calibration: pad_calibration::Editor,
+    input_test: gamepad_input::Test,
     shortcuts: settings::instructions::Selection,
     report: Option<Box<settings::report::Viewer>>,
     pod_confirm: Option<crate::catalog::ble::pod::Destination>,
@@ -209,6 +235,9 @@ impl Page {
     pub(super) fn current_button_binding(&self) -> Option<Binding> {
         self.live
             .and_then(|(_, report)| Binding::from_report(&report))
+    }
+    pub(super) fn current_button(&self, target: buttons::Target, old: [u8; 7]) -> bool {
+        self.live == Some((target, old))
     }
     pub(super) fn invalidate_boss(&mut self) {
         if matches!(
@@ -341,11 +370,18 @@ impl Page {
             }
             Err(e) => {
                 self.live = None;
-                if write {
+                let mut message = if write {
                     format!("Cannot confirm the change. Read the button again. {e}")
                 } else {
                     e
+                };
+                if linked_wheel(target)
+                    && message.contains("Cannot distinguish Standard and HyperShift")
+                {
+                    message.push('\n');
+                    message.push_str(WHEEL_LINK);
                 }
+                message
             }
         }
     }
@@ -385,7 +421,8 @@ impl Page {
             self.wheels.rename(old, new);
         }
     }
-    pub(super) fn stop_video(&mut self) {
+    pub(super) fn stop_previews(&mut self) {
+        self.input_test = Default::default();
         #[cfg(any(windows, target_os = "linux"))]
         {
             self.video = Default::default();
@@ -395,7 +432,7 @@ impl Page {
         if !self.opened(pid) {
             return;
         }
-        self.stop_video();
+        self.stop_previews();
         self.shortcuts = None;
         self.pod_confirm = None;
         self.report = None;
@@ -447,6 +484,7 @@ impl Page {
     fn switch(&mut self, i: usize) {
         if self.section != i {
             self.oled.leave();
+            self.input_test = Default::default();
             self.shortcuts = None;
             self.pod_confirm = None;
             self.report = None;
@@ -894,6 +932,21 @@ impl App {
         }
         let edge = o + vec2(ui.max_rect().width(), 101.);
         let online = self.hardware.connected.contains(&p.pid);
+        if p.controller_test_only() {
+            text(
+                ui,
+                edge - vec2(24., 0.),
+                Align2::RIGHT_CENTER,
+                if online && !self.stopped {
+                    tr("Connected")
+                } else {
+                    tr("Offline")
+                },
+                13.,
+                SOFT,
+            );
+            return;
+        }
         let info = hit(
             ui,
             Rect::from_center_size(edge - vec2(19., 0.), Vec2::splat(28.)),
@@ -1033,8 +1086,12 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width((width - 80.) / 2.);
                     card(ui, |ui| {
-                        let (b, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 246.), Sense::hover());
+                        let compact = p.controller_test_only();
+                        let height = if compact { 122. } else { 246. };
+                        let (b, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::hover(),
+                        );
                         if !self.photos.draw(ui, p.model, b.shrink(8.)) {
                             self.artwork.device_symbol(ui, p.family, b.center(), 85.);
                         }
@@ -1044,6 +1101,13 @@ impl App {
                             ui,
                             format!("{}  ·  {}", tr(p.family), notice(p.connection_id())),
                         );
+                        if compact {
+                            ui.add_space(6.);
+                            if command(ui, tr("Rescan USB")).clicked() {
+                                self.discover();
+                            }
+                            return;
+                        }
                         ui.horizontal_wrapped(|ui| {
                             for q in PRODUCTS
                                 .values()
@@ -1103,6 +1167,11 @@ impl App {
     }
 
     fn product_support(&mut self, ui: &mut Ui, p: &Product) {
+        if p.controller_test_only() {
+            heading(ui, tr("Test inputs"));
+            self.controller_input_test(ui, p);
+            return;
+        }
         heading(ui, tr("Device support"));
         if crate::catalog::room_lights::supported(p.pid) {
             self.wifi_support(ui, p.pid);
@@ -1134,7 +1203,9 @@ impl App {
                 ),
             );
         } else if tabs.len() == 1 {
-            caption(ui, tr("This connection supports identification only."));
+            if !crate::catalog::gamepad::input::supported(p.pid) {
+                caption(ui, tr("This connection supports identification only."));
+            }
         } else {
             caption(
                 ui,
@@ -1142,6 +1213,13 @@ impl App {
                     "Local settings stay on this computer. Live controls update the device on selection or slider release after a successful read.",
                 ),
             );
+        }
+        if crate::catalog::gamepad::input::supported(p.pid) {
+            ui.add_space(6.);
+            overline(ui, tr("Test inputs"));
+            self.controller_input_test(ui, p);
+            ui.add_space(10.);
+            ui.separator();
         }
         for (i, &section) in tabs.iter().enumerate() {
             if section == "Overview" {
@@ -1283,6 +1361,25 @@ impl App {
     fn input_details(&self, p: &Product, key: &Input) -> (String, bool, &'static str) {
         self.action_at(p, key, self.product.layer == 1, None)
     }
+    // Special buttons have a saved local action even when their source is
+    // unavailable or paused. Another armed control is no proof of playback.
+    fn inactive_special(&self, p: &Product, key: &Input, profile: Option<&str>) -> bool {
+        matches!(p.family, "Mouse" | "Keyboard")
+            && inputs::route(p, key) == Some(inputs::Route::Special)
+            && (self.stopped
+                || !self.hardware.connected.contains(&p.pid)
+                || self.catalog_preview(p.pid)
+                || profile.is_some_and(|name| {
+                    self.library
+                        .products
+                        .get(&p.model)
+                        .is_none_or(|s| s.selected != name)
+                })
+                || self
+                    .playback
+                    .get(&p.pid)
+                    .is_none_or(|s| !s.playing_special(&self.library, &key.id)))
+    }
     fn action_at(
         &self,
         p: &Product,
@@ -1394,13 +1491,20 @@ impl App {
                     && !self.is_shift_button(p, b)
             }) {
                 let (output, custom, category) = self.input_details(p, key);
+                let inactive = custom && self.inactive_special(p, key, None);
                 rows.push(assignment::Row {
                     key: i,
                     view: label.clone(),
                     input: hand::caption(p, hand::physical(left_handed, &p.layout().buttons, key)),
                     output,
-                    category: category.into(),
+                    category: if inactive {
+                        "Local playback · Inactive"
+                    } else {
+                        category
+                    }
+                    .into(),
                     custom,
+                    inactive,
                 });
             }
         }
@@ -1432,17 +1536,22 @@ impl App {
         let Some(p) = self.product.pid.and_then(|pid| PRODUCTS.get(&pid)) else {
             return;
         };
-        let Some(input) = p.layout().buttons.get(i).filter(|b| {
-            self.function_row(p, None)
-                .editable(p, b, self.product.layer == 1)
-                && !self.is_shift_button(p, b)
-        }) else {
+        let Some(input) = p.layout().buttons.get(i) else {
             return;
         };
+        // The Local playback picker always edits Standard, even if the
+        // diagram was showing Hypershift. Only switch after the leave guard.
+        let shift =
+            self.product.layer == 1 && !inputs::route(p, input).is_some_and(inputs::Route::local);
+        if !self.function_row(p, None).editable(p, input, shift)
+            || self.shift_key_at(p, input, shift, None)
+        {
+            return;
+        }
         let Some(view) = input_views(p).iter().position(|v| *v == input.view) else {
             return;
         };
-        self.product.view = view;
+        self.product.change_view(view, usize::from(shift));
         self.catalog_assignment(p, i);
     }
     fn catalog_assignment(&mut self, p: &Product, i: usize) {
@@ -1691,6 +1800,8 @@ impl App {
                 continue;
             }
             let (value, changed, _) = self.action_at(p, key, shift, profile);
+            let inactive = changed && self.inactive_special(p, key, profile);
+            let highlight = changed && !inactive;
             let physical = hand::physical(left_handed, &p.layout().buttons, key);
             let group = diagram.and_then(|d| d.groups.get(&physical.id));
             let callout = diagram.and_then(|d| d.labels.get(group.unwrap_or(&physical.id)));
@@ -1778,16 +1889,18 @@ impl App {
             } else {
                 format!("{}   ·   {}", physical_name, key.input)
             };
-            let tooltip = format!(
-                "{control}\n{}",
-                if enabled {
-                    value.as_str()
-                } else if is_shift {
-                    tr("This button activates Hypershift.")
-                } else {
-                    tr("Fixed input")
-                }
-            );
+            let saved;
+            let detail = if is_shift {
+                tr("This button activates Hypershift.")
+            } else if !enabled {
+                tr("Fixed input")
+            } else if inactive {
+                saved = trf!("Saved, inactive · {0}", &value);
+                saved.as_str()
+            } else {
+                value.as_str()
+            };
+            let tooltip = format!("{control}\n{detail}");
             let blocked = gaming_map_blocked(&physical.id, gaming_keys);
             let shaped = keyboard && positioned(key);
             let highlighted = pick.as_ref().map_or_else(
@@ -1800,7 +1913,7 @@ impl App {
             );
             let (mut hover, mut plate_click) = if let Some(keys) = board.as_mut().filter(|_| shaped)
             {
-                keys.draw_key_status(ui, *i, enabled, changed, tooltip, (highlighted, blocked))
+                keys.draw_key_status(ui, *i, enabled, highlight, tooltip, (highlighted, blocked))
             } else {
                 let response = if enabled {
                     hit(ui, r, ("key", i))
@@ -1817,8 +1930,8 @@ impl App {
                 && let Some(polygon) = images.hotspot(image_id, &physical.id, photo)
             {
                 let (hot, clicked) =
-                    surface.paint_cap(ui, polygon, enabled, changed, hover, || {
-                        format!("{physical_name}  ·  {value}")
+                    surface.paint_cap(ui, polygon, enabled, highlight, hover, || {
+                        format!("{physical_name}  ·  {detail}")
                     });
                 hover = hot;
                 plate_click |= clicked;
@@ -1829,7 +1942,7 @@ impl App {
                 let cap = hit(ui, Rect::from_center_size(at, Vec2::splat(15.)), ("top", i));
                 hover |= cap.hovered();
                 plate_click |= cap
-                    .on_hover_text(format!("{physical_name}  ·  {value}"))
+                    .on_hover_text(format!("{physical_name}  ·  {detail}"))
                     .clicked();
             }
             hover |= highlighted;
@@ -1837,7 +1950,7 @@ impl App {
                 Color32::LIGHT_RED
             } else if !enabled {
                 EDGE
-            } else if changed || hover {
+            } else if highlight || hover {
                 GREEN
             } else {
                 INK
@@ -1849,7 +1962,7 @@ impl App {
                         3,
                         if blocked {
                             Color32::from_rgb(85, 25, 25)
-                        } else if changed {
+                        } else if highlight {
                             SELECTED
                         } else {
                             PANEL
@@ -1903,7 +2016,7 @@ impl App {
                         }
                     }
                 } else {
-                    let (fill, outline) = customize::keycap_overlay(changed, hover);
+                    let (fill, outline) = customize::keycap_overlay(highlight, hover);
                     ui.painter()
                         .circle(point, 15., PANEL, Stroke::new(1., EDGE));
                     ui.painter().circle(point, 15., fill, outline);
@@ -1934,7 +2047,14 @@ impl App {
                 };
                 let subtitle = changed || underside;
                 draw(if subtitle { -8. } else { 0. }, &value, 14., col);
-                if subtitle {
+                if inactive {
+                    draw(
+                        10.,
+                        &format!("{physical_name} · {}", tr("inactive")),
+                        11.,
+                        SOFT,
+                    );
+                } else if subtitle {
                     draw(10., &physical_name, 11., SOFT);
                 }
             }
@@ -2119,7 +2239,11 @@ impl App {
                         return;
                     }
                 };
-                caption(ui, tr("Use the listed settings on this device and remember them on this computer. Onboard slots stay unchanged. Any macros must already match copies on the device."));
+                caption(ui, if self.activation_unit(&plan).is_some() {
+                    tr("Activate these settings and remember them on this computer. You’ll be asked before uploading any missing macros.")
+                } else {
+                    tr("Use the listed settings on this device and remember them on this computer. Onboard slots stay unchanged. Any macros must already match copies on the device.")
+                });
                 ScrollArea::vertical().max_height(210.).show(ui, |ui| {
                     for label in plan.review_labels() {
                         ui.label(game_keys::labels::assignment(&label));
@@ -2397,6 +2521,18 @@ impl App {
                     && !crate::game_keys::assignments::momentary(p, b)
             })
     }
+    pub(super) fn catalog_key_allowed(&self) -> bool {
+        let Some(p) = self.product.pid.and_then(|pid| PRODUCTS.get(&pid)) else {
+            return false;
+        };
+        self.product
+            .editing
+            .and_then(|i| p.layout().buttons.get(i))
+            .is_some_and(|b| {
+                Self::assignment_kinds(p, b, inputs::route(p, b)).contains(&ActionKind::Shortcut)
+            })
+    }
+
     fn route_catalog_macro(&mut self, p: &Product, input: &Input) {
         let draft = &self.product.draft;
         if draft.binding.kind.is_macro() && input.requires_macro_shortcut(p) {
@@ -2412,7 +2548,11 @@ impl App {
         route: Option<inputs::Route>,
         kinds: &[ActionKind],
     ) {
-        if self.shortcuts.panel() == Some(assignment::Extra::DesktopMacro) {
+        // The shortcut review already shows the exact key. Editing it as
+        // an ordinary keyboard binding would silently drop the scroll action.
+        if self.shortcuts.panel() == Some(assignment::Extra::DesktopMacro)
+            || p.family == "Mouse" && self.shortcuts.proposed_scroll(&self.product.draft.binding)
+        {
             return;
         }
         let previous = self.product.draft.binding.clone();
@@ -2477,10 +2617,8 @@ impl App {
                 BindingPick::SoftwareClutch => self.pick_software_clutch(p),
                 BindingPick::KeepClutch | BindingPick::KeepFly => {}
                 BindingPick::SoftwareFly => self.pick_software_fly(p),
-                BindingPick::Button6 => {
-                    if let Some(binding) =
-                        self.propose(shortcuts::Destination::MouseButton6 { model: p.model })
-                    {
+                BindingPick::LocalMouse(request) => {
+                    if let Some(binding) = self.propose(request.action(p.model)) {
                         self.product.draft = Assignment {
                             binding,
                             name: None,
@@ -2524,10 +2662,8 @@ impl App {
             BindingPick::SoftwareClutch => self.pick_software_clutch(p),
             BindingPick::KeepClutch | BindingPick::KeepFly => {}
             BindingPick::SoftwareFly => self.pick_software_fly(p),
-            BindingPick::Button6 => {
-                if let Some(binding) =
-                    self.propose(shortcuts::Destination::MouseButton6 { model: p.model })
-                {
+            BindingPick::LocalMouse(request) => {
+                if let Some(binding) = self.propose(request.action(p.model)) {
                     self.product.draft = Assignment {
                         binding,
                         name: None,
@@ -2568,7 +2704,7 @@ impl App {
         (kinds, software): (&[ActionKind], SoftwareSensitivity),
     ) -> BindingPick {
         use ActionKind::*;
-        let mut button6 = false;
+        let mut request = None;
         let local = route.is_some() || crate::game_keys::assignments::available(p, input);
         let pulse = route.is_some_and(inputs::Route::pulse)
             || crate::game_keys::assignments::momentary(p, input);
@@ -2673,11 +2809,11 @@ impl App {
                 });
             }
             Mouse | TurboMouse | WheelMode | DoubleClick => {
-                button6 = assignment::mouse_output(
+                request = assignment::mouse_output(
                     ui,
                     action,
                     kinds,
-                    !local && kinds.contains(&Shortcut),
+                    !local && kinds.contains(&Shortcut) && kinds.contains(&Mouse),
                 );
             }
             MacroRepeat | MacroHeld | MacroToggle | MacroQueue => {
@@ -2773,11 +2909,7 @@ impl App {
                     .suffix(format!(" / {}", tr("sec"))),
             );
         }
-        if button6 {
-            BindingPick::Button6
-        } else {
-            BindingPick::Ordinary
-        }
+        request.map_or(BindingPick::Ordinary, BindingPick::LocalMouse)
     }
 
     fn edit_input(&mut self, ctx: &Context, p: &Product, input: &Input) {
@@ -3037,6 +3169,8 @@ impl App {
                 && inactive.is_none() && !(needs_trigger && action.kind.is_macro())
                 && (!local_profile || old[0] != 22 && action.kind != ActionKind::Perfect180));
             let busy = connected && target.is_some() && (app.pending.is_some() || read.is_some());
+            let needs_button = app.shortcuts.wait_for_scroll_button(action,
+                p.family == "Mouse" && (live.is_none() || app.hardware.arrival(p.pid).is_none()));
             let blocked = app.load_error.as_deref()
                 .or_else(|| app.shortcuts.blocker())
                 .or_else(|| busy.then_some(tr("Waiting for the device. Try again when the current operation finishes.")))
@@ -3116,7 +3250,7 @@ impl App {
             if inactive.is_some() {
                 caption(ui, tr("Save Draft keeps this macro in your local profile. Reopen the button and approve playback to activate it."));
             } else if let Some(reason) = blocked
-                && (app.load_error.is_some() || busy || !valid && local.is_ok() && !app.shortcuts.unfinished())
+                && (app.load_error.is_some() || busy || needs_button || !valid && local.is_ok() && !app.shortcuts.unfinished())
             {
                 caption(ui, notice(reason));
             }
@@ -3136,9 +3270,9 @@ impl App {
                     caption(ui, tr("The current mouse button will stay unchanged."));
                 } else if live.is_some() {
                     caption(ui, tr("Save updates this profile and assigns the button on the mouse."));
-                } else if preview {
+                } else if preview && !needs_button {
                     caption(ui, tr("Save Locally keeps this edit on your computer. Select the active profile to update the mouse."));
-                } else if !busy && baseline.is_none() {
+                } else if !needs_button && !busy && baseline.is_none() {
                     caption(ui, if connected {
                         tr("Save Locally leaves the mouse unchanged. Read the button first to enable Save.")
                     } else {
@@ -3156,6 +3290,9 @@ impl App {
                 }
                 if !app.hardware.message.is_empty() {
                     caption(ui, notice(&app.hardware.message));
+                }
+                if (preview || needs_button) && linked_wheel(t) && !app.hardware.message.contains(WHEEL_LINK) {
+                    caption(ui, tr(WHEEL_LINK));
                 }
             } else if let Some(route) = route {
                 caption(ui, tr(route.description()));
@@ -3245,10 +3382,22 @@ impl App {
                 Some(Job::Button(t, Some(_))) => self.active_revision(p, &next, Some(*t)),
                 _ => None,
             };
-            if self.commit_button_link(stored.as_ref(), Some(next)) {
+            let scroll = p.family == "Mouse"
+                && stored
+                    .as_ref()
+                    .is_some_and(|b| self.shortcuts.proposed_scroll(b));
+            let saved = if scroll {
+                self.start_scroll_save(write.take(), next, &input.id)
+            } else {
+                self.commit_button_link(stored.as_ref(), Some(next))
+            };
+            if saved {
                 self.desk.changes.saved = true;
                 self.product.editing = None;
-                if let Some(job) = write {
+                if scroll {
+                    self.product.live = None;
+                    self.resume.revision = revision;
+                } else if let Some(job) = write {
                     self.product.live = None;
                     let pending = if let Job::Button(t, Some(edit)) = &job
                         && edit.binding.kind == ActionKind::Perfect180
@@ -3432,6 +3581,125 @@ fn gaming_map_blocked(id: &str, keys: crate::game_input::blocking::Keys) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wheel_editor(ctx: &Context, pid: u16, readable: bool, choose_trigger: bool) -> App {
+        let mut app = App::workspace(ctx);
+        let p = &PRODUCTS[&pid];
+        let (index, input) = p
+            .layout()
+            .buttons
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.input == "ScrollUp")
+            .unwrap();
+        let kinds = App::assignment_kinds(p, input, None);
+        assert!(kinds.contains(&ActionKind::Mouse) && kinds.contains(&ActionKind::Shortcut));
+        app.page = Screen::Product;
+        app.product.select(p);
+        app.hardware.select(pid);
+        app.hardware.connected.push(pid);
+        app.hardware
+            .arrivals
+            .insert(pid, crate::catalog::units::Unit::new(pid, b"mouse", 1));
+        let dpi = *p
+            .controls
+            .iter()
+            .find(|c| matches!(c, crate::catalog::Control::Dpi { .. }))
+            .unwrap();
+        app.hardware
+            .readings
+            .push((dpi, Ok(crate::catalog::Value::Dpi(800, 800)), None));
+        app.edit_product_button(index);
+        app.product.button_read = ButtonRead::Idle;
+        app.product.initial_read = false;
+        let target = buttons::Target {
+            pid,
+            id: 9,
+            shift: false,
+        };
+        let report = if readable {
+            Ok(Binding {
+                value: 9,
+                ..Binding::new(ActionKind::Mouse)
+            }
+            .encode()
+            .unwrap())
+        } else {
+            Err(
+                "Cannot distinguish Standard and HyperShift on input 9 with a fixed layer echo"
+                    .into(),
+            )
+        };
+        app.receive_catalog_button(target, report, false, None);
+        app.product.draft.binding = if choose_trigger {
+            app.propose(assignment::LocalMouse::Scroll(false).action(p.model))
+                .unwrap()
+        } else {
+            Binding {
+                value: 104,
+                ..Binding::new(ActionKind::Mouse)
+            }
+        };
+        app
+    }
+
+    #[test]
+    fn scroll_drawer_distinguishes_a_mouse_trigger_from_a_local_wheel_output() {
+        let ctx = Context::default();
+        configure(&ctx);
+        for (pid, readable, trigger) in [
+            (0x8f, true, true),
+            (0x90, false, true),
+            (0x90, false, false),
+        ] {
+            let mut app = wheel_editor(&ctx, pid, readable, trigger);
+            let p = &PRODUCTS[&pid];
+            let input = &p.layout().buttons[app.product.editing.unwrap()];
+            let mut labels = Vec::new();
+            for _ in 0..3 {
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1000., 800.)),
+                        ..Default::default()
+                    },
+                    |_| app.edit_input(&ctx, p, input),
+                );
+                labels = frame
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        Shape::Text(t) => Some(t.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            let text = labels.join("\n");
+            if trigger {
+                assert!(
+                    text.contains("F13") && !text.contains("Key Recording"),
+                    "{text}"
+                );
+            }
+            assert_eq!(
+                text.contains("Read the button on the active mouse"),
+                !readable && trigger,
+                "{text}"
+            );
+            assert!(
+                labels
+                    .iter()
+                    .any(|s| s == if readable { "SAVE" } else { "SAVE LOCALLY" }),
+                "{text}"
+            );
+            assert_eq!(
+                app.shortcuts.proposed_scroll(&app.product.draft.binding),
+                trigger
+            );
+            assert!(app.global_links().is_empty() && app.pending.is_none());
+        }
+    }
+
     #[test]
     fn gaming_map_only_marks_selected_shortcuts() {
         use crate::game_input::blocking::Keys;
@@ -3574,6 +3842,49 @@ mod tests {
                     assert_eq!(left.top(), b.top() + 406. + (first / 8) as f32 * 44.);
                     assert!(left.left() >= b.left() && right.right() <= b.right());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_layer_wheel_error_explains_the_focused_profile_without_a_mouse_write() {
+        #[cfg(target_os = "linux")]
+        let linked = !crate::hotkeys::wayland::session();
+        #[cfg(not(target_os = "linux"))]
+        let linked = true;
+        for pid in [0x8f, 0x90] {
+            let mut page = Page::default();
+            page.select(&PRODUCTS[&pid]);
+            for (id, shift, write) in [
+                (9, false, true),
+                (10, false, false),
+                (9, true, true),
+                (52, false, false),
+            ] {
+                let target = buttons::Target { pid, id, shift };
+                let error = format!(
+                    "Cannot distinguish Standard and HyperShift on input {id} with a fixed layer echo"
+                );
+                let message = page.received(target, Err(error.clone()), write);
+                let guide = linked && !shift && id != 52;
+                assert_eq!(message.contains(WHEEL_LINK), guide);
+                for &language in Language::ALL {
+                    language.activate();
+                    let display = notice(&message);
+                    assert_eq!(display.contains(tr(WHEEL_LINK)), guide, "{display}");
+                    if language != Language::English {
+                        assert!(
+                            !display.contains(WHEEL_LINK) && !display.contains(&error),
+                            "{display}"
+                        );
+                    }
+                }
+                Language::English.activate();
+                assert_eq!(
+                    page.received(target, Err("timeout".into()), false),
+                    "timeout"
+                );
+                assert!(page.live.is_none());
             }
         }
     }
@@ -3740,6 +4051,74 @@ mod tests {
     }
 
     #[test]
+    fn single_key_choice_only_edits_the_draft_on_viper_v3_pro() {
+        for pid in [0xc0, 0xc1] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            let p = &PRODUCTS[&pid];
+            app.hardware.select(pid);
+            app.product.select(p);
+            app.page = Screen::Product;
+            app.product.editing = p.layout().buttons.iter().position(|b| b.input == "Button4");
+            let seq = crate::bindings::Sequence {
+                name: "Example".into(),
+                steps: vec![Step::Down(4), Step::Delay(10), Step::Up(4)],
+            };
+            app.library.macros = vec![seq.clone()];
+            app.macro_library_changed();
+            app.select_desktop_macro(
+                Some(seq.name.clone()),
+                crate::bindings::playback::Playback::Once,
+            );
+            let current = Binding::new(ActionKind::MacroRepeat);
+            let mut draw = |events| {
+                let mut draft = None;
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 900.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        draft = app.assignment_actions(ui, false, p.model, &current, false);
+                    },
+                );
+                (frame, draft)
+            };
+            let (frame, draft) = draw(Vec::new());
+            assert!(draft.is_none());
+            let pos = frame
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    Shape::Text(t) if t.galley.text().contains("Use keyboard function") => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("simple tap should offer a keyboard assignment");
+            let click = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(
+                draw(vec![Event::PointerMoved(pos), click(true)])
+                    .1
+                    .is_none()
+            );
+            let key = draw(vec![click(false)]).1.unwrap();
+            assert_eq!(key.encode().unwrap(), [2, 2, 0, 4, 0, 0, 0]);
+            assert_eq!(app.library.macros, [seq]);
+            assert!(app.shortcuts.panel().is_none());
+            assert!(app.global_links().is_empty());
+            assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
     fn customize_routes_a_viper_search_result_to_review_without_uploading() {
         let mut app = App::workspace(&Context::default());
         let p = &PRODUCTS[&0xc1];
@@ -3798,6 +4177,76 @@ mod tests {
         let frame =
             crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.local_activation(ui, p));
         assert!(!frame.shapes.iter().any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text().starts_with("Activate local assignments"))));
+    }
+
+    #[test]
+    fn local_profile_macro_review_is_one_selection_only_and_can_be_previewed() {
+        use crate::{
+            bindings::{Sequence, Step},
+            catalog::{buttons::live::Activation, units::Unit},
+        };
+        let mut app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0x85];
+        let unit = Unit::new(p.pid, b"basilisk", 1);
+        app.product.select(p);
+        app.hardware.connected.push(p.pid);
+        app.hardware.arrivals.insert(p.pid, unit);
+        let set = app.library.products.entry(p.model).or_default();
+        let mut layers = crate::product::Layers::default();
+        layers[0].insert(
+            "Button4".into(),
+            Assignment {
+                binding: Binding::new(ActionKind::MacroRepeat),
+                name: Some("Spell".into()),
+            },
+        );
+        set.entries.insert("Imported".into(), layers);
+        set.selected = "Imported".into();
+        app.library.macros.push(Sequence {
+            name: "Spell".into(),
+            steps: vec![Step::Down(4), Step::Up(4)],
+        });
+        let plan = app.manual_plan(p, "Imported").unwrap().unwrap();
+        let request = || Box::new(Activation::new(plan.clone(), unit, "Imported".into()));
+        assert!(app.current_catalog_activation(&request()));
+        app.confirmation = Some(Job::ActivateButtons(request()));
+        app.resolve_confirmation(false);
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        app.preview_catalog_profile(p, "Imported");
+        assert!(app.catalog_preview(p.pid));
+        assert!(!app.live_catalog_profile(p.pid));
+        assert!(app.current_catalog_activation(&request()));
+
+        app.hardware
+            .arrivals
+            .insert(p.pid, Unit::new(p.pid, b"basilisk", 2));
+        assert!(!app.current_catalog_activation(&request()));
+        app.hardware.arrivals.insert(p.pid, unit);
+        app.hardware.radios.insert(p.pid, 0xa4);
+        assert!(!app.current_catalog_activation(&request()));
+        app.hardware.radios.clear();
+        app.library.products.get_mut(&p.model).unwrap().selected = "Default".into();
+        assert!(!app.current_catalog_activation(&request()));
+        let set = app.library.products.get_mut(&p.model).unwrap();
+        set.selected = "Imported".into();
+        set.onboard.insert(1, "Imported".into());
+        assert!(!app.current_catalog_activation(&request()));
+        app.library
+            .products
+            .get_mut(&p.model)
+            .unwrap()
+            .onboard
+            .clear();
+        assert!(app.current_catalog_activation(&request()));
+        app.library.macros.last_mut().unwrap().steps = vec![Step::Down(5), Step::Up(5)];
+        assert!(!app.current_catalog_activation(&request()));
+        app.confirmation = Some(Job::ActivateButtons(request()));
+        app.resolve_confirmation(true);
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        assert_eq!(
+            app.desk.message.as_deref(),
+            Some("The profile changed. Select it again to review macro uploads.")
+        );
     }
 
     #[test]
@@ -4085,7 +4534,9 @@ mod tests {
         configure(&ctx);
         let mut app = App::workspace(&ctx);
         for p in PRODUCTS.values().filter(|p| {
-            p.variant == "Main" || crate::product::legacy_keyboard_layout(p.model).is_some()
+            p.variant == "Main"
+                || crate::product::legacy_keyboard_layout(p.model).is_some()
+                || crate::game_keys::assignments::mouse(p)
         }) {
             let input = RawInput {
                 screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 910.)),

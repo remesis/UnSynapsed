@@ -5,9 +5,9 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
 };
 
-pub(super) fn color(a: Area) -> Result<Rgb> {
-    const W: i32 = 40;
-    const H: i32 = 24;
+pub(super) fn color(a: Area, grid: Option<&mut Grid>) -> Result<Rgb> {
+    const W: i32 = WIDTH as i32;
+    const H: i32 = HEIGHT as i32;
     // The source DC belongs to this thread. Downscale straight into a tiny
     // 32-bit DIB and finish all GDI work before touching its memory.
     unsafe {
@@ -54,6 +54,11 @@ pub(super) fn color(a: Area) -> Result<Rgb> {
                 "Ambient couldn’t read this screen. Try again on your normal desktop."
             );
             let pixels = std::slice::from_raw_parts(data.cast::<[u8; 4]>(), (W * H) as usize);
+            if let Some(grid) = grid {
+                for (tile, pixel) in grid.0.iter_mut().zip(pixels) {
+                    *tile = [pixel[2], pixel[1], pixel[0]];
+                }
+            }
             mean(pixels.iter().map(|p| [p[2], p[1], p[0]]))
         })();
         if !dc.is_null() {

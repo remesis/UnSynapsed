@@ -9,12 +9,19 @@ use crate::{
 impl Session {
     pub fn button_layer_diagnostic(self) -> Option<String> {
         let (mut link, _) = self.0?;
-        if link.io.paired_receiver().is_some() {
+        if link.io.paired_receiver().is_some() && !super::naga::v2(&link) {
             return None;
         }
         let (tx, buttons): (u8, &[u8]) = match link.pid {
             TRINITY => (0xff, &[11, 12, 52, 53]),
             0x008f | 0x0090 => (0x1f, &[3, 9, 10, 11, 12, 52, 53]),
+            0x00a7 | 0x00a8 => (
+                0x1f,
+                &[
+                    3, 4, 5, 9, 10, 14, 52, 53, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 80,
+                    81, 82, 83, 84, 85, 96, 109,
+                ],
+            ),
             0x0099 => (0x1f, &[3, 4, 5, 9, 10, 15, 52, 53, 96, 106]),
             _ => return None,
         };
@@ -63,6 +70,13 @@ impl Session {
                     Ok(())
                 });
                 let status = match result.as_deref() {
+                    Ok([a, b])
+                        if super::naga::v2(&link)
+                            && a.reported == b.reported
+                            && !super::naga::different(a.action, b.action) =>
+                    {
+                        "fixed mode, no independent difference"
+                    }
                     Ok([a, b]) if a.reported == b.reported => "verified pair (fixed mode)",
                     Ok(_) => "verified",
                     Err(_) => "unverified",

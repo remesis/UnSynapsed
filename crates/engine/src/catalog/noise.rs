@@ -14,12 +14,12 @@ pub fn modern(pid: u16) -> bool {
     )
 }
 pub fn adjustable(pid: u16) -> bool {
-    matches!(pid, 0x539 | 0x583)
+    matches!(pid, 0x539 | 0x53a | 0x583)
 }
 
 pub fn draft(pid: u16) -> Value {
     let (state, level) = match pid {
-        0x539 | 0x583 | 0xa61 => (ANC, 10),
+        0x539 | 0x53a | 0x583 | 0xa61 => (ANC, 10),
         0x592 | 0x593 => (ANC, 4),
         0x5b9 => (ANC, 1),
         _ => (0, 1),

@@ -16,13 +16,17 @@ fn surface(ui: &mut Ui, height: f32) -> Pos2 {
 }
 impl App {
     fn shared_polling_read_only(&self) -> bool {
-        self.online && self.pid == DOCK && self.snap.shared_hz.is_some() && !self.mouse_preview()
+        self.online
+            && self.pid == DOCK
+            && (self.snap.shared_hz.is_some()
+                || (self.hardware.shared_dock && self.snap.hz.is_none()))
+            && !self.mouse_preview()
     }
     pub(super) fn reported_rate(&self) -> String {
         let rate = |value: Option<u16>| {
             value.map_or_else(|| tr("unknown").to_string(), |hz| format!("{hz} Hz"))
         };
-        if self.snap.shared_hz.is_some() {
+        if self.snap.shared_hz.is_some() || self.shared_polling_read_only() {
             return format!(
                 "{}   •   {}",
                 trf!("Device reports {0}", rate(self.snap.shared_hz)),
@@ -948,6 +952,61 @@ impl App {
 }
 
 #[test]
+fn shared_dock_polling_distinguishes_live_reads_from_local_edits() {
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    app.pid = DOCK;
+    app.online = true;
+    app.hardware.shared_dock = true;
+    app.snap.slot = 1;
+    app.snap
+        .update_polling(Some(crate::device::PollingReading::SharedDock(1000)));
+    assert!(app.shared_polling_read_only());
+    let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.));
+    for &language in Language::ALL {
+        language.activate();
+        configure(&ctx);
+        for page in [Screen::Performance, Screen::Power] {
+            app.page = page;
+            let frame = offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| match page {
+                    Screen::Performance => app.sensor(ui),
+                    _ => app.power(ui),
+                },
+            );
+            let mut seen = false;
+            for shape in frame.shapes {
+                if let Shape::Text(label) = shape.shape {
+                    let text = label.galley.text();
+                    assert_ne!(text, tr("SMART POLLING RATE SWITCHER"));
+                    assert_ne!(text, "500 Hz");
+                    if text.contains("1000 Hz") && text.contains(tr("Read only")) {
+                        assert!(!label.galley.elided);
+                        assert!(bounds.contains_rect(label.visual_bounding_rect()));
+                        seen = true;
+                    }
+                }
+            }
+            assert!(seen, "{language:?}");
+        }
+    }
+    Language::English.activate();
+    app.preview_mouse = true;
+    assert!(!app.shared_polling_read_only());
+    app.preview_mouse = false;
+    app.snap.update_polling(None);
+    assert!(app.shared_polling_read_only());
+    assert!(!app.reported_rate().contains("1000 Hz"));
+    app.hardware.shared_dock = false;
+    assert!(!app.shared_polling_read_only());
+}
+
+#[test]
 fn localized_mouse_lighting_keeps_zone_names_and_effect_controls_visible() {
     let ctx = Context::default();
     let mut app = App::workspace(&ctx);
@@ -1158,7 +1217,7 @@ fn mouse_settings_refresh_on_entry_or_return_without_polling_or_overlapping_read
 }
 
 #[test]
-fn shared_dock_polling_distinguishes_live_reads_from_local_edits() {
+fn shared_dock_polling_without_inventory_distinguishes_live_reads_from_local_edits() {
     let ctx = Context::default();
     let mut app = App::workspace(&ctx);
     app.pid = DOCK;

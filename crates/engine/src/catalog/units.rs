@@ -199,10 +199,63 @@ pub fn same_arrival(
     let port = receiver.copied().unwrap_or(pid);
     receiver == after.get(&pid) && old.get(&port) == new.get(&port)
 }
+
+// Class drivers can own the entire USB interface, including serial, audio and video.
+// Physical USB arrivals can still identify a device without a HID path.
+// This fallback must never grant settings access or restore a device.
+fn usb_presence(pid: u16) -> bool {
+    (matches!(pid, 0x00fd | 0x0b00 | 0x0d00 | 0x0f00 | 0x0f01)
+        || super::gamepad::input::usb_candidate(pid)
+        || super::levels::standalone(pid))
+        && super::PRODUCTS
+            .get(&pid)
+            .is_some_and(|p| p.interface.is_none() && p.controls.is_empty() && !p.can_write())
+}
+
+fn include_usb_presence(usb: &mut Vec<u16>, physical: &[Unit]) {
+    usb.extend(
+        physical
+            .iter()
+            .filter_map(|u| (!u.bluetooth && usb_presence(u.pid)).then_some(u.pid)),
+    );
+    usb.sort_unstable();
+    usb.dedup();
+}
+
+// Only the read-only inventory lists the auxiliary IDs. They never
+// become selectable devices or imply a connection to the main interface.
+fn classify_usb(usb: &mut Vec<u16>, physical: &[Unit], inventory: bool) {
+    if inventory {
+        usb.extend(
+            physical
+                .iter()
+                .filter(|u| !u.bluetooth && super::components::reference(u.pid).is_some())
+                .map(|u| u.pid),
+        );
+    } else {
+        usb.retain(|&pid| super::components::reference(pid).is_none());
+    }
+    include_usb_presence(usb, physical);
+}
+
+pub(crate) fn inventory() -> Result<Vec<u16>> {
+    if ACTIVE.with_borrow(|s| matches!(s, Scope::Unfiltered)) {
+        usb_ids(true)
+    } else {
+        Ok(discover()?.usb)
+    }
+}
+
+fn usb_ids(inventory: bool) -> Result<Vec<u16>> {
+    let mut usb = crate::link::connected()?;
+    classify_usb(&mut usb, &physical().unwrap_or_default(), inventory);
+    Ok(usb)
+}
+
 pub fn discover() -> Result<Discovery> {
     match ACTIVE.with_borrow(Clone::clone) {
         Scope::Unfiltered => Ok(Discovery {
-            usb: crate::link::connected()?,
+            usb: usb_ids(false)?,
             ..Default::default()
         }),
         Scope::Device(unit) => {
@@ -221,6 +274,7 @@ pub fn discover() -> Result<Discovery> {
         Scope::Primary(split) => {
             let mut usb = Scope::Unfiltered.run(crate::link::connected)?;
             let mut physical = physical()?;
+            classify_usb(&mut usb, &physical, false);
             physical.extend(super::ble::known_units());
             let saved = crate::storage::directory().ok().map(|p| p.join("devices"));
             let mut pinned = split
@@ -243,7 +297,7 @@ pub fn discover() -> Result<Discovery> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_usb(path: &std::path::Path) -> Option<Unit> {
+pub(super) fn linux_usb(path: &std::path::Path) -> Option<Unit> {
     use std::{
         fs,
         os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -406,6 +460,66 @@ pub fn apple(pid: u16, identity: impl FnOnce() -> Option<Unit>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_usb_interfaces_can_identify_a_product_without_enabling_control() {
+        let ids = [0x0b00, 0x0f00, 0x0f01, 0x1010, 0x1011];
+        let physical = ids.map(|pid| Unit::new(pid, b"local", 1));
+        let mut usb = vec![0x0f01];
+        classify_usb(&mut usb, &physical, false);
+        assert_eq!(usb, ids);
+        for pid in ids {
+            let product = &super::super::PRODUCTS[&pid];
+            assert_eq!(product.support(), "Identification only");
+            assert!(!product.has_controls());
+            assert!(!product.has_hardware());
+            assert!(super::super::display::port(pid).is_none());
+            #[cfg(target_os = "linux")]
+            {
+                assert!(access::commands(pid).is_none());
+                assert!(access::pairing_commands(pid).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn components_alone_never_activate_a_control_connection() {
+        let physical = [
+            Unit::new(0x0d02, b"audio", 1),
+            Unit::new(0x0d00, b"legacy", 2),
+            Unit::paired(0x0f69, b"bt"),
+        ];
+        let mut plain = vec![0x48f0];
+        let mut inventory = plain.clone();
+        classify_usb(&mut plain, &physical, false);
+        classify_usb(&mut inventory, &physical, true);
+        assert_eq!(plain, [0x0d00]);
+        assert_eq!(inventory, [0x0d00, 0x0d02, 0x48f0]);
+        plain.extend([0x0f20, 0x48f0]);
+        classify_usb(&mut plain, &physical, false);
+        assert_eq!(plain, [0x0d00, 0x0f20]);
+    }
+    #[test]
+    fn class_usb_presence_is_deduplicated_and_never_adds_a_control_route() {
+        let mut seen = vec![0x0900];
+        let usb = |pid, arrival| Unit::new(pid, b"pad", arrival);
+        include_usb_presence(
+            &mut seen,
+            &[
+                usb(0x0900, 1),
+                usb(0x0a15, 2),
+                usb(0x0a15, 3),
+                usb(0x0a43, 4),
+                Unit::paired(0x1007, b"other transport"),
+                usb(0x0a45, 5),
+                usb(0x030a, 6),
+                usb(0xffff, 7),
+                usb(0x1400, 8),
+                usb(0x000e, 9),
+                usb(0x000e, 10),
+            ],
+        );
+        assert_eq!(seen, [0x000e, 0x0900, 0x0a15, 0x0a43]);
+    }
     #[test]
     fn every_registered_connection_expires_at_replug_including_receiver_children() {
         for &pid in super::super::PRODUCTS.keys() {

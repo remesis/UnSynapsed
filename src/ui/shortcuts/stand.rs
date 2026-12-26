@@ -37,6 +37,12 @@ impl State {
             self.launches = Arc::default();
         }
     }
+    pub(super) fn discard_pending(&mut self) {
+        self.clear_actions();
+        if let Some(watcher) = &mut self.watcher {
+            let _ = watcher.read(true);
+        }
+    }
     pub(super) fn is_active(&self, id: &str) -> bool {
         self.binding.as_deref() == Some(id)
             && self

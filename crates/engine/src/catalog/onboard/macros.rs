@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
-pub(super) struct Plan {
+pub(in crate::catalog) struct Plan {
     existing: BTreeMap<String, u16>,
     pending: BTreeMap<String, Sequence>,
     pub(super) retained: BTreeMap<String, Vec<u16>>,
@@ -80,6 +80,15 @@ impl Plan {
     }
 
     pub fn resolve(&self, l: &mut Link, inventory: &Inventory) -> Result<BTreeMap<String, u16>> {
+        self.resolve_checked(l, inventory, |_| Ok(()))
+    }
+
+    pub fn resolve_checked(
+        &self,
+        l: &mut Link,
+        inventory: &Inventory,
+        check: impl Fn(&mut Link) -> Result<()>,
+    ) -> Result<BTreeMap<String, u16>> {
         let mut out = self.existing.clone();
         if !self.pending.is_empty() {
             let limit = self.capacity(l)?;
@@ -107,6 +116,7 @@ impl Plan {
                     current == limit && left >= 256 + bytes.len().div_ceil(256) * 256,
                     "Available memory changed"
                 );
+                check(l)?;
                 inventory.check(l)?;
                 l.upload_into(id, seq, &bytes, count)?;
                 ids.insert(id);

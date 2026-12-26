@@ -80,6 +80,229 @@ mod tests {
         }
     }
 
+    fn release_trigger<S: Sink>(player: &mut Player<S>, program: &Program) -> Result<bool> {
+        let mut down = tracks_release(program);
+        playback_tick(player, program, &mut down, || Ok(false), |_| unreachable!())?
+            .context("Expected the release to finish this program")
+    }
+
+    #[test]
+    fn a_held_shortcut_can_stop_before_its_first_action() -> Result<()> {
+        let now = Instant::now();
+        for delay in [Delay(500), RandomDelay(500, 700)] {
+            let program = Program::Macro(
+                ActionKind::MacroHeld,
+                0,
+                vec![Buttons(0), Media(0), delay, Down(4), Up(4)],
+            );
+            for tick in [false, true] {
+                let trace = Trace::default();
+                let mut player = Player::new(&trace, 1);
+                player.event(0, &program, true)?;
+                if tick {
+                    player.tick(0, &program, now)?;
+                    assert!(player.voices[0].due.is_some());
+                }
+                assert!(!release_trigger(&mut player, &program)?);
+                player.tick(0, &program, now + Duration::from_secs(1))?;
+                assert!(trace.0.borrow().is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn completed_held_input_counts_across_the_next_iterations_delay() -> Result<()> {
+        let now = Instant::now();
+        let trace = Trace::default();
+        let mut player = Player::new(&trace, 1);
+        for rows in [vec![Down(4), Up(4)], vec![Wheel(true)]] {
+            let steps = std::iter::once(Delay(100)).chain(rows).collect();
+            let program = Program::Macro(ActionKind::MacroHeld, 0, steps);
+            player.event(0, &program, true)?;
+            for elapsed in [0, 101, 120] {
+                player.tick(0, &program, now + Duration::from_millis(elapsed))?;
+            }
+            assert_eq!(player.voices[0].index, 1);
+            assert!(release_trigger(&mut player, &program)?);
+        }
+        assert_eq!(
+            *trace.0.borrow(),
+            [(Keyboard(4), true), (Keyboard(4), false), (Mouse(9), true)]
+        );
+        let program = Program::Macro(ActionKind::MacroHeld, 0, vec![Text("sample".into())]);
+        player.event(0, &program, true)?;
+        player.tick_with(0, &program, now, |_| Ok(()))?;
+        assert!(release_trigger(&mut player, &program)?);
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_staggered_chord_cannot_finish_or_advance_a_queue() -> Result<()> {
+        let now = Instant::now();
+        for tick in [false, true] {
+            for delay in [0, 100] {
+                let chord = held_chord(&Sequence {
+                    name: "test".into(),
+                    steps: vec![Down(224), Delay(delay), Down(4)],
+                })
+                .unwrap();
+                let program = Program::Macro(ActionKind::MacroRepeat, 1, chord.steps);
+                let trace = Trace::default();
+                let finished = Player::new(&trace, 1).run_checked(|player| {
+                    player.event(0, &program, true)?;
+                    if tick {
+                        player.tick(0, &program, now)?;
+                    }
+                    release_trigger(player, &program)
+                })?;
+                assert_eq!(finished, delay == 0);
+                let expected = if delay == 0 {
+                    vec![
+                        (Keyboard(224), true),
+                        (Keyboard(4), true),
+                        (Keyboard(4), false),
+                        (Keyboard(224), false),
+                    ]
+                } else if tick {
+                    vec![(Keyboard(224), true), (Keyboard(224), false)]
+                } else {
+                    vec![]
+                };
+                assert_eq!(*trace.0.borrow(), expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_skipped_hold_phase_is_interrupted_but_release_actions_still_run() -> Result<()> {
+        use MacroPart::{Hold, Press, Release};
+        for release_action in [false, true] {
+            let mut steps = vec![
+                Part(Press),
+                Part(Hold),
+                Delay(500),
+                Wheel(true),
+                Part(Release),
+            ];
+            if release_action {
+                steps.push(Wheel(false));
+            }
+            validate_steps(&steps)?;
+            let program = Program::Macro(ActionKind::MacroRepeat, 1, steps);
+            for tick in [false, true] {
+                let trace = Trace::default();
+                let mut player = Player::new(&trace, 1);
+                player.event(0, &program, true)?;
+                if tick {
+                    player.tick(0, &program, Instant::now())?;
+                }
+                assert_eq!(release_trigger(&mut player, &program)?, release_action);
+                let expected = if release_action {
+                    vec![(Mouse(10), true)]
+                } else {
+                    vec![]
+                };
+                assert_eq!(*trace.0.borrow(), expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_shots_do_not_probe_the_trigger_and_direct_holds_wait_for_release() -> Result<()> {
+        let trace = Trace::default();
+        let mut player = Player::new(&trace, 1);
+        let once = Program::Macro(ActionKind::MacroRepeat, 1, vec![Down(4), Up(4)]);
+        let mut down = tracks_release(&once);
+        player.event(0, &once, true)?;
+        assert_eq!(
+            playback_tick(
+                &mut player,
+                &once,
+                &mut down,
+                || unreachable!(),
+                |_| unreachable!()
+            )?,
+            Some(true)
+        );
+        let direct = Program::Direct(Mouse(6));
+        let mut player = Player::new(&trace, 1);
+        player.event(0, &direct, true)?;
+        let mut down = tracks_release(&direct);
+        for pressed in [true, false] {
+            assert_eq!(
+                playback_tick(
+                    &mut player,
+                    &direct,
+                    &mut down,
+                    || Ok(pressed),
+                    |_| unreachable!()
+                )?,
+                (!pressed).then_some(true)
+            );
+        }
+        assert_eq!(
+            *trace.0.borrow(),
+            [
+                (Keyboard(4), true),
+                (Keyboard(4), false),
+                (Mouse(6), true),
+                (Mouse(6), false)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_alt_release_is_not_hidden_by_focus_loss() -> Result<()> {
+        struct Keys {
+            releases: Vec<Key>,
+            persistent: bool,
+        }
+        impl Sink for &mut Keys {
+            fn send(&mut self, key: Key, down: bool) -> Result<()> {
+                if !down {
+                    self.releases.push(key);
+                    ensure!(self.releases.len() != 1, "transient keypad release");
+                    ensure!(
+                        !self.persistent || key != Keyboard(226),
+                        "declined Alt release"
+                    );
+                }
+                Ok(())
+            }
+        }
+        for persistent in [true, false] {
+            let mut keys = Keys {
+                releases: vec![],
+                persistent,
+            };
+            let focused = std::cell::Cell::new(true);
+            let run = Player::new(output(&mut keys, || focused.get()), 1).run_checked(|p| {
+                p.change(0, Keyboard(226), true)?;
+                p.change(0, Keyboard(91), true)?;
+                focused.set(false);
+                check(|| focused.get())?;
+                Ok(true)
+            });
+            let result = finish(run);
+            if persistent {
+                let err = result.unwrap_err();
+                assert_eq!(err.root_cause().to_string(), "declined Alt release");
+            } else {
+                assert!(!result?);
+            }
+            let mut expected = vec![Keyboard(91), Keyboard(91), Keyboard(226)];
+            if persistent {
+                expected.push(Keyboard(226));
+            }
+            assert_eq!(keys.releases, expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn focus_loss_in_one_tick_stops_nested_queues_before_any_new_press_or_motion() -> Result<()> {
         for action in [

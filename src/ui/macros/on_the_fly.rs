@@ -6,7 +6,7 @@ use crate::catalog::{PRODUCTS, Product, onboard::local::record_switch};
 pub(in crate::ui) struct Armed {
     input: record_switch::Switch,
     since: f64,
-    started: Option<f64>,
+    pub(in crate::ui) started: Option<f64>,
     events: Vec<Step>,
 }
 

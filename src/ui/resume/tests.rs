@@ -13,6 +13,131 @@ fn stored(name: &str, slot: u8) -> Choice {
 }
 
 #[test]
+fn an_open_naga_session_does_not_save_a_wake_for_an_unrelated_reopen() -> anyhow::Result<()> {
+    use crate::worker::Inventory;
+    let mut app = App::workspace(&Context::default());
+    let unit = Unit::new(DOCK, b"receiver", 1);
+    let mut scan = Inventory {
+        arrivals: [(DOCK, unit)].into(),
+        usb: vec![DOCK],
+        ..Default::default()
+    };
+    for awake in [true, false, true] {
+        scan.receiver_slots.insert(
+            DOCK,
+            crate::pairing::Inventory::read(&mut unsynapsed_engine::simulation::dock([
+                2,
+                awake.into(),
+                0,
+                0xe8,
+                0,
+                255,
+                255,
+            ]))?,
+        );
+        scan.paired_routes = awake.then_some(DOCK).into_iter().collect();
+        let starts = app.reconnect.inventory(&scan);
+        app.queue_catalog_resume(&scan, &starts);
+        app.hardware.refresh(Ok(scan.clone()), false);
+        if !app.online {
+            assert!(app.reconnect.mouse_arrived(DOCK, Some(unit)));
+            app.online = true;
+            app.pid = DOCK;
+        }
+    }
+    assert!(!app.reconnect.mouse_arrived(DOCK, Some(unit)));
+    assert!(app.pending.is_none() && !app.resume.waiting(DOCK));
+    Ok(())
+}
+
+#[test]
+fn a_receiver_profile_follows_only_the_verified_child_and_its_own_wake() -> anyhow::Result<()> {
+    use crate::worker::Inventory;
+    let dir = tempfile::tempdir()?;
+    let mut app = App::workspace(&Context::default());
+    app.test_desktop(&dir);
+    let unit = Unit::new(DOCK, b"receiver", 1);
+    let pid = 0xe3;
+    app.save_active_profiles(|book| {
+        book.insert(
+            key(pid, unit),
+            Choice {
+                model: PRODUCTS[&pid].model,
+                name: "Office".into(),
+                source: Source::Local([1; 32]),
+            },
+        );
+    });
+    let awake = Inventory {
+        arrivals: [(DOCK, unit)].into(),
+        usb: vec![DOCK],
+        radios: [(pid, DOCK)].into(),
+        receiver_slots: [(
+            DOCK,
+            crate::pairing::Inventory::read(&mut unsynapsed_engine::simulation::dock([
+                2, 1, 0, 0xe3, 0, 255, 255,
+            ]))?,
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let observe = |app: &mut App, scan: &Inventory| {
+        for id in app.hardware.lost_connections(scan) {
+            app.disconnect_catalog(id);
+        }
+        let starts = app.reconnect.inventory(scan);
+        app.queue_catalog_resume(scan, &starts);
+        app.hardware.refresh(Ok(scan.clone()), false);
+    };
+    observe(&mut app, &awake);
+    assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    // A failed scan suspends the pending selection. If recovery finds
+    // competing receivers, revoke it even though the old route still exists.
+    app.hardware.refresh(Err("Scan failed".into()), false);
+    app.poll_resume(&Context::default());
+    assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    observe(&mut app, &awake);
+    assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    app.hardware.refresh(Err("Scan failed".into()), false);
+    let mut duplicate = awake.clone();
+    duplicate.usb.push(crate::pairing::DOCK_PRO);
+    observe(&mut app, &duplicate);
+    assert!(!app.resume.waiting(pid));
+    observe(&mut app, &awake);
+    assert!(!app.resume.waiting(pid));
+    let mut lost = awake.clone();
+    lost.radios.clear();
+    lost.receiver_slots.clear();
+    observe(&mut app, &lost);
+    observe(&mut app, &awake);
+    assert!(!app.resume.waiting(pid));
+    let mut asleep = lost;
+    asleep.receiver_slots.insert(
+        DOCK,
+        crate::pairing::Inventory::read(&mut unsynapsed_engine::simulation::dock([
+            2, 0, 0, 0xe3, 0, 255, 255,
+        ]))?,
+    );
+    observe(&mut app, &asleep);
+    observe(&mut app, &awake);
+    assert_eq!(app.resume.due.get(&pid), Some(&unit));
+    app.released_radio(unit, pid);
+    observe(&mut app, &awake);
+    assert!(!app.resume.waiting(pid));
+    let mut replacement = awake;
+    replacement
+        .arrivals
+        .insert(DOCK, Unit::new(DOCK, b"different dock", 2));
+    observe(&mut app, &replacement);
+    assert!(!app.resume.waiting(pid));
+    let returned = Unit::new(DOCK, b"receiver", 3);
+    replacement.arrivals.insert(DOCK, returned);
+    observe(&mut app, &replacement);
+    assert_eq!(app.resume.due.get(&pid), Some(&returned));
+    Ok(())
+}
+
+#[test]
 fn computers_restore_their_own_verified_selection_and_ignore_other_units() {
     let dock = Unit::new(DOCK, b"dock", 2);
     let returned = Unit::new(DOCK, b"dock", 3);

@@ -221,6 +221,11 @@ impl WindowKeys {
         Ok(true)
     }
     fn run(mut self, rx: mpsc::Receiver<()>) -> Result<()> {
+        let result = self.listen(rx);
+        self.pairs.routing.finish()?;
+        result
+    }
+    fn listen(&mut self, rx: mpsc::Receiver<()>) -> Result<()> {
         let mut heartbeat = Instant::now();
         let mut check = Instant::now();
         'poll: loop {
@@ -249,7 +254,7 @@ impl WindowKeys {
                 _ => {}
             }
         }
-        self.pairs.routing.finish()
+        Ok(())
     }
 }
 // A secondary button can be forwarded while another button owns the grab.

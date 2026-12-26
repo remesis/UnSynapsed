@@ -103,7 +103,7 @@ familySelect.onchange=()=>chooseCategory(familySelect.value);
 more.append(icon("all","category-symbol"),moreLabel,icon("down","arrow"),familySelect);
 $("types").append(more);
 
-const productIds=new Set(models.flatMap(m=>m.paths.flatMap(p=>[p.pid,p.usb?.slice(-4)])));
+const productIds=new Set(models.flatMap(m=>m.paths.flatMap(p=>[p.pid,p.usb?.slice(-4),...(p.components||[])])));
 $("version").textContent="v"+catalog.version;
 
 function normal(value) {
@@ -123,11 +123,13 @@ function matches() {
       if (writable.checked && !p.variants.some(v=>v.access==="controls")) return false;
       if(full) {
         const address=p.usb || (p.kinds.some(k=>["USB","Receiver","PlayStation","Xbox","Shared ID"].includes(k)) ? "1532:"+p.pid : "");
-        return address===(full[1]+":"+full[2]).toUpperCase();
+        return address===(full[1]+":"+full[2]).toUpperCase() ||
+          (full[1]==="1532" && p.components?.includes(full[2].toUpperCase()));
       }
-      if(pid && (p.pid===pid || p.usb?.endsWith(":"+pid))) return true;
+      if(pid && (p.pid===pid || p.usb?.endsWith(":"+pid) || p.components?.includes(pid))) return true;
       if(pid && productIds.has(pid)) return false;
       return terms.every(word=>name.includes(word) || word===p.pid.toLowerCase() ||
+        (p.panel && normal(p.panel).includes(word)) ||
         p.kinds.some(kind=>normal(kind)===word));
     });
     if(!paths.length) continue;
@@ -166,7 +168,6 @@ function summary(group) {
   } else fallback();
   const name=el("span"), sub=el("span","sub",familyName(group.family)+"  ·  ");
   sub.append(group.paths.length===1 ? el("code","",group.paths[0].pid) : group.paths.length+" IDs");
-  if(group.legacy && group.models[0].extra==="Legacy") sub.append("  ·  Legacy");
   name.append(el("span","title",group.name),sub);
   device.append(thumb,name);
   const links=el("span","links");
@@ -208,12 +209,14 @@ async function share(btn,pid) {
 function notes(model,p) {
   const entries=[];
   if(p.usb) entries.push("USB ID "+p.usb);
+  if(p.components) entries.push("Related USB component "+(p.components.length===1?"ID ":"IDs ")+p.components.join(", ")+". Controls require the separate 1532:"+p.pid+" connection.");
   if(p.dpi&&!p.paired) entries.push("Up to "+p.dpi.toLocaleString("en-US")+" DPI");
   if(p.resize) entries.push("Adjustable stage count");
   if(p.rates?.length&&!p.paired) entries.push("Polling "+p.rates.join(" / ")+" Hz");
   if(p.zones?.length) entries.push("Lighting zones • "+p.zones.join(", "));
   if(p.imports) entries.push("Profile import");
   if(p.local) entries.push("Local playback for "+p.local.join(", "));
+  if(p.desktop) entries.push("Local mappings for "+p.desktop+" desktop inputs need UnSynapsed running and the linked app in focus. Other devices sending the same inputs can also trigger them. Linux requires X11.");
   if(p.dial) entries.push("Dial presets include "+p.dial.join(", "));
   if(p.variants.some(v=>v.os==="windows" && v.driver)) entries.push("Some remaps require a Windows filter driver to block the original action.");
   if(p.ack?.length) entries.push("Cannot verify changes by reading back "+p.ack.join(", ")+".");
@@ -269,7 +272,7 @@ function detail(m,p) {
   copy.setAttribute("aria-label",copyLabel+" for "+m.name+" "+p.pid);
   copy.prepend(icon("link"));
   for(const kind of p.kinds) top.append(label(kind));
-  top.append(el("code","","ID "+p.pid),copy);
+  top.append(el("code","",p.panel || "ID "+p.pid),copy);
   block.append(top);
   block.append(supportRows(p));
   const facts=notes(m,p);
@@ -289,6 +292,7 @@ function detail(m,p) {
     if(p.rates?.length) limits.push(Math.max(...p.rates).toLocaleString("en-US")+" Hz");
     block.append(related(p.paired,p.partner,"When paired, the mouse supports up to "+limits.join(" and ")+"."));
   }
+  if(p.panel) block.append(related(m.id,m.name+" ("+m.id+")","See the main entry for monitor controls."));
   if(m.docks && p.storage) for(const dock of m.docks) {
     block.append(related(dock.pid,dock.name,dock.rate?"Up to "+dock.rate.toLocaleString("en-US")+" Hz when paired with this dock.":"Compatible dock"));
   }

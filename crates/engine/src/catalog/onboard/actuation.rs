@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub mod behavior;
+mod diagnostic;
+pub(in crate::catalog) use diagnostic::summary;
 pub mod gaming;
 mod legacy;
 pub mod magnetic;
@@ -449,6 +451,29 @@ fn read(l: &mut Link, op: u8, slot: u8, ids: &[u8]) -> Result<Vec<u8>> {
     );
     Ok(r)
 }
+
+// Synapse rzDevice25 getMultiAnalogKeyActuationPoint and
+// getMultiAnalogKeyRapidTrigger use 15 and 13 switches per GET. Diagnostics
+// and the editor must validate exactly the same addresses and distances.
+fn read_switches(
+    l: &mut Link,
+    slot: u8,
+    op: u8,
+    keys: &[u8],
+    mut visit: impl FnMut(&[u8], Key),
+) -> Result<()> {
+    let max = maximum(PRODUCTS[&l.pid].model);
+    for group in keys.chunks(78 / stride(op)) {
+        let table = read(l, op, slot, group)?;
+        for row in table[2..].chunks_exact(stride(op)) {
+            let key = decode(op, row, max)
+                .with_context(|| format!("Key {} returned invalid switch data", row[0]))?;
+            visit(row, key);
+        }
+    }
+    Ok(())
+}
+
 impl Packet {
     fn current(&self, l: &mut Link, slot: u8) -> Result<Vec<u8>> {
         if self.op == modtap::OP {
@@ -721,22 +746,16 @@ impl Snapshot {
             if rapid(p.pid) {
                 let keys = ids.keys().copied().collect::<Vec<_>>();
                 for op in [POINT, RAPID] {
-                    for group in keys.chunks(78 / stride(op)) {
-                        let table = read(l, op, id, group)?;
-                        for row in table[2..].chunks_exact(stride(op)) {
-                            let key = decode(op, row, maximum(p.model)).with_context(|| {
-                                format!("Key {} returned invalid switch data", row[0])
-                            })?;
-                            let state = snap.values.keys.entry(ids[&row[0]].into()).or_default();
-                            if op == POINT {
-                                state.point = key.point;
-                                state.release = key.release;
-                            } else {
-                                state.rapid = key.rapid;
-                            }
-                            snap.raw.insert((op, row[0], 0), row.to_vec());
+                    read_switches(l, id, op, &keys, |row, key| {
+                        let state = snap.values.keys.entry(ids[&row[0]].into()).or_default();
+                        if op == POINT {
+                            state.point = key.point;
+                            state.release = key.release;
+                        } else {
+                            state.rapid = key.rapid;
                         }
-                    }
+                        snap.raw.insert((op, row[0], 0), row.to_vec());
+                    })?;
                 }
                 let c = read(l, CONTINUOUS, id, &[])?;
                 snap.values.continuous = Some(c[1] != 0);

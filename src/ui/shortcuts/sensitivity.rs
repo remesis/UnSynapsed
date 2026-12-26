@@ -75,7 +75,7 @@ impl Registration {
 }
 
 // A receiver can multiplex a keyboard or another mouse's wheel onto the
-// same Windows mouse collection. The hook cannot distinguish those children.
+// same Windows mouse collection. Neither input backend can distinguish those children.
 fn shared_wheel_source(
     pid: u16,
     receiver: u16,
@@ -101,30 +101,45 @@ impl App {
     }
 
     pub(super) fn sensitivity_scope(&self, sensor: Sensor) -> Option<Scope> {
+        self.sensitivity_scope_checked(sensor).ok()
+    }
+
+    pub(super) fn sensitivity_scope_checked(&self, sensor: Sensor) -> Result<Scope, &'static str> {
         let pid = sensor.pid;
-        let unit = self.hardware.arrival(pid)?;
-        if self.switching_busy()
-            || unit.bluetooth
-            || unit.pid != self.hardware.radios.get(&pid).copied().unwrap_or(pid)
-            || self.shortcut_sensor(sensor.model)?.pid != pid
-        {
-            return None;
+        let unit = self
+            .hardware
+            .arrival(pid)
+            .ok_or("Device arrival unavailable")?;
+        if self.switching_busy() {
+            return Err("Profile switch pending");
+        }
+        if unit.bluetooth {
+            return Err("Bluetooth route unsupported");
+        }
+        if unit.pid != self.hardware.radios.get(&pid).copied().unwrap_or(pid) {
+            return Err("Receiver route mismatch");
+        }
+        if self.shortcut_sensor(sensor.model).map(|s| s.pid) != Some(pid) {
+            return Err("Mouse route missing or ambiguous");
         }
         let (slot, key, profile) = if sensor.model == WIRED {
             if self.mouse_preview() && !self.live_mouse() {
-                return None;
+                return Err("Profile preview or inactive profile");
             }
-            let key = self.current_mouse_slot()?;
+            let key = self
+                .current_mouse_slot()
+                .ok_or("Active mouse slot unavailable")?;
             (
                 key.id,
                 Some(key),
                 self.profile_label(crate::model::Target::Mouse).to_owned(),
             )
         } else {
-            if self.catalog_inactive(pid, false)
-                || (self.product.opened(pid) && self.product.preview)
-            {
-                return None;
+            if self.catalog_inactive(pid, false) {
+                return Err("Selected profile is not the verified active profile");
+            }
+            if self.product.opened(pid) && self.product.preview && !self.live_catalog_profile(pid) {
+                return Err("Profile preview is open");
             }
             let profile = self
                 .library
@@ -133,16 +148,23 @@ impl App {
                 .map_or("Default", |p| p.selected.as_str())
                 .to_owned();
             if sensor.banked() {
-                let id = self.active_catalog_slot(pid)?;
-                if !(1..=crate::catalog::onboard::spec(pid)?.slots).contains(&id) {
-                    return None;
+                let id = self
+                    .active_catalog_slot(pid)
+                    .ok_or("Active catalog slot unavailable")?;
+                if !(1..=crate::catalog::onboard::spec(pid)
+                    .ok_or("Profile specification unavailable")?
+                    .slots)
+                    .contains(&id)
+                {
+                    return Err("Active slot outside supported range");
                 }
                 let key = self
                     .switching
                     .identities
                     .get(&pid)
                     .cloned()
-                    .or_else(|| (id == 1).then(|| Slot::named(1, "Default")))?;
+                    .or_else(|| (id == 1).then(|| Slot::named(1, "Default")))
+                    .ok_or("Active slot identity unavailable")?;
                 (id, Some(key), profile)
             } else {
                 (1, None, profile)
@@ -152,9 +174,9 @@ impl App {
             .as_ref()
             .is_some_and(|key| key.id != slot || (slot > 1 && key.identity.is_none()))
         {
-            return None;
+            return Err("Active slot identity mismatch or missing identity");
         }
-        Some(Scope {
+        Ok(Scope {
             pid,
             unit,
             slot,
@@ -330,7 +352,7 @@ pub(super) const FLY_ENABLED: &str = "on-the-fly-enabled";
 pub(super) const WHEEL_SCOPE: &str = if cfg!(target_os = "macos") {
     "While held, any mouse wheel can adjust this mouse’s DPI. Continuous and horizontal scrolling pass through."
 } else {
-    "Windows must detect only one mouse. The wheel controls DPI while held."
+    "Hold the shortcut and scroll the selected mouse. With other mouse sources, normal scrolling also works."
 };
 pub(super) fn fly_steps(model: u16) -> Vec<u16> {
     let Some(f) = crate::panels::sensitivity(model) else {
@@ -351,14 +373,20 @@ pub(in crate::ui) fn fly_enabled(app: &App, model: u16) -> bool {
         .get(&model)
         .and_then(|p| p.preferences.get(&p.selected))
         .and_then(|p| p.get(FLY_ENABLED));
-    // An explicitly saved global link is sufficient on a mouse with no
-    // per-profile switch. Respect a subsequent local opt-out.
+    // Legacy assignments may have been saved before the toggle existed.
+    // Only a binding in this profile can opt that profile in implicitly.
     match saved {
         Some(crate::product::Preference::Toggle(on)) => *on,
-        None => app
-            .global_links()
-            .iter()
-            .any(|link| App::fly_link(model, link)),
+        None => app.library.products.get(&model).is_some_and(|set| {
+            set.entries.get(&set.selected).is_some_and(|layers| {
+                app.global_links().iter().any(|link| {
+                    App::fly_link(model, link)
+                        && layers
+                            .iter()
+                            .any(|layer| layer.values().any(|a| a.binding == link.chord.binding()))
+                })
+            })
+        }),
         _ => false,
     }
 }
@@ -445,7 +473,9 @@ mod tests {
     #[test]
     fn a_wheel_draft_never_activates_a_shortcut_and_settings_follow_the_profile() {
         use crate::product::Preference;
+        let dir = tempfile::tempdir().unwrap();
         let mut app = App::workspace(&Context::default());
+        app.test_desktop(&dir);
         let p = &PRODUCTS[&0x67];
         let model = p.model;
         let steps = fly_steps(model);
@@ -461,7 +491,9 @@ mod tests {
             },
             enabled: true,
         };
-        app.shortcuts.inline.link = Some(draft);
+        app.shortcuts.inline.link = Some(draft.clone());
+        assert!(!fly_enabled(&app, model));
+        assert!(app.save_global_links(vec![draft]));
         assert!(!fly_enabled(&app, model));
         let profiles = app.library.products.entry(model).or_default();
         profiles

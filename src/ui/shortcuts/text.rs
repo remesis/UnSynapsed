@@ -21,9 +21,13 @@ impl Block {
             trf!("Text · {0}", self.name)
         }
     }
-    pub(super) fn paste(&self, owner: &mut Option<arboard::Clipboard>) -> anyhow::Result<()> {
+    pub(super) fn paste(
+        &self,
+        owner: &mut Option<arboard::Clipboard>,
+        expected: Option<&playback::Target>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(self.valid(), "Review this text block in App Shortcuts.");
-        playback::paste(&self.body, owner)
+        playback::paste(&self.body, owner, expected)
     }
     pub(super) fn editor(&mut self, ui: &mut Ui) {
         let width = ui.available_width().clamp(100., 470.);

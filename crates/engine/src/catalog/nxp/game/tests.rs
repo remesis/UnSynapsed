@@ -54,8 +54,9 @@ impl Default for Wire {
 }
 impl Wire {
     fn play(&mut self, g: &mut GameLights, pid: u16, p: &Paint, begin: bool) -> Result<()> {
-        g.update(pid, p, begin, |previous, next| {
-            Claim::show(self, pid, p.owner, previous, next)
+        let unit = Unit::new(pid, b"headset", 1);
+        g.update(unit, p, begin, |previous, next| {
+            Claim::show(self, unit, p.owner, previous, next)
         })
     }
     fn stop(&mut self, g: &mut GameLights) -> Result<()> {
@@ -131,6 +132,36 @@ impl Write for Wire {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn identical_headset_replug_cannot_inherit_game_frames_or_restoration() -> Result<()> {
+    let mut wire = Wire::default();
+    let mut game = GameLights::default();
+    let pid = 0x052c;
+    let first = Unit::new(pid, b"headset", 1);
+    let replacement = Unit::new(pid, b"headset", 2);
+    wire.play(&mut game, pid, &paint(), true)?;
+    for begin in [false, true] {
+        assert!(
+            game.update(replacement, &other(), begin, |_, _| {
+                panic!("must not open a replacement")
+            })
+            .is_err()
+        );
+    }
+    Scope::Device(replacement).run(|| {
+        game.finish(&BTreeSet::new(), |claim| {
+            assert_eq!(units::selected(), Some(first));
+            if units::accepts(pid, || Some(replacement)) {
+                claim.restore(&mut Board(&mut wire))?;
+            }
+            Ok(())
+        })
+    })?;
+    assert_eq!(wire.writes.len(), 1);
+    assert!(game.0.is_none());
+    Ok(())
 }
 
 #[test]

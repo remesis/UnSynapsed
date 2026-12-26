@@ -317,6 +317,61 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn kraken_mic_preview_applies_enhancements_without_duplication_of_hardware_eq() {
+        for pid in [0x567, 0x568] {
+            let p = &PRODUCTS[&pid];
+            assert!(has_preview(p) && p.controls.contains(&Control::MicEq));
+            let panel = panels::for_tab(p.model, MIC)
+                .iter()
+                .find(|g| g.title == "Mic Equalizer")
+                .unwrap();
+            let mut eq = crate::equalizer::Editor::open(MIC, panel, |_| None).unwrap();
+            assert!(eq.select("Mic", "Custom"));
+            eq.edit(vec![6; 10]);
+            let mut form = Form {
+                saved: eq.preferences(),
+                ..Default::default()
+            };
+            let setting = |label: &str| key(MIC, "Mic Enhancements", label);
+            for (name, level) in [
+                ("Vocal Clarity", 42),
+                ("Volume Normalization", 77),
+                ("Mic Noise Cancellation", 65),
+                (GATE, 4),
+            ] {
+                form.saved.insert(setting(name), Preference::Toggle(true));
+                form.saved
+                    .insert(setting(&format!("{name} Level")), Preference::Number(level));
+            }
+            let plan = mix(p, &form).mic.unwrap();
+            assert_eq!(
+                plan,
+                Plan {
+                    clarity: 42,
+                    normalize: 77,
+                    denoise: 65,
+                    gate: 80,
+                    ..Plan::default()
+                }
+            );
+            form.set(setting("Vocal Clarity Level"), Preference::Number(100));
+            form.set(setting(GATE), Preference::Toggle(false));
+            let changed = Plan {
+                clarity: 100,
+                gate: 0,
+                ..plan
+            };
+            assert_eq!(mix(p, &form).mic, Some(changed));
+            #[cfg(target_os = "linux")]
+            {
+                let app = App::workspace(&Context::default());
+                assert_eq!(app.app_mix(p, &form, Mode::Mic).mic, Some(changed));
+                assert!(app.app_audio.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn hardware_noise_cancellation_is_never_applied_to_monitor_audio_twice() {
         for pid in [0x057c, 0x05a4, 0x05b3] {
             let p = &crate::catalog::PRODUCTS[&pid];

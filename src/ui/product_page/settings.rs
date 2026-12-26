@@ -463,12 +463,14 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
             });
         }
     };
+    let mut battery_error = false;
     if app.hardware.selected != Some(p.pid) || app.hardware.readings.is_empty() {
         for &c in &p.controls {
             include(c);
         }
     } else {
-        for (c, _, _) in &app.hardware.readings {
+        for (c, value, _) in &app.hardware.readings {
+            battery_error |= matches!(c, crate::catalog::Control::Battery(_)) && value.is_err();
             include(*c);
         }
     }
@@ -548,8 +550,15 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
         {
             // A live control can replace the widget without representing
             // every saved value (e.g. global vs per-zone brightness).
+            let individual_effects = g.name == "Effects"
+                && app.hardware.selected == Some(p.pid)
+                && app.hardware.readings.iter().any(|(c, v, _)| {
+                    matches!(c, crate::catalog::Control::Effect { .. })
+                        && c.live_only_for(p.pid)
+                        && v.is_ok()
+                });
             for field in fields() {
-                if superseded(p, g.name, &field.label, fast) {
+                if individual_effects || superseded(p, g.name, &field.label, fast) {
                     g.model_fields.push((title, field));
                 } else {
                     g.fields.push(field);
@@ -618,6 +627,7 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
     }
     if section == "Power"
         && !app.stopped
+        && !battery_error
         && !crate::catalog::room_lights::supported(p.pid)
         && p.pid != 0x301
         && app.hardware.catalog_charge(p.pid).is_some()
@@ -1216,9 +1226,7 @@ impl App {
                     crate::catalog::Control::Zone { .. } | crate::catalog::Control::Chroma(_)
                 )
             });
-        let special_brightness = crate::studio::quick::handles(p.pid)
-            && (p.pid == crate::catalog::hanbo::PID
-                || crate::catalog::speakers::v2::lighting(p.pid));
+        let special_brightness = crate::studio::quick::separate_brightness(p.pid);
         let inline_lighting_heading = section == "Lighting"
             && ((g.name == "Smart Dimming"
                 && (crate::catalog::smart_dimming::model(p.pid)
@@ -1359,10 +1367,7 @@ impl App {
                 }
                 return;
             }
-            if g.name == "Brightness"
-                && (p.pid == crate::catalog::hanbo::PID
-                    || crate::catalog::speakers::v2::lighting(p.pid))
-            {
+            if g.name == "Brightness" && crate::studio::quick::separate_brightness(p.pid) {
                 self.product_controls(ui, p.pid, Some((section, g.name)));
                 return;
             }
@@ -1560,23 +1565,7 @@ impl App {
             return;
         }
         #[cfg(windows)]
-        if section == "Lighting"
-            && self.hardware.owners.get(&p.pid)
-                == Some(&crate::catalog::dynamic_lighting::Owner::Windows)
-        {
-            ui.add_space(18.);
-            card(ui, |ui| {
-                heading(ui, tr("Windows Dynamic Lighting"));
-                caption(
-                    ui,
-                    tr(
-                        "Windows is selected for this device. Choose UnSynapsed under Device lighting to edit its effects here.",
-                    ),
-                );
-                if command(ui, tr("Open device lighting settings")).clicked() {
-                    self.go(Screen::Settings);
-                }
-            });
+        if section == "Lighting" && self.device_lighting_owner(ui, p.pid) {
             return;
         }
         if section == crate::catalog::Control::Dynamic.tab_for(p.pid)
@@ -1605,8 +1594,7 @@ impl App {
         let quick_lighting = (crate::catalog::scenes::candidate(p.pid)
             || crate::catalog::quick_lighting::matrix::supported(p.pid))
             && section == "Lighting"
-            && p.pid != crate::catalog::hanbo::PID
-            && !crate::catalog::speakers::v2::lighting(p.pid);
+            && !crate::studio::quick::separate_brightness(p.pid);
         let live = groups
             .iter()
             .any(|g| g.hardware.is_some() || screens::handles(p.pid, g.name))
@@ -1642,7 +1630,7 @@ impl App {
                 ui.set_width(full);
                 ui.spacing_mut().item_spacing.x = 10.;
                 #[cfg(any(windows, target_os = "linux"))]
-                if p.family == "Camera" && self.hardware.connected.contains(&p.pid) && !self.product.preview {
+                if crate::catalog::camera::known(p.pid) && self.hardware.connected.contains(&p.pid) && !self.product.preview {
                     self.product.video.show(ui, p.pid);
                 }
                 let tutorial = p.controls.contains(&crate::catalog::Control::Dynamic)
@@ -1988,6 +1976,36 @@ mod tests {
             );
         }
         assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn a_fresh_charge_in_the_header_cannot_hide_a_failed_receiver_restore() {
+        use crate::catalog::{Control, Value, sound};
+        use crate::worker::Inventory;
+        let mut app = App::workspace(&Context::default());
+        let pid = 0x53a;
+        let p = &PRODUCTS[&pid];
+        let scan = || Inventory {
+            usb: vec![pid],
+            battery: [(pid, (80, true))].into_iter().collect(),
+            ..Default::default()
+        };
+        app.hardware.refresh(Ok(scan()), true);
+        app.hardware.select(pid);
+        let c = Control::Battery(0);
+        app.hardware
+            .received(pid, Ok(vec![(c, Err(sound::RESTORE_FAILED.to_owned()))]));
+        app.hardware.refresh(Ok(scan()), false);
+        let card = |app: &App| {
+            groups(app, p, "Power")
+                .iter()
+                .any(|g| g.hardware == Some("Battery"))
+        };
+        assert_eq!(app.hardware.catalog_charge(pid), Some((80, true)));
+        assert!(card(&app));
+        app.hardware
+            .received(pid, Ok(vec![(c, Ok(Value::Battery(80, true)))]));
+        assert!(!card(&app));
     }
 
     #[test]
@@ -2529,7 +2547,7 @@ mod tests {
     #[test]
     fn both_mxic_controls_supersede_the_matching_profile_fields() {
         let group = "Mic Monitoring (Sidetone)";
-        for pid in [0x539, 0x53b, 0x555, 0x583, 0x584] {
+        for pid in [0x539, 0x53a, 0x53b, 0x53c, 0x555, 0x583, 0x584] {
             let p = &PRODUCTS[&pid];
             assert!(superseded(p, group, "Enabled", false));
             assert!(superseded(p, group, group, false));

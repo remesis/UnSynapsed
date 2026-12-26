@@ -7,13 +7,14 @@ use crate::catalog::{
         Installed, Target, Version,
         publication::{self, Publication},
     },
+    units::Unit,
 };
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 #[derive(Default)]
 pub(super) struct State {
     target: Option<Target>,
-    arrival: Option<crate::catalog::units::Unit>,
+    unit: Option<Unit>,
     incoming: Option<Receiver<Result<Publication, String>>>,
     reference: Option<Result<Publication, String>>,
     reading: Option<RequestId>,
@@ -24,11 +25,12 @@ impl State {
     fn busy(&self) -> bool {
         self.incoming.is_some() || self.reading.is_some()
     }
-    fn select(&mut self, target: Option<Target>, arrival: Option<crate::catalog::units::Unit>) {
-        if self.target != target || self.arrival != arrival {
+    fn select(&mut self, browser: &hardware::Browser, target: Option<Target>) {
+        let unit = target.and_then(|t| browser.arrivals.get(&t.transport()).copied());
+        if self.target != target || self.unit != unit {
             *self = Self {
                 target,
-                arrival,
+                unit,
                 ..Self::default()
             };
         }
@@ -86,13 +88,34 @@ fn target(browser: &hardware::Browser, pid: u16) -> Target {
     }
 }
 
-// Dock-routed targets borrow the physical receiver's arrival, just as
-// ordinary radio children do. A replacement at the same port is a new Unit.
-fn arrival(browser: &hardware::Browser, target: Target) -> Option<crate::catalog::units::Unit> {
-    browser.arrival(target.via.unwrap_or(target.pid))
+fn prerequisites_met(browser: &hardware::Browser, required: &[u16]) -> bool {
+    required.is_empty()
+        || required.iter().any(|id| {
+            browser.connected.contains(id)
+                && !browser.radios.contains_key(id)
+                && browser
+                    .arrivals
+                    .get(id)
+                    .is_some_and(|unit| unit.pid == *id && !unit.bluetooth)
+        })
 }
 
 fn support(p: &Product) -> String {
+    // Verified model support pages with downloads or firmware notes.
+    // Keep the generic search for editions without a precise article.
+    let article = match p.model {
+        0x0084 => Some(3717),  // DeathAdder V2
+        0x00b6 => Some(20158), // DeathAdder V3 Pro
+        0x00de => Some(20579), // Viper V3 Pro SE
+        0x0543 => Some(5726),  // Seiren V2 X
+        0x056b => Some(14265), // Kraken V4
+        0x0e03 => Some(3558),  // Kiyo
+        0x0e05 => Some(4104),  // Kiyo Pro
+        _ => None,
+    };
+    if let Some(id) = article {
+        return format!("https://mysupport.razer.com/app/answers/detail/a_id/{id}");
+    }
     let name = p
         .name
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -106,13 +129,13 @@ fn comparison(
     label: &str,
     current: Option<Version>,
     listed: Option<Version>,
-    applicable: bool,
+    comparable: bool,
 ) -> Option<String> {
     Some(match (current, listed) {
-        (Some(now), Some(new)) if now < new && applicable => {
+        (Some(now), Some(new)) if now < new && comparable => {
             trf!("{0} {1}  ·  Update available {2}", label, now, new)
         }
-        (Some(now), Some(new)) if now == new => {
+        (Some(now), Some(new)) if now == new && comparable => {
             trf!("{0} {1}  ·  Matches Razer’s listing", label, now)
         }
         (Some(now), Some(new)) => trf!("{0} {1}  ·  Razer lists {2}", label, now, new),
@@ -128,13 +151,11 @@ fn comparison(
 
 impl App {
     pub(super) fn retain_firmware_target(&mut self) {
-        if let Some(previous) = self.firmware.target
-            && (!self.hardware.connected_models().contains(&previous.pid)
-                || target(&self.hardware, previous.pid) != previous
-                || arrival(&self.hardware, previous) != self.firmware.arrival)
-        {
-            self.firmware.select(None, None);
-        }
+        let retained = self.firmware.target.filter(|previous| {
+            self.hardware.connected_models().contains(&previous.pid)
+                && target(&self.hardware, previous.pid) == *previous
+        });
+        self.firmware.select(&self.hardware, retained);
     }
 
     fn website_link(&mut self, ui: &mut Ui, title: &str, url: String) {
@@ -189,12 +210,9 @@ impl App {
             });
             let p = &PRODUCTS[&pid];
             let selected = target(&self.hardware, pid);
-            self.firmware
-                .select(Some(selected), arrival(&self.hardware, selected));
+            self.firmware.select(&self.hardware, Some(selected));
             self.firmware.poll();
-            let published = PRODUCTS
-                .get(&p.model)
-                .is_some_and(|base| base.variant == "Main");
+            let published = publication::available(p.model);
             if published {
                 caption(
                     ui,
@@ -225,6 +243,7 @@ impl App {
                     self.firmware.request(ui.ctx(), p.model);
                     if selected.readable() {
                         if !self.stopped
+                            && self.firmware.unit.is_some_and(|u| !u.bluetooth)
                             && let Ok(id) = self.submit(Job::Firmware(selected))
                         {
                             self.firmware.reading = Some(id);
@@ -278,8 +297,7 @@ impl App {
                 }
             };
             let needs = published.map_or(&[][..], |v| v.requires.as_slice());
-            let applicable =
-                needs.is_empty() || needs.iter().any(|id| self.hardware.connected.contains(id));
+            let applicable = prerequisites_met(&self.hardware, needs);
             if !applicable {
                 let devices = needs
                     .iter()
@@ -295,11 +313,19 @@ impl App {
                     trf!("Razer lists this version for use with {0}.", devices),
                 );
             }
-            if let Some(line) = comparison(
+            // The same updater is sometimes listed under unrelated models.
+            // Show both numbers without a verdict unless the article is
+            // pinned to this model and its connection requirements are met.
+            let guide = published
+                .filter(|_| applicable)
+                .and_then(|p| p.guide.clone());
+            if let Some([major, minor, build]) = current.and_then(|i| i.stream) {
+                ui.label(format!("{} {major}.{minor}.{build}", tr("Device")));
+            } else if let Some(line) = comparison(
                 tr(selected.device_label()),
                 current.and_then(|i| i.device),
                 published.and_then(|p| p.device),
-                applicable,
+                guide.is_some(),
             ) {
                 ui.label(line);
             }
@@ -309,11 +335,11 @@ impl App {
                 published
                     .filter(|_| selected.has_receiver())
                     .and_then(|p| p.receiver),
-                applicable,
+                guide.is_some(),
             ) {
                 ui.label(line);
             }
-            if applicable && let Some(link) = published.and_then(|p| p.guide.clone()) {
+            if let Some(link) = guide {
                 self.website_link(ui, tr("Razer firmware updater guide"), link);
                 caption(
                     ui,
@@ -349,6 +375,11 @@ mod tests {
             assert!(!text.contains("Update available"));
         }
         assert!(comparison("Device", None, None, true).is_none());
+        for version in [a, b] {
+            let text = comparison("Device", version, b, false).unwrap();
+            assert!(text.contains("Razer lists 1.10.0.0"));
+            assert!(!text.contains("Matches") && !text.contains("Update available"));
+        }
     }
 
     #[test]
@@ -358,8 +389,7 @@ mod tests {
         let pid = 0xa8;
         app.hardware.discovered(Ok(vec![pid]));
         let direct = target(&app.hardware, pid);
-        app.firmware
-            .select(Some(direct), arrival(&app.hardware, direct));
+        app.firmware.select(&app.hardware, Some(direct));
         // Get two request IDs from the idle worker without any hardware I/O.
         let old = app.worker.submit(Job::StopBrowser).unwrap();
         app.firmware.reading = Some(old);
@@ -370,8 +400,7 @@ mod tests {
         assert!(!app.firmware.busy());
         assert!(tx.send(Ok(Publication::default())).is_err());
         app.hardware.discovered(Ok(vec![pid]));
-        app.firmware
-            .select(Some(direct), arrival(&app.hardware, direct));
+        app.firmware.select(&app.hardware, Some(direct));
         let current = app.worker.submit(Job::StopBrowser).unwrap();
         app.firmware.reading = Some(current);
         app.firmware.installed(Some(old), direct, Err("old".into()));
@@ -393,50 +422,106 @@ mod tests {
     }
 
     #[test]
-    fn replacement_on_same_route_invalidates_firmware_results() {
-        use crate::catalog::units::Unit;
+    fn replacement_on_the_same_port_discards_pending_and_completed_versions() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        for via in [None, Some(0xa4)] {
+            let pid = 0xa8;
+            let master = via.unwrap_or(pid);
+            app.hardware.discovered(Ok(vec![pid, master]));
+            app.hardware.radios = via.map(|v| (pid, v)).into_iter().collect();
+            let unit = |arrival| Unit::new(master, b"same port", arrival);
+            app.hardware.arrivals.insert(master, unit(1));
+            let selected = target(&app.hardware, pid);
+            app.firmware.select(&app.hardware, Some(selected));
+            assert_eq!(app.firmware.unit, Some(unit(1)));
+            app.firmware.installed = Some(Ok(Installed::default()));
+            app.firmware.reference = Some(Ok(Publication::default()));
+            app.retain_firmware_target();
+            assert!(app.firmware.installed.is_some() && app.firmware.reference.is_some());
+            app.hardware.arrivals.insert(master, unit(2));
+            app.retain_firmware_target();
+            assert!(app.firmware.installed.is_none() && app.firmware.reference.is_none());
+            let old = app.worker.submit(Job::StopBrowser).unwrap();
+            app.firmware.reading = Some(old);
+            let (tx, rx) = channel();
+            app.firmware.incoming = Some(rx);
+            app.hardware.arrivals.remove(&master);
+            app.retain_firmware_target();
+            app.firmware
+                .installed(Some(old), selected, Ok(Installed::default()));
+            assert!(app.firmware.installed.is_none() && !app.firmware.busy());
+            assert!(tx.send(Ok(Publication::default())).is_err());
+        }
+    }
+
+    #[test]
+    fn dock_route_replacement_discards_pending_and_completed_versions() {
         use crate::model::{DOCK, WIRED};
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
-        for (pid, via) in [(0xa8, None), (0xa8, Some(0xa4)), (WIRED, Some(DOCK))] {
-            if via == Some(DOCK) {
-                app.hardware.discovered(Ok(vec![DOCK]));
-                app.hardware.paired_routes.insert(DOCK);
-            } else {
-                app.hardware.discovered(Ok(vec![pid]));
-            }
-            if let Some(receiver) = via.filter(|&via| via != DOCK) {
-                app.hardware.radios.insert(pid, receiver);
-            }
-            let selected = target(&app.hardware, pid);
-            let physical = via.unwrap_or(pid);
-            assert_eq!(selected.via, via);
-            assert_eq!(Job::Firmware(selected).arrival_pid(), Some(physical));
-            app.hardware
-                .arrivals
-                .insert(physical, Unit::new(physical, b"port", 1));
-            app.firmware
-                .select(Some(selected), arrival(&app.hardware, selected));
-            let old = app.worker.submit(Job::StopBrowser).unwrap();
-            app.firmware.reading = Some(old);
-            app.firmware.installed = Some(Ok(Installed::default()));
-            let (tx, rx) = channel();
-            app.firmware.incoming = Some(rx);
-            app.retain_firmware_target();
-            assert!(app.firmware.busy());
-            app.hardware
-                .arrivals
-                .insert(physical, Unit::new(physical, b"port", 2));
-            app.retain_firmware_target();
-            assert!(app.firmware.target.is_none());
-            assert!(app.firmware.installed.is_none());
-            assert!(!app.firmware.busy());
-            assert!(tx.send(Ok(Publication::default())).is_err());
-            app.firmware
-                .select(Some(selected), arrival(&app.hardware, selected));
-            app.firmware
-                .installed(Some(old), selected, Ok(Installed::default()));
-            assert!(app.firmware.installed.is_none());
+        app.hardware.discovered(Ok(vec![DOCK]));
+        app.hardware.paired_routes.insert(DOCK);
+        let selected = target(&app.hardware, WIRED);
+        assert_eq!(selected.via, Some(DOCK));
+        assert_eq!(Job::Firmware(selected).arrival_pid(), Some(DOCK));
+        app.hardware
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"dock", 1));
+        app.firmware.select(&app.hardware, Some(selected));
+        let old = app.worker.submit(Job::StopBrowser).unwrap();
+        app.firmware.reading = Some(old);
+        app.firmware.installed = Some(Ok(Installed::default()));
+        app.firmware.reference = Some(Ok(Publication::default()));
+        let (tx, rx) = channel();
+        app.firmware.incoming = Some(rx);
+        app.retain_firmware_target();
+        assert!(app.firmware.busy());
+        app.hardware
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"dock", 2));
+        app.retain_firmware_target();
+        assert!(app.firmware.installed.is_none() && app.firmware.reference.is_none());
+        assert!(!app.firmware.busy());
+        assert!(tx.send(Ok(Publication::default())).is_err());
+        app.firmware
+            .installed(Some(old), selected, Ok(Installed::default()));
+        assert!(app.firmware.installed.is_none());
+    }
+
+    #[test]
+    fn hyperflux_requirement_needs_a_real_direct_connection() {
+        let mut browser = hardware::Browser::default();
+        let pad = 0xcf;
+        browser.discovered(Ok(vec![0xaa, pad]));
+        assert!(prerequisites_met(&browser, &[]));
+        assert!(!prerequisites_met(&browser, &[pad]));
+        browser.arrivals.insert(pad, Unit::paired(pad, b"pad"));
+        assert!(!prerequisites_met(&browser, &[pad]));
+        browser.arrivals.insert(pad, Unit::new(pad, b"pad", 1));
+        assert!(prerequisites_met(&browser, &[pad]));
+        browser.radios.insert(pad, 0xa4);
+        assert!(!prerequisites_met(&browser, &[pad]));
+    }
+
+    #[test]
+    fn support_articles_are_specific_to_the_base_model_and_edition() {
+        for (pid, id) in [
+            (0x84, 3717),
+            (0xb6, 20158),
+            (0xde, 20579),
+            (0x543, 5726),
+            (0x56b, 14265),
+            (0xe03, 3558),
+            (0xe05, 4104),
+        ] {
+            assert_eq!(
+                support(&PRODUCTS[&pid]),
+                format!("https://mysupport.razer.com/app/answers/detail/a_id/{id}")
+            );
+        }
+        for pid in [0x7c, 0xc2, 0xc0, 0x542, 0x567, 0xe06, 0xe08] {
+            assert!(support(&PRODUCTS[&pid]).contains("/list/kw/"));
         }
     }
 

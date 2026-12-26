@@ -17,6 +17,7 @@ pub(in crate::ui) struct Row {
     pub output: String,
     pub category: String,
     pub custom: bool,
+    pub inactive: bool,
 }
 impl Row {
     fn visible(&self, custom: bool, search: &str) -> bool {
@@ -198,7 +199,7 @@ impl List {
                                 b.width() - w - 8.,
                                 SOFT,
                             );
-                            let color = if row.custom || r.hovered() {
+                            let color = if row.custom && !row.inactive || r.hovered() {
                                 GREEN
                             } else {
                                 INK

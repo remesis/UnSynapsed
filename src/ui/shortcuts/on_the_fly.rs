@@ -29,7 +29,9 @@ impl Gesture {
         // The same receiver may also expose a keyboard's wheel.
         anyhow::ensure!(
             !app.fly_shared_source(sensor),
-            "Wheel adjustment requires one mouse input source. Disconnect other pointers or use DPI up and down."
+            "Wheel adjustment requires one mouse input source. Disconnect other pointers or use DPI up and down. (shared receiver {:04X}; mouse {:04X})",
+            scope.unit.pid,
+            sensor.pid
         );
         #[cfg(windows)]
         let unit = scope.unit;
@@ -49,6 +51,7 @@ impl Gesture {
     }
     pub(super) fn same_target(&self, app: &App) -> bool {
         self.targets == Targets::capture(app)
+            && !app.fly_shared_source(self.sensor)
             && app.sensitivity_scope(self.sensor).as_ref() == Some(&self.scope)
     }
     fn current(&self, app: &App) -> bool {
@@ -64,6 +67,79 @@ impl Gesture {
     }
 }
 impl App {
+    // The UI-only selection path has no activation job of its own.
+    // Queue a restore against the old scope before installing a new one.
+    pub(in crate::ui) fn leave_fly_profile(&mut self, pid: u16) {
+        self.stop_fly();
+        let Some(sensor) = Sensor::new(pid).filter(|s| s.accepts(Adjustment::OnTheFly)) else {
+            return;
+        };
+        let Some(scope) = self
+            .shortcuts
+            .fly_profiles
+            .get(&pid)
+            .cloned()
+            .filter(|scope| self.hardware.arrival(pid) == Some(scope.unit))
+            .or_else(|| self.sensitivity_scope(sensor))
+        else {
+            return;
+        };
+        if let Err(error) = self.submit(Job::Sensitivity(crate::catalog::sensitivity::Request {
+            sensor,
+            action: Adjustment::OnTheFly,
+            trigger: crate::catalog::sensitivity::Trigger::LeaveProfile,
+            expected: Some(scope.slot),
+            expected_key: scope.key,
+            fly_profile: Some(scope.profile),
+        })) {
+            self.info(format!("{error:#}"));
+        }
+    }
+
+    pub(super) fn poll_fly_profile(&mut self) {
+        if !self.scene_ready() || self.shortcuts.fly.is_some() {
+            return;
+        }
+        let hardware = &self.hardware;
+        self.shortcuts
+            .fly_profiles
+            .retain(|pid, scope| hardware.arrival(*pid) == Some(scope.unit));
+        for sensor in self.sensors() {
+            if !sensor.accepts(Adjustment::OnTheFly) {
+                continue;
+            }
+            let Some(scope) = self.sensitivity_scope(sensor) else {
+                continue;
+            };
+            let previous = self
+                .shortcuts
+                .fly_profiles
+                .insert(sensor.pid, scope.clone());
+            if previous.is_none_or(|old| old == scope)
+                || !sensitivity::fly_enabled(self, sensor.model)
+            {
+                continue;
+            }
+            // A pending resume is cancellable just like a wheel gesture.
+            // The worker only writes when it has a receipt for this profile.
+            let lease = std::sync::Arc::new(());
+            self.send(Job::Sensitivity(crate::catalog::sensitivity::Request {
+                sensor,
+                action: Adjustment::OnTheFly,
+                trigger: crate::catalog::sensitivity::Trigger::ResumeProfile(
+                    std::sync::Arc::downgrade(&lease),
+                ),
+                expected: Some(scope.slot),
+                expected_key: scope.key,
+                fly_profile: Some(scope.profile),
+            }));
+            if self.pending.is_some() {
+                self.shortcuts.fly_resume = Some(lease);
+                break;
+            }
+        }
+    }
+
     pub(super) fn start_fly(&mut self, key: Chord, model: u16) {
         if self.shortcuts.fly.is_some()
             || !self.scene_ready()
@@ -125,6 +201,7 @@ impl App {
                     ),
                     expected: Some(gesture.scope.slot),
                     expected_key: gesture.scope.key.clone(),
+                    fly_profile: Some(gesture.scope.profile.clone()),
                 }));
                 gesture.pending = self.pending;
                 if gesture.pending.is_none() {

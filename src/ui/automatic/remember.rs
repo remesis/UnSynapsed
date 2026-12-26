@@ -385,6 +385,12 @@ pub(in crate::ui) struct State {
     due: VecDeque<(Owner, Section)>,
 }
 
+impl State {
+    pub(in crate::ui) fn cancel_replay(&mut self) {
+        self.due.clear();
+    }
+}
+
 impl App {
     fn button_sequence(&self, profile: &Profile, key: u16) -> Option<Sequence> {
         let name = profile.macro_names.get(&key)?;

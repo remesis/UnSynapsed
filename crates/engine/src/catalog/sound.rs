@@ -113,7 +113,7 @@ impl Device {
             0x533 => (Self::Kraken(Some(1)), Some(3), &[Light, Haptic]),
             0x554 => (Self::Kraken(Some(1)), Some(3), &[Light, Cosplay]),
             0x549 | 0x56d => (Self::Kraken(Some(1)), Some(3), &[Light]),
-            0x539 => (
+            0x539 | 0x53a => (
                 Self::Mxic(1),
                 Some(3),
                 &[Sidetone, SideLevel, Cancellation, Idle],
@@ -123,7 +123,7 @@ impl Device {
                 Some(3),
                 &[Sidetone, SideLevel, Cancellation, Idle],
             ),
-            0x53b => (Self::Mxic(1), Some(3), &[Sidetone, SideLevel, Idle]),
+            0x53b | 0x53c => (Self::Mxic(1), Some(3), &[Sidetone, SideLevel, Idle]),
             0x555 => (
                 Self::Mxic(2),
                 Some(3),
@@ -138,6 +138,24 @@ impl Device {
     }
 }
 
+// Products 1337 and 1339 select AudioMxicMabelT1 with remoteMode on
+// interface 3 for these dongle IDs. Razer rz053adev/rz053cdev also bind
+// MI_03. Keep the physical PID when opening USB and restoring a profile.
+pub(super) fn audio_route(pid: u16, model: u16, variant: &str) -> bool {
+    match pid {
+        0x53a => model == 0x539 && variant == "Receiver",
+        0x53c => model == 0x53b && variant == "Receiver",
+        _ => pid == model && variant == "Main",
+    }
+}
+
+// isBattery is opt-in even within one class. Avnera products 1306/1320
+// enable it, as do MXIC products 1337 (including dongle 1338), 1365 and
+// 1411. Their siblings 1308, 1310, 1339 and 1412 leave it off.
+pub(super) fn has_battery(pid: u16) -> bool {
+    matches!(pid, 0x51a | 0x528 | 0x539 | 0x53a | 0x555 | 0x583)
+}
+
 pub(super) fn controls(pid: u16, interface: Option<i32>) -> Result<Vec<Control>> {
     let (_, expected, settings) = Device::route(pid)?;
     ensure!(interface == expected, "Incorrect sound interface");
@@ -148,6 +166,9 @@ pub(super) fn controls(pid: u16, interface: Option<i32>) -> Result<Vec<Control>>
         .collect::<Vec<_>>();
     if pid == 0x555 {
         result.push(Control::PlaybackEq);
+    }
+    if has_battery(pid) {
+        result.push(Control::Battery(0));
     }
     Ok(result)
 }
@@ -232,8 +253,9 @@ impl Reports for MacReports {
 }
 
 fn open_reports(pid: u16, interface: Option<i32>) -> Result<Box<dyn Reports>> {
-    if let (Device::Kraken(_), expected, _) = Device::route(pid)? {
-        ensure!(interface == expected, "Wrong USB headset interface");
+    let (device, expected, _) = Device::route(pid)?;
+    ensure!(interface == expected, "Wrong USB headset interface");
+    if let Device::Kraken(_) = device {
         return Ok(Box::new(wired::open(pid, false)?));
     }
     #[cfg(not(target_os = "macos"))]
@@ -265,14 +287,21 @@ fn open_reports(pid: u16, interface: Option<i32>) -> Result<Box<dyn Reports>> {
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(Box::new(match Device::route(pid)?.0 {
+        Ok(Box::new(match device {
             Device::Avnera | Device::Ripsaw => {
                 MacReports::Feature(crate::mac::Audio::open(pid, interface.unwrap_or(-1))?)
             }
-            _ => MacReports::Interrupt(crate::mac::Interrupt::open(
-                pid,
-                interface.context("Missing USB interface")?,
-            )?),
+            _ => {
+                let io =
+                    crate::mac::Interrupt::open(pid, interface.context("Missing USB interface")?)?;
+                if matches!(pid, 0x53a | 0x53c) {
+                    ensure!(
+                        wired::mabel_reports(&io.descriptor()?)?,
+                        "Missing USB control interface"
+                    );
+                }
+                MacReports::Interrupt(io)
+            }
         }))
     }
 }
@@ -343,6 +372,17 @@ fn avnera_online(io: &mut dyn Reports) -> Result<bool> {
         [1] => Ok(true),
         _ => bail!("Invalid headset link status"),
     }
+}
+// AudioAvneraDevice.getBatteryStatus (chunk 4400) returns a six-byte
+// payload. Odessa T1 inherits the same GET and charging marker.
+fn avnera_power(io: &mut dyn Reports) -> Result<(u8, bool)> {
+    ensure!(avnera_online(io)?, "No active headset on this receiver");
+    let data = avnera(io, &[253, 4, 18, 241, 2, 5], &[254, 18, 4, 31, 8, 5], 6)?;
+    let &[state, _, _, _, _, level @ 0..=100] = data.as_slice() else {
+        bail!("Invalid headset battery percentage")
+    };
+    ensure!(avnera_online(io)?, "No active headset on this receiver");
+    Ok((level, state == 5))
 }
 fn avnera_state(io: &mut dyn Reports, setting: Setting) -> Result<Vec<u8>> {
     ensure!(avnera_online(io)?, "No active headset on this receiver");
@@ -469,7 +509,11 @@ fn mxic_reply(id: u8, cmd: u8, bytes: &[u8]) -> Result<u8> {
         "Unexpected headset response"
     );
     let value = payload[length - 1];
-    if matches!(cmd, 25 | 153) {
+    if cmd == 33 {
+        ensure!(value <= 100, "Invalid headset battery percentage");
+    } else if cmd == 42 {
+        ensure!(value <= 2, "Invalid charging status");
+    } else if matches!(cmd, 25 | 153) {
         ensure!(value <= 15, "Invalid sidetone volume");
     } else if matches!(cmd, 44 | 172) {
         ensure!(matches!(value, 0 | 15..=60), "Invalid silence period");
@@ -549,27 +593,28 @@ fn mxic(io: &mut dyn Reports, id: u8, new: Option<bool>) -> Result<bool> {
 fn mxic_field(io: &mut dyn Reports, id: u8, field: u8, new: Option<u8>) -> Result<u8> {
     remote(io, id, |io| {
         let cmd = if new.is_some() { field | 128 } else { field };
-        mxic_input::idle(io, id, false)?;
-        mxic_send(io, id, cmd, new)?;
-        mxic_reply(id, cmd, &mxic_input::read(io, id)?)
+        mxic_exchange(io, id, cmd, new)
     })
 }
+fn mxic_exchange(io: &mut dyn Reports, id: u8, cmd: u8, value: Option<u8>) -> Result<u8> {
+    mxic_input::idle(io, id, false)?;
+    mxic_send(io, id, cmd, value)?;
+    mxic_reply(id, cmd, &mxic_input::read(io, id)?)
+}
+
+pub const RESTORE_FAILED: &str = "Could not confirm restoration of the receiver's remote mode";
+
 fn remote<T>(
     io: &mut dyn Reports,
     id: u8,
     op: impl FnOnce(&mut dyn Reports) -> Result<T>,
 ) -> Result<T> {
-    let exchange = |io: &mut dyn Reports, cmd: u8, value: Option<u8>| -> Result<u8> {
-        mxic_input::idle(io, id, false)?;
-        mxic_send(io, id, cmd, value)?;
-        mxic_reply(id, cmd, &mxic_input::read(io, id)?)
-    };
-    let restore = exchange(io, 224, None)? == 0;
+    let restore = mxic_exchange(io, id, 224, None)? == 0;
     let mode = |io: &mut dyn Reports, on: bool| -> Result<()> {
         mxic_send(io, id, 225, Some(on.into()))?;
         thread::sleep(Duration::from_millis(20));
         ensure!(
-            exchange(io, 224, None)? == u8::from(on),
+            mxic_exchange(io, id, 224, None)? == u8::from(on),
             "Receiver did not confirm remote mode"
         );
         Ok(())
@@ -581,9 +626,53 @@ fn remote<T>(
         op(io)
     })();
     if restore {
-        mode(io, false).context("Could not confirm restoration of the receiver's remote mode")?;
+        mode(io, false).context(RESTORE_FAILED)?;
     }
     result
+}
+
+// ProtocolAudio GET wireless connection, charging status, battery level.
+// The receiver can retain values after a disconnect. Check the live link
+// on both sides of the pair and discard either reading on any failure.
+fn mxic_power(io: &mut dyn Reports, id: u8) -> Result<(u8, bool)> {
+    let connected = |io: &mut dyn Reports| -> Result<()> {
+        ensure!(
+            mxic_exchange(io, id, 32, None)? == 1,
+            "No headset reply. Wake the headset and read again."
+        );
+        Ok(())
+    };
+    connected(io)?;
+    let charging = mxic_exchange(io, id, 42, None)?;
+    let level = mxic_exchange(io, id, 33, None)?;
+    connected(io)?;
+    // Synapse groups 0 (no charge) and 2 (full) together.
+    Ok((level, charging == 1))
+}
+
+// Background inventory and --status never switch the receiver's mode.
+// Only borrow the matching handle, leaving any edit and EQ bank intact.
+pub(super) fn battery(pid: u16, current: Option<&mut Session>) -> Result<(u8, bool)> {
+    ensure!(has_battery(pid), "No battery control");
+    let (device, interface, _) = Device::route(pid)?;
+    let mut temporary;
+    let io = if let Some(s) = current.filter(|s| s.pid == pid) {
+        s.io.as_mut()
+    } else {
+        temporary = open_reports(pid, interface)?;
+        temporary.as_mut()
+    };
+    match device {
+        Device::Avnera => avnera_power(io),
+        Device::Mxic(id) => {
+            ensure!(
+                mxic_exchange(io, id, 224, None)? == 1,
+                "Receiver did not confirm remote mode"
+            );
+            mxic_power(io, id)
+        }
+        _ => bail!("Unknown sound control route"),
+    }
 }
 // BlackShark V2 Pro uses the same protocolAudio payload inside a
 // legacy PA/PI transaction. Keep remote mode scoped to a single operation.
@@ -663,6 +752,16 @@ pub(super) struct Session {
     bank: Option<bands::Bank>,
 }
 impl Session {
+    fn battery_reading(&mut self) -> Result<Value> {
+        ensure!(has_battery(self.pid), "No battery control");
+        let (level, charging) = match self.device {
+            Device::Avnera => avnera_power(self.io.as_mut()),
+            Device::Mxic(id) => remote(self.io.as_mut(), id, |io| mxic_power(io, id)),
+            _ => bail!("Unknown sound control route"),
+        }?;
+        Ok(Value::Battery(level, charging))
+    }
+
     fn read(&mut self, setting: Setting) -> Result<Value> {
         ensure!(
             Device::route(self.pid)?.2.contains(&setting),
@@ -900,6 +999,12 @@ pub(super) fn open_selected(
         rows.push((
             Control::PlaybackEq,
             live.map(Value::BandEq).map_err(|e| format!("{e:#}")),
+        ));
+    }
+    if has_battery(p.pid) && selected(Control::Battery(0)) {
+        rows.push((
+            Control::Battery(0),
+            session.battery_reading().map_err(|e| format!("{e:#}")),
         ));
     }
     Ok((session, rows))

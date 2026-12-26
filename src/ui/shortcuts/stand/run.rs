@@ -100,6 +100,8 @@ impl App {
             &self.shortcuts.writer,
             &self.wake,
         )?);
+        self.shortcuts.devices =
+            source.map_or_else(Default::default, |(n, _)| self.macro_devices(n));
         Ok(())
     }
     fn launch_from_stand(&mut self, ctx: &Context, time: Instant, target: Launch) -> Result<()> {
@@ -158,14 +160,17 @@ impl App {
                         method: Playback::Once,
                     } => self.stand_macro(window()?, Some((&name, revision)))?,
                     other => {
-                        if matches!(other, Destination::Macro { .. } | Destination::Text(_)) {
-                            window()?;
-                            ensure!(
-                                self.shortcuts.playing.is_none(),
-                                "Another macro is playing."
-                            );
-                        }
-                        self.run_shortcut(ctx, chord, other, t.time);
+                        let target =
+                            if matches!(other, Destination::Macro { .. } | Destination::Text(_)) {
+                                ensure!(
+                                    self.shortcuts.playing.is_none(),
+                                    "Another macro is playing."
+                                );
+                                Some(playback::Target::Window(window()?.clone()))
+                            } else {
+                                None
+                            };
+                        self.run_shortcut(ctx, chord, other, t.time, target.as_ref());
                     }
                 }
             }

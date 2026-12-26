@@ -56,8 +56,11 @@ fn reclusa_x_mini_keeps_fixed_controls_without_exposing_profile_storage() {
 #[test]
 fn id_lists_require_consistent_unique_occupied_slots() {
     for limit in [4, 5, 6] {
-        assert_eq!(ids(&[limit, 1, 0, 0], 1, limit).unwrap(), vec![1]);
-        assert_eq!(ids(&[2, limit, 1, 0], 2, limit).unwrap(), vec![1, limit]);
+        assert_eq!(ids(&[limit, 1, 0, 0], 1, limit, false).unwrap(), vec![1]);
+        assert_eq!(
+            ids(&[2, limit, 1, 0], 2, limit, false).unwrap(),
+            vec![1, limit]
+        );
         for bad in [
             vec![],
             vec![limit],
@@ -67,7 +70,7 @@ fn id_lists_require_consistent_unique_occupied_slots() {
             vec![2, 1, limit + 1],
             vec![2, 1, 2, 3],
         ] {
-            assert!(ids(&bad, 2, limit).is_err());
+            assert!(ids(&bad, 2, limit, false).is_err());
         }
     }
 }
@@ -79,12 +82,20 @@ use crate::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+#[cfg(test)]
+mod local_activation;
+
 struct State {
     active: u8,
     serial: u8,
+    plate: u8,
+    changed_macro: bool,
     wrong_offset: bool,
     reject_name: Option<(u8, u8, u8)>,
     wrong_count: bool,
+    mode_reply: Option<Vec<u8>>,
+    directory: Option<Vec<u8>>,
+    first_directory: Option<Vec<u8>>,
     fixed_echo: Option<u8>,
     clobber_live: bool,
     export_reads: bool,
@@ -106,12 +117,15 @@ impl Transport for Device {
     fn send(&mut self, req: &[u8; 90]) -> Result<()> {
         let mut s = self.inner.borrow_mut();
         let (class, op) = (req[6], req[7]);
-        let expected = if (class, op) == (2, 0xa8) {
-            s.function_row.unwrap().0
-        } else {
-            self.spec.tx
+        let expected = match (self.pid, class, op) {
+            (_, 2, 0xa8) => s.function_row.unwrap().0,
+            (0x67, 4, _) => 0xff,
+            (0x67, 15, _) => 0x1f,
+            _ => self.spec.tx,
         };
-        if matches!(self.pid, 0x0067 | 0x008f | 0x0090) && (class, op) == (2, 0x8c) {
+        if matches!(self.pid, 0x0067 | 0x008f | 0x0090 | 0x00a7 | 0x00a8)
+            && (class, op) == (2, 0x8c)
+        {
             assert!(req[1] < 31);
         } else {
             assert_eq!(req[1], expected);
@@ -122,7 +136,10 @@ impl Transport for Device {
         }
         let data = match (class, op) {
             (0, 0x82) => vec![s.serial; 22],
-            (0, 0x84) if matches!(self.pid, 0x028d | 0x02b3 | 0x02b4) => {
+            (0, 0xb9) => vec![s.plate],
+            (0, 0x84) if s.mode_reply.is_some() => s.mode_reply.clone().unwrap(),
+            (0, 0x84) if matches!(self.pid, 0x0228 | 0x028d | 0x0295 | 0x02b3 | 0x02b4) => {
+                assert_eq!(a, [0, 0]);
                 vec![if s.driver { 3 } else { 0 }]
             }
             (0, 0x84) => vec![if s.driver { 3 } else { 0 }, 0],
@@ -137,13 +154,21 @@ impl Transport for Device {
                 s.active = a[0];
                 vec![]
             }
-            (5, 0x81) => std::iter::once(if self.spec.controller() {
-                s.slots.len() as u8
-            } else {
-                self.spec.slots
-            })
-            .chain(s.slots.keys().copied())
-            .collect(),
+            (5, 0x81) => {
+                assert_eq!(a, [0; 80]);
+                s.first_directory
+                    .take()
+                    .or_else(|| s.directory.clone())
+                    .unwrap_or_else(|| {
+                        std::iter::once(if self.spec.controller() {
+                            s.slots.len() as u8
+                        } else {
+                            self.spec.slots
+                        })
+                        .chain(s.slots.keys().copied())
+                        .collect()
+                    })
+            }
             (5, 0x80) => vec![s.slots.len() as u8 + u8::from(s.wrong_count)],
             (5, 0x8a) => vec![self.spec.slots],
             (5, 2) => {
@@ -167,7 +192,7 @@ impl Transport for Device {
             }
             (4, 0x85 | 5) => {
                 let id = a[0];
-                assert!(s.slots.contains_key(&id));
+                assert!(id == 0 || s.slots.contains_key(&id));
                 let dpi = s
                     .dpi
                     .entry(id)
@@ -177,8 +202,23 @@ impl Transport for Device {
                 }
                 dpi.clone()
             }
+            (15, 0x80) if self.pid == 0x67 => vec![1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 17, 1, 1, 1, 1],
+            (15, 0x81) if self.pid == 0x67 => vec![a[0], 1, 3],
+            (15, 0x84) if self.pid == 0x67 => {
+                assert!(matches!(a[1], 1 | 4 | 17));
+                assert!(s.slots.contains_key(&a[0]));
+                vec![a[0], a[1], 255]
+            }
+            (15, 0x82) if self.pid == 0x67 => {
+                assert!(matches!(a[1], 1 | 4 | 17));
+                // Slot 3 supplies a valid effect. Slot 2 returns a live
+                // header even for a stored read. Slot 4 repeats this mismatch.
+                vec![if a[0] == 3 { 3 } else { 0 }, a[1], 3, 0, 0, 0]
+            }
             (2, 0xa8) => vec![u8::from(s.function_row.unwrap().1)],
             (2, 0x84) if self.pid == 0x0067 => vec![4, 11, 52, 53, 64],
+            (2, 0x84) if self.pid == 0x85 => vec![2, 4, 5],
+            (2, 0x84) if matches!(self.pid, 0xa7 | 0xa8) && s.plate == 4 => vec![2, 80, 81],
             (2, 0x84) if matches!(self.pid, 0x8f | 0x90 | 0x99) => vec![4, 3, 9, 10, 64],
             (2, 0x84) => vec![2, 64, 65],
             (2, 0x8c | 12 | 0x8d | 13) => {
@@ -207,6 +247,11 @@ impl Transport for Device {
                 assert_ne!(op, 3);
                 self.flash.io.send(req)?;
                 self.reply = self.flash.io.recv()?;
+                if s.changed_macro && op == 0x8c && a[3] == 0 {
+                    // Same ID, name and action, new macro identity.
+                    self.reply[14] ^= 1;
+                    self.reply[88] ^= 1;
+                }
                 return Ok(());
             }
             (0, 0x8e) if s.export_reads => vec![a[0], 1],
@@ -241,7 +286,12 @@ fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
     let inner = Rc::new(RefCell::new(State {
         active: 1,
         serial: b'Y',
+        plate: 3,
+        changed_macro: false,
         wrong_count: false,
+        mode_reply: None,
+        directory: None,
+        first_directory: None,
         fixed_echo: None,
         clobber_live: false,
         export_reads: false,
@@ -334,6 +384,130 @@ pub fn exported_sample(pid: u16) -> Result<crate::model::Library> {
 }
 
 #[test]
+fn new_slot_never_promotes_a_quick_effect_excluded_from_the_review() -> Result<()> {
+    // Slot 2 is the probe for a new slot. The new slot may have a different
+    // response for the effect. Neither case authorizes a lighting write.
+    for destination in [4, 3] {
+        let (mut link, state) = device(0x67);
+        {
+            let mut s = state.borrow_mut();
+            s.driver = false;
+            s.active = 2;
+            s.slots
+                .insert(2, onboard_meta::new_header("Active")?.to_vec());
+        }
+        let mut source = sample(link.pid);
+        source
+            .settings
+            .insert("Quick effect".into(), Value::Effect(1, [1, 2, 3]));
+        let review = Review::read(&mut link, source, destination)?;
+        assert_eq!(review.settings.len(), 1);
+        assert_eq!(review.settings.skipped.len(), 1);
+        assert!(state.borrow().writes.is_empty());
+        let stored = review.store(&mut link)?;
+        assert_eq!(stored.active, 2);
+        assert_eq!(stored.slots[&destination], "Second");
+        let s = state.borrow();
+        assert_eq!(s.dpi[&destination], [destination, 6, 64, 6, 64, 0, 0]);
+        assert_eq!(s.dpi[&2], [2, 3, 32, 3, 32, 0, 0]);
+        assert_eq!(s.writes, [(5, 2), (5, 8), (5, 8), (5, 8), (5, 8), (4, 5)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn new_slot_cannot_drop_a_previously_approved_effect_or_substitute_a_switch() -> Result<()> {
+    let (mut link, state) = device(0x67);
+    {
+        let mut s = state.borrow_mut();
+        s.driver = false;
+        s.active = 3;
+        s.slots
+            .insert(3, onboard_meta::new_header("Active")?.to_vec());
+    }
+    let mut source = sample(link.pid);
+    source
+        .settings
+        .insert("Quick effect".into(), Value::Effect(1, [1, 2, 3]));
+    let mut binding = Binding::new(ActionKind::Mouse);
+    binding.value = 104;
+    let assignment = Assignment {
+        binding,
+        name: None,
+    };
+    source.layers[0].insert("RepeatScrollLeft".into(), assignment.clone());
+    let review = Review::read(&mut link, source.clone(), 4)?;
+    // DPI plus one quick effect on each of the three regions.
+    assert_eq!(review.settings.len(), 4);
+    assert_eq!(review.key_count(), 1);
+    source.layers[0].clear();
+    source.layers[0].insert("RepeatScrollRight".into(), assignment);
+    let other = Review::read(&mut link, source.clone(), 4)?;
+    assert_eq!(review.key_count(), other.key_count());
+    assert!(!review.keys.same_scope(&other.keys));
+    source.settings.insert("DPI".into(), Value::Dpi(900, 900));
+    let other = Review::read(&mut link, source, 4)?;
+    assert!(!review.settings.same_scope(&other.settings));
+    assert!(state.borrow().writes.is_empty());
+    let error = review.store(&mut link).unwrap_err();
+    assert!(error.to_string().contains("New slot"));
+    // No settings, mappings, mode switches or macro uploads after the new
+    // header was allocated and the new slot could not verify the effect.
+    assert_eq!(
+        state.borrow().writes,
+        [(5, 2), (5, 8), (5, 8), (5, 8), (5, 8)]
+    );
+    Ok(())
+}
+
+#[test]
+fn occupied_trinity_slot_keeps_its_name_and_rejects_live_effects_before_writing_two_keys()
+-> Result<()> {
+    let (mut link, state) = device(0x67);
+    {
+        let mut s = state.borrow_mut();
+        s.driver = false;
+        s.active = 2;
+        s.slots
+            .insert(2, onboard_meta::new_header("Saved")?.to_vec());
+        s.keys.insert([2, 11, 1], vec![1, 1, 105, 0, 0, 0, 0]);
+    }
+    let mut source = sample(link.pid);
+    source.settings = BTreeMap::from([
+        ("Brightness".into(), Value::Brightness(255)),
+        ("Quick effect".into(), Value::Effect(1, [1, 2, 3])),
+    ]);
+    for (key, code) in [("RepeatScrollLeft", 104), ("RepeatScrollRight", 105)] {
+        let mut binding = Binding::new(ActionKind::Mouse);
+        binding.value = code;
+        source.layers[0].insert(
+            key.into(),
+            Assignment {
+                binding,
+                name: None,
+            },
+        );
+    }
+    let review = Review::read(&mut link, source, 2)?;
+    assert_eq!(review.inventory.slots[&2], "Saved");
+    assert_eq!((review.key_count(), review.settings.len()), (2, 1));
+    assert_eq!(review.settings.skipped.len(), 1);
+    assert!(
+        review.settings.skipped[0].contains("expected slot 2, zone 1, received slot 0, zone 1")
+    );
+    assert!(state.borrow().writes.is_empty());
+    let inventory = review.store(&mut link)?;
+    assert_eq!(inventory.active, 2);
+    assert_eq!(inventory.slots, review.inventory.slots);
+    let s = state.borrow();
+    assert_eq!(s.writes, [(2, 12); 2]);
+    assert_eq!(s.keys[&[2, 52, 0]][2], 104);
+    assert_eq!(s.keys[&[2, 53, 0]][2], 105);
+    assert_eq!(s.keys[&[2, 11, 1]][2], 105);
+    Ok(())
+}
+
+#[test]
 fn trinity_reviews_both_slots_then_saves_only_the_confirmed_assignments() -> Result<()> {
     let (mut link, state) = device(0x0067);
     let mut source = sample(link.pid);
@@ -412,8 +586,8 @@ fn mouse_control_identity_does_not_depend_on_device_mode() {
 }
 
 #[test]
-fn blackwidow_short_mode_allows_inspection_and_keeps_the_two_byte_set() -> Result<()> {
-    for pid in [0x028d, 0x02b3, 0x02b4] {
+fn keyboard_short_mode_allows_inspection_and_keeps_the_two_byte_set() -> Result<()> {
+    for pid in [0x0228, 0x028d, 0x0295, 0x02b3, 0x02b4] {
         let (mut link, state) = device(pid);
         let inv = inspect(&mut link)?;
         assert_eq!(inv.active, 1);
@@ -422,7 +596,7 @@ fn blackwidow_short_mode_allows_inspection_and_keeps_the_two_byte_set() -> Resul
         assert_eq!(session.observed_key().unwrap().id, 1);
         assert!(state.borrow().writes.is_empty());
         let (mut link, _) = session.0.take().unwrap();
-        standalone(&mut link, *spec(pid).unwrap())?;
+        inv.activate(&mut link, 1)?;
         assert!(!inspect(&mut link)?.driver);
         assert_eq!(state.borrow().writes, [(0, 4)]);
     }
@@ -430,41 +604,153 @@ fn blackwidow_short_mode_allows_inspection_and_keeps_the_two_byte_set() -> Resul
 }
 
 #[test]
-fn keyboard_factory_name_rejection_keeps_review_and_f15_trigger_verification() -> Result<()> {
-    for input in ["DKM_M_01", "KEY_F12"] {
-        let (mut link, state) = device(0x028d);
-        let mut local = sample(link.pid);
-        local.settings.clear();
-        let mut binding = Binding::new(ActionKind::Shortcut);
-        binding.value = 0x6a;
-        local.layers[0].insert(
-            input.into(),
-            Assignment {
-                binding,
-                name: None,
-            },
-        );
-        let named = inspect(&mut link)?;
-        state.borrow_mut().reject_name = Some((1, 0, 3));
-        let plan = Review::read(&mut link, local, 1)?;
-        assert_eq!(plan.key_count(), 1);
-        assert_eq!(
-            plan.inventory.key(1)?,
-            crate::model::Slot::named(1, "Default")
-        );
-        assert!(named.recheck(&mut link).is_err());
-        state.borrow_mut().reject_name = None;
-        assert!(plan.store(&mut link).is_err());
+fn elite_and_deathstalker_keep_short_mode_scoped_to_the_profile_route() -> Result<()> {
+    for pid in [0x0228, 0x0295] {
+        let (mut link, state) = device(pid);
+        let inv = inspect(&mut link)?;
+        assert!(inv.driver);
+        // A profile reply doesn't authorize local media key interception.
+        assert!(driver_mode(&mut link, 0).is_err());
+        for bad in [
+            vec![],
+            vec![1],
+            vec![2],
+            vec![4],
+            vec![255],
+            vec![3, 1],
+            vec![0, 0, 0],
+        ] {
+            state.borrow_mut().mode_reply = Some(bad);
+            assert!(inspect(&mut link).is_err());
+            assert!(inv.activate(&mut link, 1).is_err());
+        }
+        for changed in [vec![0], vec![3, 0]] {
+            state.borrow_mut().mode_reply = Some(changed);
+            assert!(inspect(&mut link).is_ok());
+            assert!(inv.activate(&mut link, 1).is_err());
+        }
         assert!(state.borrow().writes.is_empty());
-        state.borrow_mut().reject_name = Some((1, 0, 3));
-        plan.store(&mut link)?;
-        let s = state.borrow();
-        assert_eq!(s.writes, [(2, 13), (0, 4)]);
-        assert!(
-            s.keys
-                .iter()
-                .any(|(k, v)| k[0] == 1 && k[2] == 0 && v[..4] == [2, 2, 0, 0x6a])
-        );
+    }
+    for pid in [0x025a, 0x0292, 0x0290, 0x00a7] {
+        let (mut link, state) = device(pid);
+        state.borrow_mut().mode_reply = Some(vec![3]);
+        assert!(inspect(&mut link).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn v4_pro_checks_the_padded_directory_and_keeps_the_review_bound_to_it() -> Result<()> {
+    // Synthetic, from product 653's getProfileIDList and loadProfilesFromDevice.
+    let (mut link, state) = device(0x28d);
+    {
+        let mut s = state.borrow_mut();
+        s.slots
+            .insert(4, onboard_meta::new_header("Four")?.to_vec());
+        s.active = 4;
+        s.directory = Some(vec![4, 1, 4, 0, 0]);
+    }
+    let inv = inspect(&mut link)?;
+    assert_eq!((inv.active, inv.capacity), (4, 5));
+    assert_eq!(inv.slots.keys().copied().collect::<Vec<_>>(), [1, 4]);
+    assert_eq!(inv.slots[&4], "Four");
+    state.borrow_mut().directory = Some(vec![3, 1, 4, 0]);
+    assert!(inspect(&mut link).is_ok());
+    assert!(inv.activate(&mut link, 1).is_err());
+    state.borrow_mut().first_directory = Some(vec![4, 1, 4, 0, 0]);
+    assert!(inspect(&mut link).is_err());
+    state.borrow_mut().active = 3;
+    assert!(inspect(&mut link).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn v4_pro_refuses_invalid_directories_and_reports_only_bounded_slot_data() -> Result<()> {
+    let (mut link, state) = device(0x28d);
+    state
+        .borrow_mut()
+        .slots
+        .insert(4, onboard_meta::new_header("Private name")?.to_vec());
+    let inv = inspect(&mut link)?;
+    for bad in [
+        vec![],
+        vec![0],
+        vec![1, 1, 4],
+        vec![3, 1, 4],
+        vec![4, 1, 0, 4, 0],
+        vec![4, 4, 1, 0, 0],
+        vec![4, 1, 1, 0, 0],
+        vec![4, 1, 6, 0, 0],
+        vec![4, 1, 4, 0, 0, 0, 222],
+        vec![6, 1, 4, 0, 0, 0, 0],
+    ] {
+        state.borrow_mut().directory = Some(bad);
+        let error = inspect(&mut link).unwrap_err().to_string();
+        assert!(error.contains("028D") && error.contains("05/80=2") && error.contains("05/81"));
+        assert!(!error.contains("Private") && !error.contains("222"));
+        assert!(inv.activate(&mut link, 4).is_err());
+    }
+    state.borrow_mut().slots.clear();
+    state.borrow_mut().directory = Some(vec![0]);
+    assert!(
+        inspect(&mut link)
+            .unwrap_err()
+            .to_string()
+            .contains("05/80=0")
+    );
+    assert!(inv.activate(&mut link, 1).is_err());
+    assert!(state.borrow().writes.is_empty());
+    for pid in [0x0228, 0x0295, 0x02b3, 0x02b4, 0x00a7] {
+        let (mut link, state) = device(pid);
+        state.borrow_mut().directory = Some(vec![4, 1, 0, 0, 0]);
+        assert!(inspect(&mut link).is_err(), "{pid:04X}");
+        assert!(state.borrow().writes.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn keyboard_factory_name_rejection_keeps_review_and_f15_trigger_verification() -> Result<()> {
+    // Product 653 uses firmware key 160 for M1 and 123 for F12.
+    for (input, key) in [("DKM_M_01", 160), ("KEY_F12", 123)] {
+        for directory in [None, Some(vec![4, 1, 0, 0, 0])] {
+            let (mut link, state) = device(0x028d);
+            state.borrow_mut().directory = directory;
+            let mut local = sample(link.pid);
+            local.settings.clear();
+            let mut binding = Binding::new(ActionKind::Shortcut);
+            binding.value = 0x6a;
+            local.layers[0].insert(
+                input.into(),
+                Assignment {
+                    binding,
+                    name: None,
+                },
+            );
+            let named = inspect(&mut link)?;
+            state.borrow_mut().reject_name = Some((1, 0, 3));
+            let plan = Review::read(&mut link, local, 1)?;
+            assert_eq!(plan.key_count(), 1);
+            assert_eq!(
+                plan.inventory.key(1)?,
+                crate::model::Slot::named(1, "Default")
+            );
+            assert!(named.recheck(&mut link).is_err());
+            state.borrow_mut().reject_name = None;
+            assert!(plan.store(&mut link).is_err());
+            assert!(state.borrow().writes.is_empty());
+            state.borrow_mut().reject_name = Some((1, 0, 3));
+            let original = state.borrow_mut().directory.replace(vec![3, 1, 0, 0]);
+            assert!(plan.store(&mut link).is_err());
+            assert!(state.borrow().writes.is_empty());
+            state.borrow_mut().directory = original;
+            plan.store(&mut link)?;
+            let s = state.borrow();
+            assert_eq!(s.writes, [(2, 13), (0, 4)]);
+            assert_eq!(s.keys[&[1, key, 0]][..4], [2, 2, 0, 0x6a]);
+        }
     }
     Ok(())
 }
@@ -587,7 +873,7 @@ fn controller(pid: u16, ids: &[u8]) -> (Link, Rc<RefCell<State>>) {
 fn controller_directory_authorizes_only_reported_presets_on_pc_routes() -> Result<()> {
     let mut routes = 0;
     for p in PRODUCTS.values().filter(|p| p.family == "Gamepad") {
-        if matches!(p.variant, "Xbox" | "PS" | "BLE") {
+        if matches!(p.variant, "Xbox" | "PS" | "BLE" | "Other") {
             assert!(spec(p.pid).is_none());
             continue;
         }

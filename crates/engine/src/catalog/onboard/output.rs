@@ -42,6 +42,18 @@ pub(super) fn x11_button6(mapping: &[u8]) -> Option<u8> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn quartz_modifier(held: &mut u8, usage: u8, pressed: bool) {
+    if (0xe0..=0xe7).contains(&usage) {
+        let bit = 1 << (usage - 0xe0);
+        if pressed {
+            *held |= bit;
+        } else {
+            *held &= !bit;
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn quartz_flags(physical: u64, held: u8) -> u64 {
     // Quartz groups left and right modifiers into four independent masks.
     let [ctrl, shift, alt, cmd] = [0x11, 0x22, 0x44, 0x88].map(|mask| u64::from(held & mask != 0));
@@ -100,6 +112,25 @@ mod tests {
             physical
         );
         assert_eq!(quartz_click_flags(0, 6, true, &mut trigger), 0);
+    }
+
+    #[test]
+    fn quartz_scroll_and_key_flags_follow_both_sides_through_release() {
+        let physical = 1 << 16; // Caps Lock turned on at the keyboard.
+        for (i, mask) in [1 << 18, 1 << 17, 1 << 19, 1 << 20].into_iter().enumerate() {
+            let mut held = 0;
+            let left = 0xe0 + i as u8;
+            let right = left + 4;
+            quartz_modifier(&mut held, left, true);
+            quartz_modifier(&mut held, right, true);
+            quartz_modifier(&mut held, left, false);
+            quartz_modifier(&mut held, 4, true);
+            assert_eq!(quartz_flags(physical, held), physical | mask);
+            quartz_modifier(&mut held, right, false);
+            assert_eq!(quartz_flags(physical, held), physical);
+            // A physical modifier survives a local release of the same key.
+            assert_eq!(quartz_flags(physical | mask, held), physical | mask);
+        }
     }
 
     #[test]

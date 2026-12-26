@@ -1,9 +1,9 @@
 //! USB feature reports. All transfers for a session run on one worker thread.
 pub mod commands;
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) mod macos;
 use crate::model::*;
-#[cfg(not(target_os = "macos"))]
-use anyhow::Context;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{thread, time::Duration};
 pub trait Transport {
     fn mixer_effect(
@@ -82,10 +82,16 @@ fn control_collection(
     {
         return index == interface && index == r.interface && usage == r.usage;
     }
-    let emote = pid == crate::catalog::emote::PID;
-    (!emote || usage == (12, 1))
-        && (index == interface
-            || ((cfg!(target_os = "linux") || emote) && index < 0 && fallback == Some(usage)))
+    if let Some(legacy) = crate::catalog::legacy_matrix::find(pid) {
+        return legacy.collection(interface, index, (usage.0.into(), usage.1.into()));
+    }
+    if pid == crate::catalog::emote::PID {
+        return usage == (12, 1)
+            && fallback == Some(usage)
+            && (crate::catalog::emote::interface(interface, index)
+                || (interface == crate::catalog::emote::INTERFACE && index == -1));
+    }
+    index == interface || (cfg!(target_os = "linux") && index < 0 && fallback == Some(usage))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -451,7 +457,8 @@ impl Link {
                     }
                     5 if self.pid == DOCK
                         && (tx, class, op, len) == (MOUSE, 0, 0xc0, 2)
-                        && args == [0] =>
+                        && args == [0]
+                        && (b[5] == 0 || (b[5] == 2 && b[8] == 0)) =>
                     {
                         return Err(LivePollingUnsupported.into());
                     }
@@ -482,10 +489,16 @@ impl Link {
         ))
     }
     pub(crate) fn check_polling_link(&mut self, hz: u16) -> Result<()> {
+        let limit = self.polling_limit()?;
         ensure!(
-            hz <= self.polling_limit()?,
+            hz <= limit,
             "Rates above 1,000 Hz require the mouse to be the only device paired to this dock"
         );
+        if self.pid == DOCK && limit == 1000 {
+            // A readable saved bank alone must never authorize a stored
+            // write when selector zero rejects high-speed polling (#40).
+            self.polling().context("Cannot verify polling")?;
+        }
         Ok(())
     }
     pub fn verify(&mut self) -> Result<()> {
@@ -550,12 +563,18 @@ pub fn connected() -> Result<Vec<u16>> {
         .device_list()
         .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| d.vendor_id() == 0x1532)
+        // Some controllers reuse the USB PID on Bluetooth (Serval).
+        .filter(|d| {
+            !matches!(d.bus_type(), hidapi::BusType::Bluetooth)
+                || !crate::catalog::gamepad::input::supported(d.product_id())
+        })
         .map(|d| d.product_id())
         .collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
     let mut pids = crate::mac::connected()?;
-    // ASRock uses a catalog alias, not a Razer USB product ID.
-    pids.retain(|&pid| pid != 0x30a);
+    // The ASRock alias and Raptor display IDs belong to other namespaces.
+    // Only their own discovery paths can identify a connected model.
+    pids.retain(|&pid| pid != 0x30a && crate::catalog::display::port(pid).is_none());
     #[cfg(not(target_os = "macos"))]
     if crate::catalog::asrock::present(&api) {
         pids.push(0x30a);
@@ -597,13 +616,18 @@ pub(crate) fn usb_identity(name: Option<&str>, revision: Option<u16>) -> String 
 
 pub fn inventory() -> Result<String> {
     let mut out = String::new();
-    for pid in connected()? {
+    for pid in crate::catalog::units::inventory()? {
         if let Some(p) = crate::catalog::PRODUCTS.get(&pid) {
             out.push_str(&format!(
                 "{} {} • {}\n",
                 p.connection_id(),
                 p.name,
                 p.support()
+            ));
+        } else if let Some(id) = crate::catalog::components::reference(pid) {
+            out.push_str(&format!(
+                "USB 1532:{pid:04X} Component only • Related catalog entry {} ({id:04X})\n",
+                crate::catalog::PRODUCTS[&id].name
             ));
         } else {
             out.push_str(&format!("1532:{pid:04X} Unknown • Identification only\n"))
@@ -636,6 +660,30 @@ mod tests {
     use super::*;
     #[cfg(not(target_os = "macos"))]
     #[test]
+    fn emote_only_uses_the_display_consumer_collection() {
+        use crate::catalog::emote::{INTERFACE, PID};
+        let accepts =
+            |index, usage| control_collection(PID, INTERFACE, Some((12, 1)), index, usage);
+        for index in [-1, 0, 5] {
+            assert!(accepts(index, (12, 1)));
+            for wrong in [(1, 2), (1, 6), (0xff00, 1), (12, 2)] {
+                assert!(!accepts(index, wrong));
+            }
+        }
+        for index in [-2, 1, 2, 3, 4, 6] {
+            assert!(!accepts(index, (12, 1)));
+        }
+        assert!(!control_collection(PID, INTERFACE, None, 0, (12, 1)));
+        assert!(!control_collection(
+            0x524,
+            INTERFACE,
+            Some((12, 1)),
+            5,
+            (12, 1)
+        ));
+    }
+    #[cfg(not(target_os = "macos"))]
+    #[test]
     fn dedicated_reports_exclude_pointer_keyboard_and_virtual_collections() {
         for (pid, usage) in [(WIRED, (1, 3)), (DONGLE, (1, 3)), (DOCK, (12, 1))] {
             let r = route(pid);
@@ -665,7 +713,7 @@ mod tests {
             .copied()
             .filter(|&pid| needs_usb_identity(pid))
             .collect();
-        assert_eq!(unresolved, [0x02a8, 0x0904, 0x0a21, 0x0a65]);
+        assert_eq!(unresolved, [0x00fd, 0x02a8, 0x0904, 0x0a21, 0x0a65]);
         for pid in unresolved {
             let product = &crate::catalog::PRODUCTS[&pid];
             assert!(!product.has_hardware());

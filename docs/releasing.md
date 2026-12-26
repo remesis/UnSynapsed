@@ -30,7 +30,7 @@ The updater expects `UnSynapsed-release.json` (up to 16 KiB) and `UnSynapsed-rel
 | Linux | `UnSynapsed-Linux-x64` | `UnSynapsed-Linux-arm64` |
 | macOS | `UnSynapsed-macOS-x64` | `UnSynapsed-macOS-arm64` |
 
-These names specify the updater's accepted targets. The 0.3.0 release provides Windows x64, Linux x64 and both macOS architectures.
+These names specify the updater's accepted targets. The 0.4.0 release provides Windows x64, Linux x64 and both macOS architectures.
 
 ## Check the release
 

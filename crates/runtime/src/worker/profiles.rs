@@ -299,16 +299,11 @@ impl Session {
         });
         // A failed inventory read is not evidence that a rule is unsupported.
         // Abort before changing the active slot or discarding its policy.
-        let unsupported_polling = if let Some(p) = &rules {
+        let over_limit = if let Some(p) = &rules {
             !supported_rule(p, l.polling_route(), l.polling_limit()?)
         } else {
             false
         };
-        if unsupported_polling {
-            // Do not translate, clamp or write an unsupported Hz value.
-            // The selected profile's other settings remain usable.
-            rules = None;
-        }
         let (previous, selected) = select_existing(l, &ticket, &mut self.live)?;
         let changed = previous != selected;
         if changed {
@@ -338,6 +333,18 @@ impl Session {
             "The profile changed before the device read finished."
         );
         let polling_route = l.polling_route();
+        // The profile is active. Keep its other settings available without
+        // applying a rate that the shared receiver cannot confirm.
+        let unsupported_polling = over_limit
+            || snap.shared_hz.is_some_and(|hz| {
+                rules
+                    .as_ref()
+                    .is_some_and(|p| p.smart || p.eco || p.hz != hz)
+            });
+        if over_limit || snap.shared_hz.is_some() {
+            rules = None;
+            self.policy = None;
+        }
         // A fresh attachment or physical slot change can leave this dock at
         // the USB default despite both selectors echoing 8 kHz. Use the
         // measured workaround only for that transition, never on polling,

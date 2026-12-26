@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod diagnostic;
+#[cfg(target_os = "linux")]
+pub(crate) mod dpi;
 mod listener;
 pub use diagnostic::special_input_diagnostic;
 mod maps;
@@ -322,6 +324,7 @@ fn selected_rules(
 #[derive(Default)]
 struct Control {
     automatic: u32,
+    inactive: std::sync::OnceLock<Vec<(u32, &'static str)>>,
     identifying: AtomicBool,
     active_map: AtomicU32,
     seen: AtomicU32,
@@ -444,6 +447,11 @@ impl Session {
     pub fn automatic(&self) -> bool {
         self.state.automatic != 0
     }
+    /// Masks use the original rule indices. A skipped source is still
+    /// saved, but was never enabled for this session.
+    pub fn inactive(&self) -> &[(u32, &'static str)] {
+        self.state.inactive.get().map_or(&[], Vec::as_slice)
+    }
     pub fn identifying(&self) -> bool {
         self.state.identifying.load(Ordering::Acquire)
     }
@@ -486,6 +494,23 @@ impl Session {
     }
     pub fn playing(&self) -> bool {
         self.state.playing.load(Ordering::Acquire)
+    }
+    /// A listener can test or replace only a subset of the saved controls.
+    /// Match the device's report code, never its translated button label.
+    pub fn playing_special(&self, lib: &Library, id: &str) -> bool {
+        let Some(code) = reports::code(self.model, id) else {
+            return false;
+        };
+        let armed = self.armed();
+        self.playing()
+            && !self.state.cancel.load(Ordering::Acquire)
+            && self.worker.as_ref().is_some_and(|w| !w.is_finished())
+            && self
+                .rules
+                .iter()
+                .enumerate()
+                .any(|(i, rule)| armed & (1 << i) != 0 && rule.trigger == Trigger::Special(code))
+            && self.current(lib)
     }
     pub fn wheels(&self) -> u32 {
         replacement::wheel_mask(&self.rules)
@@ -632,7 +657,8 @@ fn dispatch<S: player::Sink>(
                             (rule.trigger, sample),
                             (Trigger::Special(_) | Trigger::Pod(_), Sample::Media(_))
                         )),
-                    "The device still sends the original media action. Replacement stopped."
+                    "{}\nThe device still sends the original media action. Replacement stopped.",
+                    rule.input
                 );
                 if !matches!(
                     (rule.trigger, kind, sample),
@@ -711,6 +737,15 @@ fn run(
     ctl: &Control,
     mode: crate::input_mode::Host,
 ) -> Result<()> {
+    #[cfg(windows)]
+    let mut device = ctl.open_inputs(
+        pid,
+        rules,
+        replacement::missing_wheel_filter,
+        |triggers| Listener::open(pid, triggers.into_iter()),
+        Listener::missing_key_report,
+    )?;
+    #[cfg(not(windows))]
     let mut device = Listener::open(pid, rules.iter().map(|r| r.trigger))?;
     let mut playback = Playback::default();
     let result = listen(pid, rules, eight, ctl, &mode, &mut device, &mut playback);
@@ -747,20 +782,48 @@ fn finish_playback(
     Err(anyhow::Error::msg(messages.join("\n")))
 }
 
+// HID collections are enumerated in either order. If the keyboard also
+// emits an ordinary consumer action, detect it before delivering the private
+// snapshots from this same bounded drain. Never replay a rejected batch.
+fn check_media_first(
+    read: impl FnOnce(&mut dyn FnMut(Signal, Sample<'_>) -> Result<()>) -> Result<()>,
+    mut send: impl FnMut(Signal, Sample<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut pending = Vec::new();
+    read(&mut |kind, sample| {
+        if let (Signal::Special, Sample::Keys(keys)) = (kind, sample) {
+            pending.push(keys.to_vec());
+            Ok(())
+        } else {
+            send(kind, sample)
+        }
+    })?;
+    for keys in pending {
+        send(Signal::Special, Sample::Keys(&keys))?;
+    }
+    Ok(())
+}
+
 // Check the device stream against the replacement filter before delivering
 // captured events, in the same order during the dry run and live playback.
 fn drain_events(
     device: &mut Listener,
     capture: &mut Option<Capture>,
     eight: bool,
+    media_keys: bool,
     mut send: impl FnMut(Signal, Sample<'_>) -> Result<()>,
 ) -> Result<()> {
-    device.drain(eight, |kind, sample| {
+    let checked = |kind, sample: Sample<'_>| {
         if let Some(filter) = capture.as_ref() {
             filter.check(sample)?;
         }
         send(kind, sample)
-    })?;
+    };
+    if capture.is_some() && media_keys {
+        check_media_first(|read| device.drain(eight, read), checked)?;
+    } else {
+        device.drain(eight, checked)?;
+    }
     if let Some(filter) = capture.as_mut() {
         filter.drain(send)?;
     }
@@ -777,7 +840,10 @@ fn listen(
     playback: &mut Playback,
 ) -> Result<()> {
     let Playback { capture, player } = playback;
-    let wheels = replacement::wheel_mask(rules) & ctl.automatic;
+    let media_keys = rules.iter().any(
+        |rule| matches!(rule.trigger, Trigger::Special(code) if reports::media(code).is_some()),
+    );
+    let wheels = replacement::wheel_mask(rules) & ctl.available();
     ctl.select_auto(
         wheels,
         if wheels != 0 {
@@ -860,7 +926,7 @@ fn listen(
         );
         if ctl.armed.load(Ordering::Acquire) != 0 && player.is_none() {
             // Test events must never become the first live shortcut.
-            drain_events(device, capture, eight, |kind, sample| {
+            drain_events(device, capture, eight, media_keys, |kind, sample| {
                 dispatch(rules, &mut gates, ctl, player.as_mut(), kind, sample)
             })?;
             if let Some(c) = capture.as_mut() {
@@ -877,7 +943,7 @@ fn listen(
             deadline = None;
             ctl.playing.store(true, Ordering::Release);
         }
-        drain_events(device, capture, eight, |kind, sample| {
+        drain_events(device, capture, eight, media_keys, |kind, sample| {
             dispatch(rules, &mut gates, ctl, player.as_mut(), kind, sample)
         })?;
         if let Some(p) = player.as_mut()

@@ -16,6 +16,42 @@ use std::{cell::RefCell, rc::Rc};
 
 const EQ: Control = Control::PlaybackEq;
 
+#[test]
+fn nommo_pro_discards_unfinished_frames_but_checks_every_finished_reply() -> Result<()> {
+    let layout = layout(PRO).unwrap();
+    let mut wire = [0; 91];
+    wire[..11].copy_from_slice(&[7, 2, 31, 0, 0, 0, 2, 8, 0x82, 0, 3]);
+    wire[89] = 2 ^ 8 ^ 0x82 ^ 3;
+    for (start, end) in [(0, 91), (1, 91), (0, 90)] {
+        let mut calls = 0;
+        let reply = layout.receive(None, |bytes| {
+            let n = end - start;
+            bytes[..n].copy_from_slice(&wire[start..end]);
+            if calls < 2 {
+                bytes[1 - start] = calls;
+                bytes[89 - start] ^= 0xff;
+            }
+            calls += 1;
+            Ok(n)
+        })?;
+        assert_eq!(calls, 3);
+        assert_eq!(reply[8..10], [0, 3]);
+    }
+    for status in [0, 1, 2, 3, 4, 5] {
+        let mut calls = 0;
+        let reply = layout.receive(None, |bytes| {
+            calls += 1;
+            bytes.copy_from_slice(&wire);
+            bytes[1] = status;
+            bytes[89] ^= 1;
+            Ok(bytes.len())
+        });
+        assert!(reply.is_err());
+        assert_eq!(calls, if status < 2 { 10 } else { 1 });
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(in crate::catalog) struct Sim {
     pub mode: u8,
@@ -28,6 +64,7 @@ pub(in crate::catalog) struct Sim {
     delay: u16,
     eco: u8,
     bands: [u8; 10],
+    empty_get: Option<u8>,
     malformed: bool,
     change_on_read: bool,
     drift: bool,
@@ -82,7 +119,7 @@ impl Transport for Fake {
             }
             [7, 8] => s.eco = data[9],
             [8, 2] => {
-                s.preset = if data[9] == 4 { 16 } else { data[9] };
+                s.preset = data[9];
                 if self.pid == X {
                     s.bands.fill(12);
                 }
@@ -111,12 +148,14 @@ impl Transport for Fake {
             [0, 0x84] => b[8] = s.mode,
             [7, 0x83] => b[8..10].copy_from_slice(&s.delay.to_be_bytes()),
             [7, 0x88] => b[9] = s.eco,
-            [8, 0x82] => {
-                b[5] = 2;
-                b[9] = s.preset;
-            }
+            // On 055A the returned length mirrors the GET. A zero-length
+            // request gets a successful reply with no usable data (#38).
+            [8, op @ (0x82 | 0x84)] if b[5] == 0 || s.empty_get == Some(op) => b[5] = 0,
+            [8, 0x82] => b[9] = s.preset,
             [8, 0x84] => {
-                b[5] = if s.malformed { 9 } else { 11 };
+                if s.malformed {
+                    b[5] = 9;
+                }
                 b[9..19].copy_from_slice(&s.bands);
                 if s.change_on_read {
                     s.preset = 2;
@@ -178,13 +217,17 @@ fn numbered_speaker_reports_are_exact_and_never_probe_effects() {
         };
         let eq = if pid == X { 63 } else { 31 };
         for (body, yes) in [
-            (&[0, 8, 0x82][..], pid == PRO),
-            (&[0, 8, 0x84][..], pid == PRO),
-            (&[2, 8, 0x82][..], pid != PRO),
-            (&[11, 8, 0x84][..], pid != PRO),
-            (&[2, 8, 2, 1, 4][..], pid == PRO),
-            (&[2, 8, 2, 0, 0][..], pid == X),
-            (&[2, 8, 2, 0, 16][..], false),
+            (&[0, 8, 0x82][..], false),
+            (&[0, 8, 0x84][..], false),
+            (&[2, 8, 0x82][..], true),
+            (&[11, 8, 0x84][..], true),
+            (&[2, 8, 0x82, 1][..], false),
+            (&[11, 8, 0x84, 1][..], false),
+            (&[2, 8, 2, 1, 4][..], false),
+            (&[2, 8, 2, 1, 1][..], pid == V2),
+            (&[2, 8, 2, 0, 0][..], pid != V2),
+            (&[2, 8, 2, 0, 4][..], false),
+            (&[2, 8, 2, 0, 16][..], pid == PRO),
             (&[2, 8, 2, 1, 0][..], false),
             (&[11, 8, 4, 1, 12][..], false),
             (&[11, 8, 4, 0, 25][..], false),
@@ -226,13 +269,19 @@ const CURVE: [i8; 10] = [-12, 12, -1, 1, 0, 2, 3, -4, -5, 6];
 #[test]
 fn selector_and_ten_bands_round_trip_with_model_specific_reports() -> Result<()> {
     for (pid, tx, profile, music, movie) in
-        [(PRO, 31, 1, 2, 3), (V2, 31, 1, 2, 3), (X, 63, 0, 3, 2)]
+        [(PRO, 31, 0, 2, 3), (V2, 31, 1, 2, 3), (X, 63, 0, 3, 2)]
     {
         let (mut l, s) = fake(pid);
         let old = EQ.read(&mut l)?;
         assert_eq!(old, value(Bank::Game, FLAT));
-        let sizes = if pid == PRO { [0; 3] } else { [2, 11, 2] };
-        for ((b, size), op) in s.borrow().log.iter().zip(sizes).zip([0x82, 0x84, 0x82]) {
+        assert_eq!(s.borrow().log.len(), 3);
+        for ((b, size), op) in s
+            .borrow()
+            .log
+            .iter()
+            .zip([2, 11, 2])
+            .zip([0x82, 0x84, 0x82])
+        {
             assert_eq!((b[1], b[5], b[6], b[7]), (tx, size, 8, op));
             assert_eq!(b[8..88], [0; 80]);
         }
@@ -242,7 +291,7 @@ fn selector_and_ten_bands_round_trip_with_model_specific_reports() -> Result<()>
         assert_eq!(EQ.read(&mut l)?, custom);
         let mut writes = s.borrow().writes();
         if pid == PRO {
-            assert_eq!(writes.remove(0), [2, 8, 2, 1, 4]);
+            assert_eq!(writes.remove(0), [2, 8, 2, 0, 16]);
         }
         assert_eq!(writes, [[11, 8, 4, 0, 0, 24, 11, 13, 12, 14, 15, 8, 7, 18]]);
         let mut before = custom;
@@ -255,6 +304,71 @@ fn selector_and_ten_bands_round_trip_with_model_specific_reports() -> Result<()>
             before = after;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn pro_rejects_empty_successes_and_unverified_input_source_commands() {
+    use crate::catalog::{
+        PRODUCTS,
+        listening::{Field, Mode},
+    };
+    let (mut link, sim) = fake(PRO);
+    for op in [0x82, 0x84] {
+        sim.borrow_mut().empty_get = Some(op);
+        assert!(
+            EQ.change(&mut link, value(Bank::Game, FLAT), value(Bank::Music, FLAT))
+                .is_err()
+        );
+    }
+    assert!(sim.borrow().writes().is_empty());
+    sim.borrow_mut().log.clear();
+    let source = Field::BluetoothSwitch;
+    assert!(
+        !PRODUCTS[&PRO]
+            .controls
+            .contains(&Control::Listening(source))
+    );
+    assert!(source.read(&mut link).is_err());
+    assert!(
+        source
+            .write(&mut link, Value::AudioMode(Mode::Bluetooth))
+            .is_err()
+    );
+    assert!(sim.borrow().log.is_empty());
+    for selector in [0, 1] {
+        for (op, value) in [(0x8a, 0), (0x0a, 3)] {
+            let mut b = [0; 90];
+            b[1] = 31;
+            b[5..10].copy_from_slice(&[2, 8, op, selector, value]);
+            assert!(layout(PRO).unwrap().encode(&b).is_err());
+        }
+    }
+}
+
+#[test]
+fn pro_default_readback_preserves_custom_gains_even_after_a_lost_reply() -> Result<()> {
+    let (mut link, sim) = fake(PRO);
+    sim.borrow_mut().preset = 3;
+    sim.borrow_mut().bands = CURVE.map(|n| (n + 12) as u8);
+    sim.borrow_mut().lose_ack = Some([8, 2]);
+    let old = EQ.read(&mut link)?;
+    assert_eq!(old, value(Bank::Movie, CURVE));
+    let default = value(Bank::Default, CURVE);
+    EQ.change(&mut link, old, default)?;
+    assert_eq!(EQ.read(&mut link)?, default);
+    assert_eq!(sim.borrow().writes(), [[2, 8, 2, 0, 0]]);
+    sim.borrow_mut().ignore = Some([8, 4]);
+    sim.borrow_mut().log.clear();
+    assert!(
+        EQ.change(&mut link, default, value(Bank::Custom, FLAT))
+            .is_err()
+    );
+    assert_eq!(EQ.read(&mut link)?, default);
+    let writes = sim.borrow().writes();
+    assert_eq!(writes.len(), 3);
+    assert_eq!(writes[0], [2, 8, 2, 0, 16]);
+    assert_eq!(writes[2], [2, 8, 2, 0, 0]);
     Ok(())
 }
 
@@ -294,7 +408,7 @@ fn nommo_rejects_stale_malformed_and_echo_only_equalizers() -> Result<()> {
         let writes = s.borrow().writes();
         if pid == PRO {
             assert_eq!(writes.len(), 3);
-            assert_eq!(writes[2], [2, 8, 2, 1, 1]);
+            assert_eq!(writes[2], [2, 8, 2, 0, 1]);
         } else {
             assert_eq!(writes.len(), 1);
         }
@@ -326,7 +440,7 @@ fn pro_pod_recall_from_default_allows_the_next_editor_change() -> Result<()> {
         previous,
         next: value(Bank::Custom, CURVE),
     })?;
-    assert_eq!(s.borrow().writes(), [[2, 8, 2, 1, 2], [2, 8, 2, 1, 4]]);
+    assert_eq!(s.borrow().writes(), [[2, 8, 2, 0, 2], [2, 8, 2, 0, 16]]);
     Ok(())
 }
 
@@ -369,7 +483,7 @@ fn pro_pod_recall_preserves_dormant_bands_and_external_edits_prevent_rollback() 
         choice: Choice::Specific(Bank::Custom),
     };
     assert_eq!(action.switch(&mut l)?, value(Bank::Custom, CURVE));
-    assert_eq!(s.borrow().writes(), [[2, 8, 2, 1, 4]]);
+    assert_eq!(s.borrow().writes(), [[2, 8, 2, 0, 16]]);
     s.borrow_mut().preset = 1;
     s.borrow_mut().log.clear();
     s.borrow_mut().drift = true;

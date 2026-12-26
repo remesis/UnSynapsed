@@ -1,6 +1,7 @@
 //! Use only the DDC adapter linked by a live DRM connector with a matching
 //! EDID. Never enumerate unrelated buses or override a kernel driver.
 use super::*;
+use crate::catalog::units::Unit;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -85,6 +86,31 @@ pub struct Ports {
     pub panels: usize,
 }
 impl Ports {
+    fn game_target(
+        &self,
+        active: Option<&Target>,
+        port: Option<&std::ffi::OsStr>,
+    ) -> Option<&Target> {
+        if let Some(target) = active {
+            return self.usb.iter().find(|&t| t == target);
+        }
+        let port = port?;
+        self.usb
+            .iter()
+            .find(|t| std::ffi::OsStr::new(&t.usb) == port)
+    }
+
+    /// Multiple stands share one editor. Resolve only its explicit choice,
+    /// never whichever USB arrival happened to be enumerated last.
+    pub fn lighting_arrival(&self, active: Option<&Target>) -> Option<Unit> {
+        self.game_target(active, std::env::var_os("UNSYNAPSED_RAPTOR_USB").as_deref())
+            .map(|t| t.unit)
+    }
+
+    pub fn selected_arrival(&self) -> Option<Unit> {
+        TARGET.with_borrow(|selection| self.lighting_arrival(selection.as_ref().map(|(t, _)| t)))
+    }
+
     pub fn lost_stand(&self) -> bool {
         self.usb.iter().any(|target| !target.current())
     }
@@ -132,22 +158,18 @@ impl Ports {
 pub struct Target {
     pub usb: String,
     // A port can immediately be reused by another unit of the same model.
-    generation: (u64, u8),
+    unit: Unit,
 }
 const USB: &str = "/sys/bus/usb/devices";
 impl Target {
     fn at(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let attr = |name| fs::read_to_string(path.join(name)).ok();
-        if attr("idProduct")?.trim() != "0f28" || attr("idVendor")?.trim() != "1532" {
+        let unit = crate::catalog::units::linux_usb(path)?;
+        if unit.pid != FAST {
             return None;
         }
         Some(Self {
             usb: path.file_name()?.to_str()?.into(),
-            generation: (
-                path.metadata().ok()?.ino(),
-                attr("devnum")?.trim().parse().ok()?,
-            ),
+            unit,
         })
     }
     fn current(&self) -> bool {
@@ -159,7 +181,7 @@ impl From<&str> for Target {
     fn from(usb: &str) -> Self {
         Self {
             usb: usb.into(),
-            generation: (0, 0),
+            unit: Unit::new(FAST, usb.as_bytes(), 0),
         }
     }
 }
@@ -399,6 +421,24 @@ mod tests {
         assert_eq!(identify(path).unwrap().adapter, Some(16));
         fs::create_dir(path.join("i2c-17")).unwrap();
         assert_eq!(identify(path).unwrap().adapter, None);
+    }
+
+    #[test]
+    fn game_lighting_never_guesses_between_raptor_stands() {
+        use std::ffi::OsStr;
+        let first = Target::from("1-2");
+        let other = Target::from("1-3");
+        let ports = Ports {
+            usb: vec![first.clone(), other.clone()],
+            panels: 2,
+        };
+        assert_eq!(ports.game_target(None, None), None);
+        let configured = Some(OsStr::new("1-3"));
+        assert_eq!(ports.game_target(None, configured), Some(&other));
+        assert_eq!(ports.game_target(Some(&first), configured), Some(&first));
+        let mut stale = first.clone();
+        stale.unit = Unit::new(FAST, first.usb.as_bytes(), 1);
+        assert_eq!(ports.game_target(Some(&stale), configured), None);
     }
 
     #[test]

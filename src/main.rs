@@ -56,6 +56,11 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     #[cfg(windows)]
+    if args == ["--dpi-wheel-input"] {
+        catalog::sensitivity::gesture::helper();
+        return Ok(());
+    }
+    #[cfg(windows)]
     if matches!(args.as_slice(),[flag] if flag=="--compare-mice") {
         let _ = matching::windows::helper();
         return Ok(());
@@ -144,6 +149,12 @@ fn main() -> eframe::Result {
         }
         if args[0] == "--catalog" {
             let term = args.get(1).map_or(String::new(), |s| s.to_lowercase());
+            let component = catalog::components::search(&term);
+            if let Some((pid, key)) = component {
+                println!(
+                    "USB 1532:{pid:04X} identifies a component. Controls require a separate connection (1532:{key:04X})."
+                );
+            }
             for p in catalog::PRODUCTS.values() {
                 let row = format!(
                     "{:26}  {:04X}  {:10} {:12} {:44} {}",
@@ -152,9 +163,12 @@ fn main() -> eframe::Result {
                     p.variant,
                     p.family,
                     p.name,
-                    format_args!("{} · {} inputs", p.support(), p.layout().buttons.len())
+                    format_args!("{} · {} inputs", p.support(), audit::catalog_input_count(p))
                 );
-                if row.to_lowercase().contains(&term) {
+                if component.map_or_else(
+                    || row.to_lowercase().contains(&term),
+                    |(_, key)| p.pid == key,
+                ) {
                     println!("{row}");
                 }
             }
@@ -225,7 +239,7 @@ fn main() -> eframe::Result {
                         v.map(|n| n.display()).unwrap_or_else(|e| e)
                     );
                 }
-                if let Some(summary) = session.button_layer_diagnostic() {
+                if let Some(summary) = session.input_diagnostic() {
                     println!("{summary}");
                 }
                 anyhow::ensure!(read > 0, "No controls returned valid values");

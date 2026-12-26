@@ -1,16 +1,13 @@
 //! RegisterEventHotKey delivers only requested shortcuts on the app event loop.
 use super::*;
-use anyhow::{Result, ensure};
-use std::{
-    ffi::c_void,
-    ptr::{null, null_mut},
-};
+use anyhow::{Context, Result, ensure};
+use std::{ffi::c_void, ptr::null_mut, rc::Rc};
 type Handle = *mut c_void;
 type Handler = unsafe extern "C" fn(Handle, Handle, Handle) -> i32;
 #[repr(C)]
 struct Id {
     signature: u32,
-    index: u32,
+    id: u32,
 }
 #[repr(C)]
 struct Spec {
@@ -23,7 +20,7 @@ unsafe extern "C" {
     fn InstallEventHandler(
         target: Handle,
         callback: Handler,
-        n: u32,
+        n: usize, // ItemCount
         list: *const Spec,
         context: Handle,
         out: *mut Handle,
@@ -38,44 +35,67 @@ unsafe extern "C" {
         out: *mut Handle,
     ) -> i32;
     fn UnregisterEventHotKey(key: Handle) -> i32;
+    fn GetEventKind(event: Handle) -> u32;
+    fn GetEventTime(event: Handle) -> f64;
+    fn GetCurrentEventTime() -> f64;
     fn GetEventParameter(
         event: Handle,
         name: u32,
         kind: u32,
-        ty: *const u32,
-        len: u32,
-        size: *mut u32,
+        ty: *mut u32,
+        len: usize, // ByteCount
+        size: *mut usize,
         data: Handle,
     ) -> i32;
 }
 struct Listener {
-    keys: Vec<Chord>,
-    events: Events,
+    keys: Vec<carbon::Shortcut>,
+    events: Rc<Events>,
 }
 const SIGNATURE: u32 = u32::from_be_bytes(*b"UnSy");
+const PRESSED: u32 = 5;
+const RELEASED: u32 = 6;
+const NOT_HANDLED: i32 = -9874;
 unsafe extern "C" fn callback(_: Handle, event: Handle, data: Handle) -> i32 {
     let mut id = Id {
         signature: 0,
-        index: 0,
+        id: 0,
     };
+    let mut size = 0;
     // SAFETY: Carbon passes the boxed Listener while the handler is installed.
     let ok = unsafe {
         GetEventParameter(
             event,
             u32::from_be_bytes(*b"----"),
             u32::from_be_bytes(*b"hkid"),
-            null(),
-            size_of::<Id>() as u32,
             null_mut(),
+            size_of::<Id>(),
+            &mut size,
             (&mut id as *mut Id).cast(),
         )
     };
-    if ok != 0 || id.signature != SIGNATURE || data.is_null() {
-        return -9874;
+    if ok != 0 || size != size_of::<Id>() || id.signature != SIGNATURE || data.is_null() {
+        return NOT_HANDLED;
     }
+    // SAFETY: this application event handler runs on the same thread as
+    // registration and teardown. Only these two hotkey kinds are installed.
     let listener = unsafe { &*data.cast::<Listener>() };
-    if let Some(&key) = listener.keys.get(id.index as usize) {
-        listener.events.notify(key);
+    let Some(key) = listener.keys.iter().find(|key| key.id == id.id) else {
+        return NOT_HANDLED;
+    };
+    let now = Instant::now();
+    let (kind, at, current) = unsafe {
+        (
+            GetEventKind(event),
+            GetEventTime(event),
+            GetCurrentEventTime(),
+        )
+    };
+    if let Some(at) = key.activate(kind == PRESSED, at, current, now) {
+        // A focus query may reenter the app loop. Finish reading the
+        // listener first and keep the original queue alive through dispatch.
+        let events = Rc::clone(&listener.events);
+        events.notify_at(key.key, at);
     }
     0
 }
@@ -87,12 +107,20 @@ pub(crate) struct Owner {
 impl Owner {
     pub(super) fn new(keys: Vec<Chord>, events: Events) -> Result<(Self, Errors)> {
         let mut errors = Errors::new();
-        let mut listener = Box::new(Listener { keys, events });
+        let keys = keys
+            .into_iter()
+            .map(carbon::Shortcut::new)
+            .collect::<Option<Vec<_>>>()
+            .context("Cannot register shortcuts.")?;
+        let mut listener = Box::new(Listener {
+            keys,
+            events: Rc::new(events),
+        });
         let mut handler = null_mut();
-        let spec = Spec {
+        let specs = [PRESSED, RELEASED].map(|kind| Spec {
             class: u32::from_be_bytes(*b"keyb"),
-            kind: 5,
-        };
+            kind,
+        });
         // SAFETY: registration and removal run on the main application thread.
         unsafe {
             let app = GetApplicationEventTarget();
@@ -100,28 +128,31 @@ impl Owner {
                 InstallEventHandler(
                     app,
                     callback,
-                    1,
-                    &spec,
+                    specs.len(),
+                    specs.as_ptr(),
                     (&mut *listener as *mut Listener).cast(),
                     &mut handler
                 ) == 0,
                 "Cannot register shortcuts."
             );
             let mut registrations = vec![];
-            for (index, k) in listener.keys.iter().enumerate() {
+            for shortcut in &listener.keys {
                 let mut handle = null_mut();
-                let m = u32::from(k.mods);
-                let mods = ((m & 1) << 12) | ((m & 2) << 8) | ((m & 4) << 9) | ((m & 8) << 5);
+                let k = shortcut.key;
                 let key = Id {
                     signature: SIGNATURE,
-                    index: index as u32,
+                    id: shortcut.id,
                 };
-                if let Some(code) = crate::keycodes::code(k.usage)
-                    && RegisterEventHotKey(code.into(), mods, key, app, 0, &mut handle) == 0
+                let Some(code) = crate::keycodes::code(k.usage) else {
+                    errors.insert(k, "This key has no macOS equivalent.".into());
+                    continue;
+                };
+                if RegisterEventHotKey(code.into(), shortcut.modifiers(), key, app, 0, &mut handle)
+                    == 0
                 {
                     registrations.push(handle);
                 } else {
-                    errors.insert(*k, "Unavailable or already registered by macOS.".into());
+                    errors.insert(k, "Unavailable or already registered by macOS.".into());
                 }
             }
             Ok((

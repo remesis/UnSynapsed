@@ -485,6 +485,17 @@ impl Session {
         }
         Ok(())
     }
+    /// Relinquish desktop-wide input when leaving a device workspace.
+    /// Only a reviewed plan with no stream can be resumed after suspension.
+    /// A mixed travel/filter session needs a fresh switch test.
+    pub fn suspend_desktop(&mut self) -> Result<bool> {
+        if !self.config.needs_filter() {
+            return Ok(true);
+        }
+        let resume = self.config.travel.is_none();
+        self.stop()?;
+        Ok(resume)
+    }
     pub fn local_sensitivity(
         &mut self,
         expected: Option<u8>,
@@ -509,6 +520,7 @@ impl Session {
             trigger,
             expected,
             expected_key: None,
+            fly_profile: None,
         })
     }
     pub fn local_buttons(&mut self) -> Option<crate::catalog::buttons::live::Request> {

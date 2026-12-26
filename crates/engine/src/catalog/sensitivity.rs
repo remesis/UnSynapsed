@@ -370,13 +370,20 @@ impl LiveDpi {
 pub enum Trigger {
     Key(u8),
     Manual([u16; 2], [u16; 2]),
+    RestoreStage([u16; 2]),
+    RestoreOwned,
+    LeaveProfile,
+    ResumeProfile(std::sync::Weak<()>),
     Wheel(u8, std::sync::Weak<std::sync::atomic::AtomicBool>, i32, i32),
     Focus(crate::foreground::Target, std::sync::Weak<()>),
 }
 impl Trigger {
     fn pressed(&self) -> Result<bool> {
         match self {
-            Self::Manual(..) => Ok(true),
+            Self::Manual(..) | Self::RestoreStage(..) | Self::RestoreOwned | Self::LeaveProfile => {
+                Ok(true)
+            }
+            Self::ResumeProfile(lease) => Ok(lease.upgrade().is_some()),
             Self::Key(key) => crate::controls::pressed(*key),
             Self::Wheel(key, owner, _, _) => Ok(owner
                 .upgrade()
@@ -394,6 +401,8 @@ pub struct Request {
     /// Profile read by the editor when the gesture started. Single-slot
     /// devices can lack an identity. Focus leases verify on acquisition.
     pub expected_key: Option<crate::model::Slot>,
+    /// Logical profile, in addition to the verified physical slot.
+    pub fly_profile: Option<String>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Change {
@@ -483,13 +492,134 @@ fn wheel_target(sensor: Sensor, current: [u16; 2], ticks: i32, step: i32) -> Res
     Ok(target)
 }
 
+/// A confirmed selector-zero write, owned only while its exact profile and
+/// last applied value still match. The worker pins the physical arrival.
+#[derive(Clone)]
+pub struct FlyRestore {
+    sensor: Sensor,
+    slot: u8,
+    key: Option<crate::model::Slot>,
+    before: [u16; 2],
+    applied: [u16; 2],
+    profile: Option<String>,
+}
+impl FlyRestore {
+    pub fn inherit(&mut self, previous: &Self) {
+        if self.sensor.pid == previous.sensor.pid
+            && self.slot == previous.slot
+            && self.key == previous.key
+            && self.profile == previous.profile
+            && self.before == previous.applied
+        {
+            self.before = previous.before;
+        }
+    }
+    pub fn matches_request(&self, request: &Request) -> bool {
+        self.sensor.pid == request.sensor.pid
+            && request.expected == Some(self.slot)
+            && self.profile == request.fly_profile
+            && request
+                .expected_key
+                .as_ref()
+                .is_none_or(|key| self.key.as_ref() == Some(key))
+    }
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+    /// Resume only a previously restored live edit, and only if the
+    /// normal DPI and the original physical profile still match.
+    pub fn resume(&self, routes: &radio::Routes, request: &Request) -> Result<Change> {
+        ensure!(
+            self.matches_request(request),
+            "The active profile changed. Try again."
+        );
+        let mut link = if self.sensor.dedicated {
+            radio::dedicated(self.sensor.pid, routes)?
+        } else {
+            radio::controls(self.sensor.pid, routes)?
+        };
+        self.resume_on(&mut link, || request.trigger.pressed())
+    }
+    fn resume_on(&self, link: &mut Link, valid: impl FnOnce() -> Result<bool>) -> Result<Change> {
+        self.sensor
+            .check_profile_key(link, self.slot, self.key.as_ref())?;
+        self.sensor
+            .set_if(link, self.slot, self.before, self.applied, valid)?;
+        Ok(Change {
+            pid: self.sensor.pid,
+            slot: self.slot,
+            dpi: self.applied,
+        })
+    }
+    pub fn restore(&self, routes: &radio::Routes) -> Result<Change> {
+        let mut link = if self.sensor.dedicated {
+            radio::dedicated(self.sensor.pid, routes)?
+        } else {
+            radio::controls(self.sensor.pid, routes)?
+        };
+        self.restore_on(&mut link)
+    }
+    fn restore_on(&self, link: &mut Link) -> Result<Change> {
+        self.sensor
+            .check_profile_key(link, self.slot, self.key.as_ref())?;
+        // A physical profile selection may already have restored the
+        // normal DPI. Verify it without issuing a duplicate write.
+        let actual = self.sensor.read(link)?;
+        if actual != self.before {
+            self.sensor
+                .set(link, self.slot, self.applied, self.before)?;
+        }
+        self.sensor
+            .check_profile_key(link, self.slot, self.key.as_ref())?;
+        Ok(Change {
+            pid: self.sensor.pid,
+            slot: self.slot,
+            dpi: self.before,
+        })
+    }
+}
+
 impl Request {
+    pub fn read_reviewed(&self, routes: &radio::Routes) -> Result<Change> {
+        let mut link = if self.sensor.dedicated {
+            radio::dedicated(self.sensor.pid, routes)?
+        } else {
+            radio::controls(self.sensor.pid, routes)?
+        };
+        let slot = self
+            .expected
+            .context("Read controls on the same mouse first")?;
+        let key = self.sensor.profile_key(&mut link, slot)?;
+        ensure!(
+            self.expected_key
+                .as_ref()
+                .is_none_or(|reviewed| key.as_ref() == Some(reviewed)),
+            "The active profile changed. Try again."
+        );
+        let dpi = self.sensor.read(&mut link)?;
+        self.sensor
+            .check_profile_key(&mut link, slot, key.as_ref())?;
+        Ok(Change {
+            pid: self.sensor.pid,
+            slot,
+            dpi,
+        })
+    }
     pub fn apply(self, routes: &radio::Routes) -> Result<(Change, Option<Clutch>)> {
+        self.apply_tracked(routes)
+            .map(|(change, clutch, _)| (change, clutch))
+    }
+    pub fn apply_tracked(
+        self,
+        routes: &radio::Routes,
+    ) -> Result<(Change, Option<Clutch>, Option<FlyRestore>)> {
         if self.action == Action::OnTheFly {
             ensure!(self.sensor.accepts(self.action), "Unsupported DPI control");
             ensure!(
-                matches!(&self.trigger, Trigger::Wheel(..) | Trigger::Manual(..))
-                    && self.expected.is_some()
+                matches!(
+                    &self.trigger,
+                    Trigger::Wheel(..) | Trigger::Manual(..) | Trigger::RestoreStage(..)
+                ) && self.expected.is_some()
                     && self.trigger.pressed()?,
                 "The sensitivity gesture ended."
             );
@@ -499,13 +629,25 @@ impl Request {
         } else {
             radio::controls(self.sensor.pid, routes)?
         };
-        self.apply_on(link, Trigger::pressed)
+        let mut restore = None;
+        let (change, clutch) = self.apply_on_tracked(link, Trigger::pressed, &mut restore)?;
+        Ok((change, clutch, restore))
     }
 
+    #[cfg(test)]
     fn apply_on(
+        self,
+        link: Link,
+        pressed: impl FnMut(&Trigger) -> Result<bool>,
+    ) -> Result<(Change, Option<Clutch>)> {
+        self.apply_on_tracked(link, pressed, &mut None)
+    }
+
+    fn apply_on_tracked(
         self,
         mut link: Link,
         mut pressed: impl FnMut(&Trigger) -> Result<bool>,
+        restore: &mut Option<FlyRestore>,
     ) -> Result<(Change, Option<Clutch>)> {
         let Self {
             sensor,
@@ -513,6 +655,7 @@ impl Request {
             trigger,
             expected,
             expected_key,
+            fly_profile,
         } = self;
         let slot = sensor.slot(&mut link)?;
         ensure!(
@@ -555,10 +698,43 @@ impl Request {
                     ensure!(sensor.accepts(Action::Clutch(*target)), "Unsupported DPI");
                     *target
                 }
+                Trigger::RestoreStage(old) => {
+                    ensure!(
+                        *old == before,
+                        "Profile or DPI changed outside the shortcut"
+                    );
+                    let target = if super::local_stages(sensor.pid) {
+                        let (active, count, dpi) =
+                            sensor.local.context("No active local DPI stage")?;
+                        ensure!(active < count && count <= dpi.len(), "No active DPI stage");
+                        dpi[active]
+                    } else {
+                        let value = sensor
+                            .table
+                            .context("No DPI stages")?
+                            .read_at(&mut link, slot)?;
+                        let Some(Value::Dpi(x, y)) = selected_dpi(value) else {
+                            bail!("No active DPI stage");
+                        };
+                        [x, y]
+                    };
+                    ensure!(sensor.accepts(Action::Clutch(target)), "Unsupported DPI");
+                    target
+                }
                 _ => bail!("Invalid live DPI request"),
             };
             sensor.check_profile_key(&mut link, slot, key.as_ref())?;
             sensor.set_if(&mut link, slot, before, target, || pressed(&trigger))?;
+            if !matches!(trigger, Trigger::RestoreStage(..)) && before != target {
+                *restore = Some(FlyRestore {
+                    sensor,
+                    slot,
+                    key,
+                    before,
+                    applied: target,
+                    profile: fly_profile,
+                });
+            }
             return Ok((
                 Change {
                     pid: sensor.pid,
@@ -569,7 +745,15 @@ impl Request {
             ));
         }
         ensure!(
-            !matches!(&trigger, Trigger::Wheel(..) | Trigger::Manual(..)),
+            !matches!(
+                &trigger,
+                Trigger::Wheel(..)
+                    | Trigger::Manual(..)
+                    | Trigger::RestoreStage(..)
+                    | Trigger::RestoreOwned
+                    | Trigger::LeaveProfile
+                    | Trigger::ResumeProfile(..)
+            ),
             "Invalid wheel action"
         );
         let target = sensor.target(&mut link, slot, before, action)?;
@@ -687,6 +871,10 @@ mod tests {
                     if let Some(value) = m.external_dpi.take() {
                         m.value = value;
                     }
+                }
+                (4, 0x86) => {
+                    r[8..46].fill(0);
+                    r[8..18].copy_from_slice(&[m.slot, 1, 1, 1, 3, 32, 3, 32, 0, 0]);
                 }
                 (4, 5) => {
                     m.writes.push(b[8..15].to_vec());
@@ -843,6 +1031,7 @@ mod tests {
             trigger: Trigger::Manual([800; 2], [1200; 2]),
             expected: Some(2),
             expected_key: reviewed,
+            fly_profile: None,
         };
         let link = || Link {
             pid,
@@ -890,6 +1079,108 @@ mod tests {
     }
 
     #[test]
+    fn fly_receipt_restores_original_value_and_rejects_replaced_profile() -> Result<()> {
+        let pid = 0xa8;
+        let m = Rc::new(RefCell::new(Mouse {
+            slot: 2,
+            value: [800; 2],
+            identity: 1,
+            ..Default::default()
+        }));
+        let link = || Link {
+            pid,
+            io: Box::new(Mock(m.clone(), [0; 90])),
+        };
+        let key = crate::model::Slot {
+            id: 2,
+            label: "A".into(),
+            identity: Some([1; 16]),
+        };
+        let request = |old, target| Request {
+            sensor: Sensor::new(pid).unwrap(),
+            action: Action::OnTheFly,
+            trigger: Trigger::Manual(old, target),
+            expected: Some(2),
+            expected_key: Some(key.clone()),
+            fly_profile: Some("Game".into()),
+        };
+        let mut first = None;
+        request([800; 2], [1200; 2]).apply_on_tracked(link(), Trigger::pressed, &mut first)?;
+        let mut second = None;
+        request([1200; 2], [1600; 2]).apply_on_tracked(link(), Trigger::pressed, &mut second)?;
+        let mut second = second.unwrap();
+        second.inherit(&first.unwrap());
+        m.borrow_mut().identity = 2;
+        assert!(second.restore_on(&mut link()).is_err());
+        m.borrow_mut().identity = 1;
+        m.borrow_mut().value = [2000; 2];
+        assert!(second.restore_on(&mut link()).is_err());
+        assert_eq!(m.borrow().writes.len(), 2);
+        m.borrow_mut().value = [1600; 2];
+        assert_eq!(second.restore_on(&mut link())?.dpi, [800; 2]);
+        assert_eq!(m.borrow().writes.len(), 3);
+        // Idempotent restoration and a verified re-entry on the same bank.
+        assert_eq!(second.restore_on(&mut link())?.dpi, [800; 2]);
+        assert_eq!(m.borrow().writes.len(), 3);
+        let mut other = request([800; 2], [1600; 2]);
+        other.fly_profile = Some("Desktop".into());
+        assert!(!second.matches_request(&other));
+        assert!(second.resume_on(&mut link(), || Ok(false)).is_err());
+        assert_eq!(m.borrow().writes.len(), 3);
+        assert_eq!(second.resume_on(&mut link(), || Ok(true))?.dpi, [1600; 2]);
+        assert_eq!(second.restore_on(&mut link())?.dpi, [800; 2]);
+        m.borrow_mut().value = [1000; 2];
+        assert!(second.resume_on(&mut link(), || Ok(true)).is_err());
+        assert_eq!(m.borrow().writes.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_live_dpi_restores_active_stage_only_on_reviewed_profile() -> Result<()> {
+        let pid = 0xa8;
+        let m = Rc::new(RefCell::new(Mouse {
+            slot: 2,
+            value: [1200; 2],
+            identity: 1,
+            ..Default::default()
+        }));
+        let request = |old, identity| Request {
+            sensor: Sensor::new(pid).unwrap(),
+            action: Action::OnTheFly,
+            trigger: Trigger::RestoreStage(old),
+            expected: Some(2),
+            expected_key: Some(crate::model::Slot {
+                id: 2,
+                label: "A".into(),
+                identity: Some([identity; 16]),
+            }),
+            fly_profile: None,
+        };
+        let link = || Link {
+            pid,
+            io: Box::new(Mock(m.clone(), [0; 90])),
+        };
+        assert!(
+            request([1200; 2], 2)
+                .apply_on(link(), Trigger::pressed)
+                .is_err()
+        );
+        assert!(
+            request([1000; 2], 1)
+                .apply_on(link(), Trigger::pressed)
+                .is_err()
+        );
+        assert!(m.borrow().writes.is_empty());
+        let (change, held) = request([1200; 2], 1).apply_on(link(), Trigger::pressed)?;
+        assert_eq!(change.dpi, [800; 2]);
+        assert!(held.is_none());
+        assert_eq!(m.borrow().writes.len(), 1);
+        request([800; 2], 1).apply_on(link(), Trigger::pressed)?;
+        assert_eq!(m.borrow().writes.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn linked_clutch_accepts_the_observed_default_on_a_single_slot_mouse() -> Result<()> {
         let pid = 0x0065;
         let sensor = Sensor::new(pid).unwrap();
@@ -911,6 +1202,7 @@ mod tests {
             ),
             expected: Some(1),
             expected_key: Some(crate::model::Slot::named(1, "Default")),
+            fly_profile: None,
         };
         let link = Link {
             pid,
@@ -936,6 +1228,7 @@ mod tests {
             trigger: Trigger::Key(104),
             expected: Some(1),
             expected_key: Some(crate::model::Slot::named(1, "Default")),
+            fly_profile: None,
         };
         let link = || Link {
             pid,

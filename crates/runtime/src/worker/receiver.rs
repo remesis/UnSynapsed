@@ -1,0 +1,150 @@
+//! A change to either V2 dock slot invalidates both polling sessions. Release
+//! temporary settings on the old connection before binding or removing a radio.
+use super::*;
+use crate::{catalog::units::Unit, pairing};
+
+impl Session {
+    pub(super) fn release_receiver(
+        &mut self,
+        unit: Unit,
+        slots: pairing::Inventory,
+        removing: Option<u16>,
+        blocked: &AtomicBool,
+        modes: &input_mode::Modes,
+        send: &impl Fn(Reply),
+    ) -> Result<()> {
+        let receiver = slots.receiver;
+        anyhow::ensure!(
+            slots.known()
+                && Some(unit) == self.arrival(receiver)
+                && !unit.bluetooth
+                && unit.pid == receiver
+                && removing.is_none_or(|pid| slots.devices().any(|d| d.pid == pid)),
+            "Check the receiver again."
+        );
+        // Never unwind temporary settings underneath an unconfirmed
+        // Advanced Shortcut Control owner on this receiver.
+        let protected = protected_hybrid(&self.arrivals, &self.radios, modes);
+        anyhow::ensure!(
+            slots.devices().all(|device| {
+                let pid = device.pid;
+                (removing != Some(pid) && receiver != DOCK)
+                    || self.radios.get(&pid) != Some(&receiver)
+                    || protected(pid).is_none()
+            }),
+            "Stop Advanced Shortcut Control and confirm native mode first."
+        );
+        drop(protected);
+        self.last_scan = None;
+        for device in slots.devices() {
+            let pid = device.pid;
+            let remove = removing == Some(pid);
+            if !remove && receiver != DOCK {
+                continue;
+            }
+            if blocked.load(Ordering::Acquire) {
+                self.manage_lighting(false);
+            }
+            let routed = self.radios.get(&pid) == Some(&receiver) && !self.usb.contains(&pid);
+            let dedicated = self.link.as_ref().is_some_and(|l| {
+                crate::routes::paired_route(receiver, pid).is_some_and(|r| r.id == l.pid)
+                    || (l.pid == pid && routed)
+            });
+            if dedicated || routed {
+                // Release pending automatic work in the editor even if the
+                // receiver later rejects the change or loses its reply.
+                let id = crate::routes::paired_route(receiver, pid).map_or(pid, |r| r.id);
+                send(Reply::ReleasedRadio(unit, id));
+            }
+            if dedicated {
+                let result = if device.awake {
+                    self.release_receiver_mouse(slots, blocked)
+                } else {
+                    Ok(())
+                };
+                // Consume every attempted restoration, including a missed
+                // acknowledgement. A failed bind will trigger a fresh read.
+                self.last_power = None;
+                if remove {
+                    self.forget_slot();
+                    self.link = None;
+                    self.power = (None, false);
+                } else {
+                    // The next scan invalidates changed connections. If the
+                    // bind fails, an unchanged slot must not look like a new
+                    // physical selection and replay profile settings.
+                    self.forget_effects();
+                }
+                result?;
+            }
+            if !routed {
+                continue;
+            }
+            // A directly attached device of the same model, or a child of
+            // another receiver, is not part of this pairing operation.
+            if device.awake {
+                if self.browser.as_ref().is_some_and(|m| m.pid() == pid)
+                    && let Some(reply) = self.stop_browser()
+                {
+                    send(reply);
+                }
+                self.yield_game_pid(pid)?;
+                self.adaptive.stop(Some(pid), &mut self.panels)?;
+                self.panels.stop(None, None, Some(pid))?;
+                self.extra.stop_all(
+                    Some(pid),
+                    &protected_hybrid(&self.arrivals, &self.radios, modes),
+                    send,
+                )?;
+            }
+            if remove {
+                self.radios.remove(&pid);
+                let keep = self
+                    .usb
+                    .iter()
+                    .chain(self.radios.keys())
+                    .copied()
+                    .collect::<Vec<_>>();
+                self.extra.forget_removed(&keep);
+                self.retain_lighting(&keep);
+            }
+        }
+        if removing.is_some() {
+            self.yield_game_pid(receiver)?;
+            self.adaptive.stop(Some(receiver), &mut self.panels)?;
+            self.panels.stop(None, None, Some(receiver))?;
+        }
+        Ok(())
+    }
+
+    fn release_receiver_mouse(
+        &mut self,
+        slots: pairing::Inventory,
+        blocked: &AtomicBool,
+    ) -> Result<()> {
+        let link = self.link.as_mut().context("Check the receiver again.")?;
+        if link.pid == DOCK {
+            // Check the editor's handle independently of the pairing handle.
+            anyhow::ensure!(
+                pairing::Inventory::read(link)? == slots,
+                "Check the receiver again."
+            );
+        } else {
+            anyhow::ensure!(
+                link.io
+                    .paired_receiver()
+                    .is_some_and(|(rx, _)| rx == slots.receiver),
+                "Check the receiver again."
+            );
+        }
+        for target in [Target::Mouse, Target::Dock] {
+            if !blocked.load(Ordering::Acquire) {
+                self.lighting.stop(link, target)?;
+            }
+            if !blocked.load(Ordering::Acquire) {
+                self.live.stop(link, target)?;
+            }
+        }
+        self.restore_rate()
+    }
+}

@@ -279,6 +279,35 @@ impl App {
         }
         Ok((pid, config))
     }
+    // A Windows filter checks whether the physical device can be isolated.
+    // A program link can sometimes use the same profile's ordinary keys.
+    // Check the real plan once on request, without opening or approving a link.
+    #[cfg(windows)]
+    pub(in crate::ui) fn windows_input_report(&self, pid: u16, report: String) -> String {
+        if let Some(p) = PRODUCTS.get(&pid)
+            && p.family == "Keypad"
+            && crate::catalog::onboard::keypad::supported(pid)
+            && self.linked_permitted()
+            && !self.linked_inputs_paused()
+            && !self.hardware.radios.contains_key(&pid)
+            && let Some(set) = self.library.products.get(&p.model)
+            && let Ok((connection, config)) = self.input_plan(
+                &LocalKeys {
+                    model: p.model,
+                    profile: set.selected.clone(),
+                },
+                false,
+                false,
+            )
+            && connection == pid
+            && !config.assigned().is_empty()
+        {
+            return format!(
+                "{report}\n\nLinked Games → Local profiles can remap ordinary keys without a device filter. Review this profile first. These mappings affect all keyboards while the linked app has focus. Some games ignore software input."
+            );
+        }
+        report
+    }
     fn linked_plan(&self, game: &Game) -> Result<(u16, Config)> {
         let input = |key: &LocalKeys, mouse| {
             self.input_plan(key, mouse, mouse && game.local_dpi)
@@ -326,7 +355,8 @@ impl App {
                 || {
                     // A stored approval can no longer reserve desktop
                     // mappings once the plan has failed review or startup.
-                    game.local_approval.is_some()
+                    self.game_keys.access == DesktopAccess::Selected
+                        && game.local_approval.is_some()
                         && self.game_keys.failed_link.as_deref() != Some(key)
                         && self
                             .game_keys
@@ -334,7 +364,7 @@ impl App {
                             .as_ref()
                             .is_none_or(|(id, _)| id != key)
                 },
-                |s| s.pid == pid || s.config.includes(pid),
+                |s| self.owns_link(s) && (s.pid == pid || s.config.includes(pid)),
             )
     }
     fn armed_key_link(&self, s: &Session, focused: bool) -> bool {
@@ -343,6 +373,19 @@ impl App {
         }) else {
             return false;
         };
+        // Retained access can never rely on temporary consent. Before
+        // reactivating a paused filter, require the saved review as well.
+        if focused
+            && !s.active()
+            && s.config.needs_filter()
+            && matches!(self.game_keys.access, DesktopAccess::Retained(_))
+            && !s
+                .config
+                .approval(g)
+                .is_ok_and(|v| Some(v) == g.local_approval)
+        {
+            return false;
+        }
         // Recheck the exact reviewed actions before installing a filter.
         // Inactive links need no macro compilation or OS probes.
         !focused
@@ -350,10 +393,7 @@ impl App {
                 .linked_plan(g)
                 .is_ok_and(|(pid, c)| pid == s.pid && s.config == c)
     }
-    fn retain_linked_inputs(&mut self, keep: impl Fn(&Self, &Session) -> bool) {
-        if self.game_keys.linked.is_empty() {
-            return;
-        }
+    fn retain_input_links(&mut self, keep: impl Fn(&Self, &Session) -> bool) {
         let mut sessions = std::mem::take(&mut self.game_keys.linked);
         sessions.retain_mut(|s| {
             if keep(self, s) {
@@ -369,10 +409,11 @@ impl App {
     pub(in crate::ui) fn review_changed_links(&mut self) {
         self.game_keys.retry_link = None;
         self.game_keys.failed_link = None;
-        self.retain_linked_inputs(|app, s| app.armed_key_link(s, true));
+        self.retain_input_links(|app, s| app.armed_key_link(s, true));
     }
-    fn linked_permitted(&self) -> bool {
-        self.game_keys.armed.is_none()
+    pub(super) fn linked_permitted(&self) -> bool {
+        self.game_keys.release_error.is_none()
+            && self.game_keys.armed.is_none()
             && self.game_keys.tester.is_none()
             && self.recorder.is_none()
             && self.editor.game_take.is_none()
@@ -427,9 +468,10 @@ impl App {
             self.game_keys.retry_link = Some((id, Instant::now()));
             return None;
         };
-        if !config
-            .approval(game)
-            .is_ok_and(|v| Some(v) == game.local_approval)
+        if !self.game_keys.access.permits(&config, true)
+            || !config
+                .approval(game)
+                .is_ok_and(|v| Some(v) == game.local_approval)
         {
             self.game_keys.retry_link = Some((id, Instant::now()));
             return None;
@@ -463,7 +505,7 @@ impl App {
         if self.game_keys.tester.as_ref().is_some_and(|t| t.pid == pid) {
             self.end_pad_test();
         }
-        self.retain_linked_inputs(|_, s| !belongs(s));
+        self.retain_input_links(|_, s| !belongs(s));
     }
     fn release_linked_focus(&mut self) {
         if let Err(e) = Session::select_link(&mut self.game_keys.linked, None) {
@@ -477,6 +519,15 @@ impl App {
         self.game_keys.failed_link = None;
         self.game_keys.release_error = None;
         self.release_linked_focus();
+    }
+    fn select_owned_link(&self, sessions: &mut [Session]) -> Result<Option<usize>> {
+        let focus = self.games.focus.as_deref().filter(|path| {
+            sessions
+                .iter()
+                .find(|s| crate::programs::same_path(path, &s.path))
+                .is_some_and(|s| self.owns_link(s))
+        });
+        Session::select_link(sessions, focus)
     }
     pub(super) fn poll_linked_keys(&mut self, ctx: &Context) {
         if self.games.focus.is_none() {
@@ -505,14 +556,20 @@ impl App {
             return;
         }
         self.game_keys.check = Some(Instant::now());
-        let mut active =
-            match Session::select_link(&mut self.game_keys.linked, self.games.focus.as_deref()) {
-                Ok(active) => active,
-                Err(e) => {
-                    self.key_release_failed(format!("Local key playback stopped. {e:#}"));
-                    return;
-                }
-            };
+        let mut sessions = std::mem::take(&mut self.game_keys.linked);
+        let selected = if enabled {
+            self.select_owned_link(&mut sessions)
+        } else {
+            Session::select_link(&mut sessions, None)
+        };
+        self.game_keys.linked = sessions;
+        let mut active = match selected {
+            Ok(active) => active,
+            Err(e) => {
+                self.key_release_failed(format!("Local key playback stopped. {e:#}"));
+                return;
+            }
+        };
         // Don't open a linked mouse or prepare the next plan until all old
         // input guards have confirmed release.
         if enabled && let Some(session) = self.restore_focused_link() {
@@ -596,7 +653,7 @@ impl App {
         {
             return;
         }
-        self.retain_linked_inputs(|_, s| s.game != id);
+        self.retain_input_links(|_, s| s.game != id);
         self.game_keys.retry_link = None;
         self.game_keys.failed_link = None;
     }
@@ -935,7 +992,9 @@ mod tests {
         use crate::game_keys::{self, Pairs};
         use crate::product::{Preference, preference_key};
         let mut app = App::workspace(&Context::default());
-        let p = &PRODUCTS[&0x010d];
+        // The classic BlackWidow now has a desktop keymap. Use the
+        // Switchblade keyboard, whose dynamic keys have no ordinary keymap.
+        let p = &PRODUCTS[&0x0114];
         assert!(!assignments::linkable(p, false));
         app.hardware.connected = vec![p.pid];
         let name = "Player";
@@ -975,6 +1034,136 @@ mod tests {
         assert_eq!(config.pairs, [[26, 22]]);
         config.approval(&game)?;
         app.hardware.connected.clear();
+        assert!(app.linked_plan(&game).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_owner_can_restore_or_select_a_reviewed_desktop_mapping() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut app = App::workspace(&Context::default());
+        app.test_desktop(&dir);
+        let path = dir.path().join("player.exe");
+        std::fs::write(&path, [])?;
+        let pid = 0x002a;
+        app.hardware.connected = vec![pid];
+        let set = app.library.products.entry(pid).or_default();
+        set.entries.get_mut(&set.selected).unwrap()[0].insert(
+            "Button4".into(),
+            crate::product::Assignment {
+                binding: Binding::new(ActionKind::Disabled),
+                name: None,
+            },
+        );
+        let mut game = Game {
+            program: Some(path.clone()),
+            mouse: Some(LocalKeys {
+                model: pid,
+                profile: set.selected.clone(),
+            }),
+            ..Game::new_link()
+        };
+        let id = "player.exe";
+        let (_, config) = app.linked_plan(&game)?;
+        let approval = config.approval(&game)?;
+        assert!(app.save_game_links([(id.to_string(), game.clone())].into()));
+        assert!(app.save_input_approvals(&[(id.into(), Some(approval))]));
+        game.local_approval = Some(approval);
+        app.games.focus = Some(path);
+        app.set_desktop_access(DesktopAccess::Hidden)?;
+        if let Some(session) = app.restore_focused_link() {
+            app.game_keys.linked.push(session);
+        }
+        assert!(app.game_keys.linked.is_empty());
+        assert!(!app.linked_claims(id, &game, pid));
+        app.set_desktop_access(DesktopAccess::Retained(Default::default()))?;
+        if let Some(session) = app.restore_focused_link() {
+            app.game_keys.linked.push(session);
+        }
+        assert_eq!(app.game_keys.linked.len(), 1);
+        assert!(app.linked_claims(id, &game, pid));
+        let selected = |app: &mut App| {
+            let mut sessions = std::mem::take(&mut app.game_keys.linked);
+            let selection = app.select_owned_link(&mut sessions);
+            app.game_keys.linked = sessions;
+            selection
+        };
+        assert_eq!(selected(&mut app)?, Some(0));
+        assert!(app.armed_key_link(&app.game_keys.linked[0], true));
+        let mut outdated = approval;
+        outdated[0] ^= 1;
+        assert!(app.save_input_approvals(&[(id.into(), Some(outdated))]));
+        assert!(!app.armed_key_link(&app.game_keys.linked[0], true));
+        assert!(app.save_input_approvals(&[(id.into(), Some(approval))]));
+        app.set_desktop_access(DesktopAccess::Hidden)?;
+        assert_eq!(selected(&mut app)?, None);
+        assert!(!app.foreground_inputs(pid));
+        app.game_keys.select_workspace();
+        assert_eq!(selected(&mut app)?, Some(0));
+        app.set_desktop_access(DesktopAccess::Hidden)?;
+        let set = app.library.products.get_mut(&pid).unwrap();
+        let bank = &mut set.entries.get_mut(&set.selected).unwrap()[0];
+        let assignment = bank.remove("Button4").unwrap();
+        bank.insert("Button5".into(), assignment);
+        app.review_changed_links();
+        app.game_keys.select_workspace();
+        if let Some(session) = app.restore_focused_link() {
+            app.game_keys.linked.push(session);
+        }
+        assert!(app.game_keys.linked.is_empty());
+        assert_eq!(app.game_links()[id].local_approval, Some(approval));
+        Ok(())
+    }
+    #[test]
+    fn classic_usb_profile_pair_needs_both_connections_and_review() -> Result<()> {
+        use crate::{game_keys::pointer::Button, product::Assignment};
+        let mut app = App::workspace(&Context::default());
+        let (board, mouse, dock) = (0x021b, 0x002a, 0x0031);
+        let mut link = |model, id: &str| {
+            let set = app.library.products.entry(model).or_default();
+            set.entries.get_mut(&set.selected).unwrap()[0].insert(
+                id.into(),
+                Assignment {
+                    binding: Binding::new(ActionKind::Disabled),
+                    name: None,
+                },
+            );
+            LocalKeys {
+                model,
+                profile: set.selected.clone(),
+            }
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("player.exe");
+        std::fs::write(&path, [])?;
+        let mut game = Game {
+            program: Some(path.clone()),
+            keyboard: Some(link(board, "KEY_A")),
+            mouse: Some(link(mouse, "Button4")),
+            ..Game::new_link()
+        };
+        app.hardware.connected = vec![board, dock];
+        assert!(app.linked_plan(&game).is_err());
+        app.hardware.connected = vec![board, mouse, mouse];
+        assert!(app.linked_plan(&game).is_err());
+        app.hardware.connected = vec![board, mouse];
+        assert!(
+            app.input_plan(game.mouse.as_ref().unwrap(), false, false)
+                .is_err()
+        );
+        let (pid, cfg) = app.linked_plan(&game)?;
+        assert_eq!(pid, board);
+        assert!(cfg.uses(4) && cfg.uses(Button::Back as u8));
+        assert!(cfg.needs_filter() && cfg.includes(board) && cfg.includes(mouse));
+        assert!(cfg.live_buttons.is_none() && cfg.live_dpi.is_none());
+        assert!(game.local_approval.is_none() && !app.needs_linked_button_scan(&game));
+        app.games.focus = Some(path);
+        assert!(!app.linked_claims("player.exe", &game, mouse));
+        game.local_approval = Some(cfg.approval(&game)?);
+        assert!(app.linked_claims("player.exe", &game, mouse));
+        app.games.focus = None;
+        assert!(!app.linked_claims("player.exe", &game, mouse));
+        game.local_dpi = true;
         assert!(app.linked_plan(&game).is_err());
         Ok(())
     }
@@ -1070,6 +1259,10 @@ mod tests {
         )?);
         assert!(app.linked_claims("player.exe", &game, mouse));
         assert!(!app.linked_claims("player.exe", &game, keyboard));
+        app.set_desktop_access(DesktopAccess::Hidden)?;
+        assert!(app.foreground_inputs(mouse));
+        assert!(app.linked_claims("player.exe", &game, mouse));
+        app.game_keys.select_workspace();
         app.disconnect_linked_inputs(keyboard);
         assert_eq!(app.game_keys.linked.len(), 1);
         app.disconnect_linked_inputs(mouse);

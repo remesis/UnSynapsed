@@ -54,6 +54,7 @@ struct State {
     ctx: Context,
     available: Cell<bool>,
     menu_open: Cell<bool>,
+    keys: RefCell<crate::recorder::windows::Input>,
     exit: Cell<Exit>,
     items: RefCell<Vec<Item>>,
     chosen: RefCell<Option<Item>>,
@@ -86,6 +87,7 @@ impl Tray {
             ctx: cc.egui_ctx.clone(),
             available: Cell::new(false),
             menu_open: Cell::new(false),
+            keys: RefCell::default(),
             items: Default::default(),
             chosen: Default::default(),
             exit: Cell::default(),
@@ -95,7 +97,14 @@ impl Tray {
         tray.0.available.get().then_some(tray)
     }
 
+    pub(crate) fn begin_keys(&self) {
+        self.0.keys.borrow_mut().begin(&self.0.ctx);
+    }
+    pub(crate) fn finish_keys(&self, recording: bool) {
+        self.0.keys.borrow_mut().finish(&self.0.ctx, recording);
+    }
     pub(crate) fn hide(&self) -> bool {
+        self.0.keys.borrow_mut().reset();
         if !self.0.available.get() || self.0.exit.get() != Exit::Idle {
             return false;
         }
@@ -423,6 +432,27 @@ unsafe extern "system" fn callback(
     _: usize,
     restart: usize,
 ) -> LRESULT {
+    match msg {
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            if let Some(state) = lookup(hwnd)
+                && !state.menu_open.get()
+                && state.keys.try_borrow().is_ok_and(|keys| keys.armed())
+                // SAFETY: compares an existing handle. No other app is inspected.
+                && unsafe { GetForegroundWindow() } == hwnd
+                && state.keys.try_borrow_mut().is_ok_and(|mut keys| keys.message(msg, w, l))
+            {
+                state.ctx.request_repaint();
+            }
+        }
+        WM_KILLFOCUS | WM_CLOSE | WM_CANCELMODE => {
+            if let Some(state) = lookup(hwnd)
+                && let Ok(mut keys) = state.keys.try_borrow_mut()
+            {
+                keys.reset();
+            }
+        }
+        _ => {}
+    }
     if msg == ACTIVATE {
         if let Some(state) = lookup(hwnd) {
             state.show();
@@ -463,6 +493,7 @@ impl Tray {
             ctx: ctx.clone(),
             available: Cell::new(available),
             menu_open: Cell::new(false),
+            keys: RefCell::default(),
             items: Default::default(),
             chosen: Default::default(),
             exit: Cell::new(if exit { Exit::Repaint } else { Exit::Idle }),

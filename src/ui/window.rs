@@ -92,7 +92,7 @@ impl App {
         {
             s.stop();
         }
-        self.product.stop_video();
+        self.product.stop_previews();
         self.product.oled.leave();
         self.editor.game_take = None;
         if let Some(mut recorder) = self.recorder.take() {

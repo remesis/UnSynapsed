@@ -20,14 +20,18 @@ The number identifies a connection in the current session. UnSynapsed groups the
 
 USB presence is checked about every 2 seconds. A full inventory refresh runs about every 20 seconds or when the list changes. For the active dedicated mouse, battery checks run about every 5 seconds. Dock contact is checked about once per second and a change prompts a fresh charging read. **Rescan USB** requests an immediate update. For the Wireless Control Pod, use **Read controls** to refresh the level manually.
 
-The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs from middleware metadata and 67 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
+The [catalog](../devices/catalog.tsv) lists **663 connection IDs**. One product can have several IDs for different connections, functions or editions. The December 2026 Synapse dashboard accounts for 336 models. The catalog also includes older products, separate USB functions and display inputs. Four shared or generic IDs do not identify a unique model. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for the breakdown.
+
+For older hardware, check [local assignments](legacy-usb.md), [USB audio](usb-audio.md), [controller tests](controller-input.md) or [case lighting](case-lighting.md). **Identification only** means you can look up the ID but the app cannot change its settings.
+
+For a Raptor 27, search for the display ID to identify the video input. Use the main entry for controls. Choose **0F12** for RZR1400–RZR1402 or **0F28** for RZR1405–RZR1407 (165 Hz). The USB stand handles lighting separately.
 
 | Coverage | What works |
 | --- | --- |
 | 335 products | Model-specific navigation in the [layout registry](../devices/layouts.json). The built-in product images cover the same products. |
 | 213 products | 11,096 logical inputs with 10,105 positions across keyboards, mice and other hardware. Keys use one default layout per model. Fixed inputs stay disabled. |
 | 332 products | The [settings registry](../devices/panels.json) describes 5,757 fields on 979 of 1,119 tabs outside Help. The other tabs contain information, input layouts or controls that depend on live data. |
-| 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 487 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
+| 335 dashboard products on Windows and Linux | 332 have a setting write or pairing command. Three have separate actions for audio modes, fan sessions or a microphone display. Of 489 unambiguous connections, 415 have a hardware path. Check your specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 81 support multiple slots and 35 have one. Onboard macro storage is a separate capability on 76 models. |
 | 50 products | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
 | 4 wireless receivers | The [pairing utility](../crates/engine/src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
@@ -55,7 +59,31 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
+For the original **Mouse Dock Pro** (00A4), open **Customize → Check connection**. If the dock lists your Naga V2 Pro, it’s already paired. Disconnect any other connection shown for that model, such as the USB cable (00A7) or original receiver (00A8). Switch the mouse to 2.4 GHz, wake it and choose **Rescan USB**. If the paired devices could not be read, choose **Check receiver** again before changing a pairing.
+
+Adding or removing a device on a Mouse Dock V2 Pro changes the available polling rates. After confirmation, UnSynapsed tries to return temporary lighting and polling to their previous values on the affected awake devices. If it can't verify the change, check the receiver and the active profile before trying again. Restart any previews you still want to use.
+
+On these pairing receivers, a confirmed sleep and wake or a USB replug can restore a device’s saved settings. Changing the other slot, missing a receiver reply or resolving a duplicate connection won’t reapply the same profile.
+
+With no selected dock profile, the Mouse Dock V2 Pro card shows **Connected** when the dock is on USB and **On dock** during a Naga V3 Pro dock session. A selected profile still shows its name.
+
+To change the stored lighting on a **Mouse Dock V2 Pro** with a Basilisk or another supported mouse, open the dock’s **Lighting** tab and choose **Refresh**. Adjust brightness or choose **Static**, **Breathing**, **Dual breathing**, **Spectrum Cycling** or **Wave**, then select **Apply**. This saves the change to the dock only. If the pairing or lighting changed during editing, refresh and check both settings before trying again.
+
+When a Naga V3 Pro is paired, wake it and use its dock connection. That session also supports live effects and automatic switch-off rules. A sleeping Naga still owns its paired slot.
+
 For **high polling rates**, open the paired mouse’s **Performance** tab. Available rates depend on the mouse, receiver, firmware and whether a keyboard shares the receiver. Some receivers have a live rate and a separate rate for each stored slot. The editor distinguishes the two when the device reports both. The selected rate is a setting. To measure how many motion reports actually reach Windows, see [Diagnostics](#diagnostics).
+
+When a keyboard shares a **Mouse Dock V2 Pro** (`00F1`), the following mice can offer **2,000 Hz** after a successful live polling read and a mouse firmware check. A sleeping keyboard still counts. If either check fails or only a stored rate is available, the limit stays at 1,000 Hz. Wake the mouse and choose **Refresh** to check again.
+
+| Mouse | Minimum mouse firmware |
+|---|---|
+| Basilisk V3 Pro, Basilisk V3 Pro 35K, Basilisk V3 Pro 35K Phantom Green Edition, Cobra HyperSpeed | 3.0.1 |
+| Cobra Pro | 3.0.2 |
+| Basilisk V3 Pro 35K Xbox 25 Anniversary Edition | 1.0.5 |
+| Basilisk V4 Pro | 1.0.12 |
+| Basilisk V4 HyperSpeed | 1.0.16 |
+
+When a Naga V3 Pro shares a Mouse Dock V2 Pro with a keyboard, the receiver may reject high-speed reads. If the pairing and profile stay the same and the mouse confirms a standard rate, **Performance** shows that rate as **Read only**. Polling changes, Smart Polling and the battery cap are unavailable on this connection. You can still edit local profiles. Refresh the device after changing the pairing.
 
 On the Mouse Dock V2 Pro, both readings can show 8,000 Hz after reconnect while Windows receives about 1,000 reports per second. When the active linked slot, receiver and power policy all agree on 8,000 Hz and the mouse is paired alone, UnSynapsed can briefly switch the live rate to 1,000 Hz and back. This leaves the saved slot rate intact. Reselecting 8,000 Hz also requests a check. A routine refresh only reads the rates.
 
@@ -71,7 +99,7 @@ Use **Dashboard → Add WiFi Device** or **Gamer Room**. Open the dialog explici
 - For **Aether Lamp Pro, Lamp, Light Bulb, Light Strip, Monitor Light Bar and Standing Light Bars**, complete initial Matter commissioning separately. Use **Find lights** once the light has joined your network. UnSynapsed does not implement Matter commissioning or cloud accounts.
 - Controls depend on device replies. They include white and RGB brightness, white panel temperature, power in normal device mode and advertised static, breathing and spectrum effects. Light bars check their supply limits. Key Light Chroma requires the white panel at 15% or below before enabling Chroma. Each write requests a fresh reading for verification.
 
-These paths are experimental. The Windows hardware check read the actual V3 pairing and opened both notification interfaces on a Mouse Dock V2 Pro. The pairing state machine and Wi-Fi controls were tested with synthetic devices. No physical pairing was replaced and no Wi-Fi light was available for a live test.
+These paths are experimental. The Windows hardware check read the actual V3 pairing and opened both notification interfaces on a Mouse Dock V2 Pro. A [macOS test report](https://github.com/remesis/UnSynapsed/issues/39) confirmed mouse and keyboard scans, pairing and removal on that dock with corrected scan and bind addresses. Automated pairing and Wi-Fi tests use synthetic devices.
 
 ### Philips Hue
 
@@ -86,6 +114,7 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 ### Other device families
 
 - **Blade Pro (2014) and DeathStalker Ultimate** have ten programmable [Switchblade keys and an LCD trackpad](switchblade.md). Key assignments run locally. Open **Display** to send key icons or a trackpad image.
+- **Turret** mice and keyboards for Xbox One and Gears of War 5 can report battery level and charging over their individual USB cables. The shared receivers cannot identify a single battery. **BlackWidow V4 Low-profile HyperSpeed** and **Joro** have battery readings over USB and their receivers. If the reading is missing, wake the device and select **Refresh**.
 - **Kraken Tournament Edition (2019)** needs its USB Audio Controller (`1532:0520`). Use **Mic** for sidetone and microphone level. Under **Sound**, select the system playback channel for Game or Chat when both are available. The physical controls adjust bass and Game/Chat balance. The analog headset alone has no USB settings. THX Spatial Audio processing requires separate software.
 
 - **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, reports battery percentage and charging status over a USB cable or HyperSpeed receiver. A dash means the app could not read the charge. Wake the headset, check its connection to the receiver and select **Refresh**. Bluetooth and Xbox console mode are excluded. USB controls also include Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts.
@@ -100,7 +129,7 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 - **Other cooling controls** vary by connection. The PWM PC Fan Controller reports speeds and runs fan programs on selected ports. Core X V2 supports automatic control and temperature curves. Supported Hanbo coolers report temperature and pump RPM. Check the temperature source and fan connections before starting a session.
 - **Bluetooth** uses devices already connected through your operating system. Pair the device in system settings first. Choose **Devices & Modules → Scan paired Bluetooth**, then **Read controls**. Select Kitty headsets support brightness and sleep timers. The Head Cushion supports brightness when all its zones agree. Use **Read Control Pod** for battery and mode information. Pairing and switching the Pod to Audio mode require an explicit action.
 - **USB headsets and receivers** expose different subsets of brightness, sleep timers, indicator lights, sidetone and Do Not Disturb. On supported Kitty headsets, **Cosplay Mode** has its own stored effect. It stays separate from the lighting used with the computer. Some receivers briefly enter remote control mode to read sidetone. The app attempts to restore the original mode even after a failed read. Close other controllers first.
-- **Microphone and mixer controls** depend on the device. Windows endpoint controls require a uniquely identified adapter and [hardware volume or mute support](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-queryhardwaresupport). The Seiren V3 Mini has a separate HID mute command. Ripsaw HD supports four monitoring levels. The Audio Mixer has individual lighting and processor controls plus a separate local mixing session.
+- **Microphone and mixer controls** depend on the device. Windows endpoint controls require a uniquely identified adapter and [hardware volume or mute support](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-queryhardwaresupport). On 64-bit Linux, **USB microphone** controls the matching adapter's ALSA capture switch or volume. A separate system fader may also appear. USB levels snap to the nearest hardware step. The app leaves unequal channel levels alone. The Seiren V3 Mini has a separate HID mute command. Ripsaw HD supports four monitoring levels. The Audio Mixer has individual lighting and processor controls plus a separate local mixing session.
 - **Headsets** can restore confirmed settings such as vibration intensity on reconnect. Some receivers also detect a wireless wake. For settings the headset manages itself, such as a firmware EQ bank, UnSynapsed reads the current value. See [what happens on reconnect](#what-happens-on-reconnect).
 - **Cameras** expose supported driver properties and selected framing, image and exposure controls. The Kiyo Pro Ultra can also store a watermark position while the watermark is hidden. Automatic settings can disable a manual slider. **Gamepads and arcade controllers** use supported PC connections for polling, D-pad, stick, sleep and mode controls. Console connections can differ.
 - **Stream Controllers** require an available USB serial port. Close Loupedeck before reading. The app checks serial number and firmware before sending brightness levels 1–10. It reports command acknowledgment only. There is no brightness readback, automatic restoration or Loupedeck profile control.
@@ -121,6 +150,8 @@ UnSynapsed remembers the profile you activated on this computer. When you reopen
 - **Local profiles** can resume compatible live controls without taking up a slot. Imported profiles, previews and unconfirmed edits stay local until you activate or apply them.
 - **Linked profiles** can switch back to a known slot. Edits you confirmed for that slot can update it again if its contents have changed. A missing macro still needs approval to upload. A full profile transfer still needs review.
 - **Device settings** such as an idle timer can apply across profiles. A profile switch alone does not reapply those settings. Firmware-managed controls keep their current device values.
+
+On supported dual-link receivers, waking the mouse or keyboard can reset a static color to Spectrum even though the USB receiver stayed connected. While UnSynapsed is running, it checks the receiver for sleep and wake when it has a confirmed static color for the current profile. After a verified wake, it restores only zones that returned to Spectrum. A timeout, another color or a custom lighting stream won't trigger a write. To let another app control lighting, disable lighting management in Settings.
 
 Some mice share a low-battery threshold across cable and receiver connections. Changing it on one connection cancels a conflicting restore on the other. Each connection keeps its own polling rate.
 
@@ -143,11 +174,19 @@ On supported high-speed connections, open **Performance**, read the current desk
 
 A failed read after submission can still mean a change took effect. Check the device before retrying. See [hardware checks and limits](#validation-and-limits) for the models and operations tested on physical devices. The [contributor guide](adding-a-mouse.md) explains the sources and how to register more controls.
 
+### Test a USB controller
+
+In **Devices & Modules**, select a gamepad or arcade controller and choose **Test inputs**. On a model with settings, you can also open **?** for the Overview page. Select **Start test**, then press buttons and move the sticks, triggers or directional switches. Highlighted numbers show pressed buttons. Axis percentages run from the minimum to the maximum reported by the system. The numbers follow the system's input order and may differ from the printed labels. A driver can combine controls or omit extra buttons.
+
+Choose **Stop test** to finish. Leaving Overview, switching apps or disconnecting the device also ends the test. The test keeps no input history and sends no calibration, mapping or vibration commands.
+
+A [USB ID](controller-input.md) can identify a controller even when the system provides no readable controller input. This includes older models such as the Serval, Raiju, Panthera and Wolverine Tournament Edition. Connect one controller of that model, check that your system recognizes it as a game controller, then choose **Rescan USB**. Windows requires a matching Windows.Gaming.Input controller. Linux requires read access to a separate gamepad input node. On macOS the test uses an existing Input Monitoring grant and a matching USB gamepad or joystick interface. It never requests permission. The test is unavailable over Bluetooth and on the Wolverine V2 Pro in PC mode (1010 and 1011).
+
 ### Audio and haptics
 
 - On Linux, headset volume and mute can use `pactl` or native PipeWire with `pw-dump` and `wpctl`. Uneven channel levels use `pw-cli` to preserve your balance. The app checks which USB device owns the output or microphone before adjusting it.
 - For mic EQ and local enhancements in games or calls, see [Linux audio for other apps](controls.md#linux-audio-for-other-apps). If playback EQ cannot read the receiver, check [USB audio permissions](#usb-audio-permissions).
-- **Leviathan V2 Pro** supports subwoofer level, soundbar or headset output, input source and audio modes over USB. If a read fails, include the full error and connection ID in your report.
+- **Leviathan V2 Pro** uses USB for subwoofer level, soundbar or headset output, input source and audio modes. **Static** stays unavailable until the soundbar reports a compatible lighting zone, its effects and the current setting. If a control remains unavailable, exit UnSynapsed from the tray, close other device controllers and run `UnSynapsed --read-controls 0548`. Include the full error, operating system and firmware version if known in your report.
 - On supported **Wolverine** PC connections, open **Individual motors** to adjust or mute each motor. The main strength slider changes all four together.
 - On the **Kraken V4 Pro**, choose an **Audio-to-Haptics** preset and adjust its intensity separately from the main haptic settings.
 - For **Freyja** on its USB receiver, **Soma Pro** and **Soma Sensa HD Haptics**, enable haptics and check each zone’s strength before testing. **Start audio pulses** responds to bass hits on the default output. Hiding the window stops the pulses. On Linux the audio monitor requires `pipewire-pulse` or PulseAudio. Game-specific Sensa effects are unavailable.
@@ -190,6 +229,8 @@ On the Naga V3 Pro, the [lockable ring finger button](https://www.razer.com/gami
 
 Open a supported device and choose the memory chip beside its profile menu to see the active slot. Select a linked profile to switch to that slot. Selecting an unlinked profile loads its local settings and activates compatible live controls. A one-slot model can remember a configuration but cannot cycle.
 
+If **BlackWidow V4 Pro** shows **Unexpected profile count**, select **Refresh**. The app leaves the slots untouched if it cannot verify the list. If the error persists, include the line beginning with `028D` in your report. It shows the device's capacity, occupied count and a short list of numeric IDs without profile names.
+
 To copy an existing profile to a file, choose **Export…** beside an occupied slot or **Export slot** in the dedicated mouse editor. Review the settings, assigned macros and any skipped items, then pick a folder for the `.unsynapsed` file. This reads the slot without activating it or creating a local profile. Use USB or a supported receiver. A file contains the portable settings the device exposes, so keep the original until you’ve checked the import.
 
 To write a profile to the device, follow these steps.
@@ -198,6 +239,8 @@ To write a profile to the device, follow these steps.
 2. Choose **Review save** beside the destination slot. Check the assignments, settings, exclusions and named macro uploads. An occupied slot keeps its name and untouched controls. A new slot takes the local profile name. Close other device software before continuing.
 3. Choose **Save to device** or **Upload macros and save to device**. The app reads the destination again, writes the reviewed changes and checks the replies. A disconnect can leave partial changes. Refresh before trying again. The app keeps existing macros.
 4. Choose **Activate** to switch now. **Activate standalone** also leaves driver mode. When you save another profile, choose a different slot. After closing both apps, use the device's own switch or an assigned profile button.
+
+**Launching a program from a keyboard key** · On a BlackWidow V4 Pro, saving an assignment such as M1 or F12 adds a trigger such as F15 to **App Shortcuts**. Use **Onboard profiles → Review save** to check and store the key assignment, then activate that slot. Keep UnSynapsed running to launch the program. The keyboard sends the trigger and UnSynapsed opens the application. The same shortcut from another keyboard can also open it.
 
 **The mouse still plays the old action** · Some mice can accept a live assignment while the active onboard slot keeps a different one. When UnSynapsed can verify the slot, its link to your profile and both button layers, it can offer to save just the changed button. Cancel keeps your local edit and leaves the slot alone. If the slot is unlinked, use **Onboard profiles → Review save** to check the full set of changes first. Matching names alone do not link profiles.
 
@@ -221,6 +264,8 @@ For a control marked **Local playback**, choose an action on the **Standard** la
 
 Open **Customize → Local playback** to see which assignments are on. If a keyboard reports both scrolling and volume, turn its wheel once to identify the input. That first turn can still change volume or scroll. If setup fails, the assignment stays saved. Check the message, correct the problem and choose **Retry playback**.
 
+**DeathAdder Elite and Mamba TE** · **DPI up** and **DPI down** identify the two top buttons. Their factory actions change the sensitivity stage. After you save a replacement, **Assign a control…** shows the button and its assigned action. You can still find the assignment under **Customized** when playback is inactive.
+
 - UnSynapsed remembers the controls you save for each profile and connection. Playback resumes after a restart or reconnect. Recording and active game links can temporarily take priority.
 - **Stop playback** pauses automatic replacement for that device across restarts. Choose **Resume playback** or save a new assignment to start again.
 - To activate an older or imported assignment, open it on the active profile and save it. Do the same after changing the actions in a linked macro. Saving one control leaves unrelated imports inactive. Profile previews stay local.
@@ -228,9 +273,27 @@ Open **Customize → Local playback** to see which assignments are on. If a keyb
 
 Shortcuts, mouse actions, media controls, disabled buttons and compatible macros are available according to the input and platform. Pair every press with a release. Fixed delays can be up to 60 seconds and random delays up to 5 seconds. A single wheel step has no held state. Commands and program launches never run from local macros.
 
-On Windows, some Tartarus V2 installations filter only the extended keyboard interface. UnSynapsed checks and claims the filter before temporarily switching the keypad to software mode. Stopping playback restores the previous mode. If Windows locks or shows a secure prompt, saved playback can resume when you return to your desktop. If cleanup fails, reconnect the keypad and review the error before choosing **Retry playback**.
+#### Macros in games
+
+Check the game's rules before assigning a macro, including one stored on a device. If macros are prohibited, leave them off. UnSynapsed cannot tell you what a game permits.
+
+- **Keyboard Function** maps a button to a key. The key stays down until you release the button. For a simple one-key tap, the desktop macro picker can offer this as a separate choice. Review the replacement before saving. It leaves the macro in your library and removes its timing from that button.
+- **Play in UnSynapsed** uses a registered shortcut. On Windows, local playback sends ordinary [Windows input events](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput) with SendInput. Some applications ignore these events. Windows can also reject input across privilege levels. The optional Controls driver handles input selection on certain accessories. It does not change how Windows receives a macro.
+- **Onboard macros** need a device with macro storage. A profile slot alone is insufficient. For example, the Viper V3 Pro can store a keyboard assignment but needs software for a macro. A working media key does not establish that a game accepts software keystrokes.
+
+To diagnose a desktop shortcut, try a harmless key in a text editor and then check **App Shortcuts**. On Windows, try the assigned button on its own first. Holding Shift, Ctrl, Alt or Win changes the registered shortcut Windows looks for. Look for a new attempt number beside the shortcut. If the number stays the same, check that the shortcut is enabled and registered. The latest result goes away when you edit the library or exit. A completed playback means UnSynapsed finished its steps. It cannot confirm that the other app acted on them. The app keeps no playback log.
+
+During desktop macro playback, pressing another ordinary macro shortcut stops playback. It does not start a second macro. Choose **Queue** to play compatible shortcuts in order. Windows, macOS and X11 keep queued playback in the original window. On Wayland the desktop portal sends output to the focused window, so keep the intended app in focus until playback ends. Changing the active shortcut or losing its registration stops the macro and clears pending requests. If too many presses arrive at once, playback stops instead of repeating a burst later. Release the shortcut and press it again to start fresh.
+
+If a game rejects the input, use the game's own binding options. Do not disable game protections or install unofficial drivers.
+
+#### Keypads and accessories
+
+On Windows, start with **Customize > [Check Windows support](#windows-input-support)** above the keypad diagram. The keys and wheel can have different results. Some Tartarus V2 installations filter only the extended keyboard interface. UnSynapsed checks and claims the filter before temporarily switching the keypad to software mode. Stopping playback restores the previous mode. If Windows locks or shows a secure prompt, saved playback can resume when you return to your desktop. If cleanup fails, reconnect the keypad and review the error before choosing **Retry playback**.
 
 **Tartarus Pro and Tartarus V2** · Open **Customize → Local playback → Assign a control…** and choose **Key 01**. Select **Keyboard Function**, choose a key such as **F** and select **Save locally**. Wait for **Local playback · On**. In a text editor, check that Key 01 types just the assigned letter and that the number row on your regular keyboard still works normally.
+
+**Tartarus Pro (`0244`)** · Testing switch travel for actuation or controller assignments can suspend normal typing on **all 20 main keys**, even if you selected only one. During playback, switching away from the game stops the assigned output but can leave the keypad in travel mode. Choose **Stop** in **Local key playback** or **Stop test** in the controller tester. If the app closed unexpectedly or the keys still do not type normally, unplug the keypad and reconnect it. This [whole-keypad mode](https://github.com/openrazer/openrazer/issues/2916) is separate from ordinary key assignments.
 
 If Linux reported “This is not a separate keypad switch interface,” the assignment is already saved. A media control on the keypad can report the same arrow codes as its thumbstick. The app now checks for the keypad’s physical keys to distinguish the two. Close any other remapper using the keypad, release its controls and choose **Retry playback** if it remains inactive.
 
@@ -238,11 +301,22 @@ If Linux reported “This is not a separate keypad switch interface,” the assi
 
 On a compatible Tartarus, choose **Set up WASD… → Save WASD locally** in local playback. This replaces the four Standard directions in the selected profile and keeps your separate 8-way assignments. Hold up-right for W+D, then move to up to release D while keeping W held.
 
+#### Horizontal scrolling
+
+If the mouse accepts Scroll left or Scroll right but a wide document still won’t scroll sideways, choose a method based on where you want it to work.
+
+- **Across apps** · Read the button on the active mouse. Choose **Mouse Function → Scroll left (local)** or **Scroll right (local)**. Review the suggested function key and choose **Save**. On a Naga Pro, UnSynapsed waits for the mouse to confirm that key before adding a new shortcut. Each press sends one horizontal step while UnSynapsed is running. Any keyboard can also trigger the shortcut while this mouse is connected. When UnSynapsed is closed, the button sends the function key. On Wayland, approve the shortcut and pointer access first.
+- **In one app** · If UnSynapsed cannot distinguish Standard and HyperShift, leave the mouse assignments intact. With the wheel still scrolling vertically, open a clean profile using **Preview without switching**. Assign **Wheel up → Scroll left** and **Wheel down → Scroll right** using the options without “(local)”. Choose **Save locally** for each. In [Linked Games](#linked-games), select the app’s executable and choose the profile under **Local profiles**. Leave the onboard slot set to **None**. Review both wheel mappings and enable the link. This affects matching wheel events from all mice while that app has focus. On Linux this requires X11.
+
+If a save fails, read the button again before retrying. A timeout can leave a function key on the mouse even if the shortcut could not be added. Check **App Shortcuts** for existing shortcuts before reassigning the button.
+
+#### Other buttons and controls
+
 **Mouse Button 6** · On macOS and X11, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. Games that only accept physical mouse input may ignore the click.
 
 For a Windows or Linux shortcut with the Windows key, capture the other keys first and click **+ Super (Win)**. Capturing a new shortcut replaces the previous combination.
 
-**Other controls** · The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. The pod switches all gestures together and keeps the default mute and media actions for untouched controls. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
+The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. The pod switches all gestures together and keeps the default mute and media actions for untouched controls. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
 
 Playback and testing can temporarily switch a whole device into software mode and pause other onboard assignments. Stop playback or cancel the test to restore the previous mode. If restoration cannot be verified, reconnect the device before trying again.
 
@@ -264,7 +338,13 @@ The check reads driver information without opening the controls or changing the 
 
 Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. **UnSynapsed Controls** is a development driver. There is no signed driver download. The app does not install drivers.
 
-If **Check Windows support** detects a compatible Razer filter, Synapse can stay closed. If only the keys and thumbstick pass, test them without a wheel assignment. Removing the filter can stop those remaps from working. **No compatible filter found** means the assignment stays saved but inactive and the control keeps its original action. **Keep original actions too**, where offered, lets the native action run alongside the new one.
+If **Check Windows support** detects a compatible Razer filter, Synapse can stay closed. If only the keys and thumbstick pass, test them without a wheel assignment. Removing the filter can stop those remaps from working. **No compatible filter found** means the assignment that needs that filter stays saved but inactive. **Keep original actions too**, where offered, lets the native action run alongside the new one.
+
+On keyboards such as the BlackWidow Elite, the wheel turns and center click use separate inputs. Turning the wheel needs a filter for replacement. The center click and three media buttons can use the keyboard’s private key reports when UnSynapsed can also check for duplicate media actions. For example, the **Microphone** preset can still toggle mute on a click when both mic volume directions are unavailable.
+
+Expand **Local playback · Some controls inactive** to see which assignments started and why others stayed inactive. Software mode for special keys can make the volume wheel scroll. Choose **Stop playback** to release the controls or **Retry playback** to check the saved assignments again. An ambiguous device, failed mode change or unexpected original media action stops the session.
+
+**Tartarus V2 or Pro without a filter** · For ordinary keys, save a profile without switch travel settings. In [Linked Games](#linked-games), choose the program and select the keypad profile under **Local profiles**. Review the assignments and skipped controls before enabling the link. While that program has focus, mapping **Key 01** to **F** also turns the regular keyboard’s **1** into **F**. The wheel, thumbstick, modifier keys and Caps Lock are unavailable through this option. Some games ignore software input.
 
 Locking Windows or switching desktops stops playback. Release the controls and repeat the test after returning to your desktop. If the app shuts down unexpectedly while the wheel is in software mode, reconnect the keyboard to restore its usual wheel behavior.
 
@@ -311,7 +391,11 @@ If you remove the profile open in the dedicated mouse or dock editor, that edito
 
 Use a different set of buttons in each program, even if your device has no free onboard slots.
 
-On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable. On Wayland choose **While running** for supported links. Focus changes require X11.
+On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable.
+
+**Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. For a Naga V3 Pro, save each profile to a different mouse slot first. In **Linked Games**, choose the game’s full executable path and the saved slot under **Onboard profiles, audio and lighting**. Choose **While focused** and save. Switching to an unrelated window restores the previous slot unless you switched manually.
+
+UnSynapsed uses the compositor’s local connection to identify the focused process. If that connection is unavailable, the desktop reports no usable process ID, or you use another Wayland compositor, choose **While running** to switch on launch and restore on exit. Local key and mouse remapping on Linux still requires X11.
 
 1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
 2. In **Linked Games**, add or edit a program. Use **Browse** to open the system file picker, including other drives, or choose the executable under **Running programs**. Select the program that owns the game window.
@@ -321,11 +405,13 @@ On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including
 
 Alt+Tab or click another window to switch. An unlinked window gets your normal inputs. Automatic links resume when UnSynapsed starts, including in the tray. **Pause local profile switching** pauses all local mappings across restarts. **Disable** forgets an individual approval and keeps its program link.
 
+If one device’s lighting is unavailable, open the link and choose **Check lighting again** beside the device. After a successful manual lighting preview, UnSynapsed also retries a failed check when it next needs the device. Verify the profile or scene selected under **Lighting**. **None** leaves that device alone.
+
 Existing links need one initial review. UnSynapsed remembers a fingerprint of the program path, device connection, mappings and macro actions. Changing an assignment or editing an assigned macro requires a new review. Local links never upload macros or save slots. Temporary DPI uses the live setting and restores the previous value if the slot and DPI still match.
 
 Supported numbered side buttons use the mouse’s live assignments while the program has focus. For example, mapping side button 2 to 4 leaves the keyboard’s 2 key alone. On focus loss, UnSynapsed restores the previous assignments if the plate, slot and live values still match.
 
-Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. Linux requires a local X11 session for focus detection.
+Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. On Linux, these software mappings require a local X11 session.
 
 **Older BlackWidow keyboards** · Save key assignments in **Customize**, link the keyboard profile to a program and keep UnSynapsed running. The full-size `011A` and `011B` models also have M1–M5. On systems that need it, UnSynapsed temporarily switches the keyboard to a mode that sends F13–F17 while the linked window has focus. Fn shortcuts may change during that time. The `011C` Tournament Edition has no macro column.
 
@@ -339,7 +425,9 @@ For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the 
 
 Choose **Settings → Profiles → Import Razer profiles** to import supported models and the macros their assignments use. If Synapse is unavailable, use a [copied database](#copy-a-synapse-4-database-from-windows). To include standalone macros, use **Open setup** or **Macro → … → Import**.
 
-Importing keeps the assignments local. On supported mice, select the profile in **Customize**, open **Activate local assignments…**, review the listed buttons and any DPI change, then choose **Activate locally**. This uses the current side plate and leaves onboard slots unchanged. Macro bindings require matching copies already on the mouse.
+Importing keeps the assignments local. On supported mice, select the profile in **Customize**, open **Activate local assignments…**, review the listed buttons and any DPI change, then choose **Activate locally**. This uses the attached side plate and leaves stored profiles unchanged.
+
+When you manually activate a local profile on a supported mouse such as the Basilisk V2 or Naga V2 Pro, UnSynapsed reuses macros with matching names and events. Over USB or the mouse’s own receiver, you can review and confirm any missing uploads. New copies use free onboard macro storage and keep existing versions. Keep the mouse connected until verification finishes. Choose **Preview without switching** to edit the profile or set up a local game link without uploading. Import, reconnect and game links never upload missing macros.
 
 Repeat imports skip identical entries. Macros with different names stay separate even when they play the same events. Different profiles may refer to each name. Matching catalog profiles can gain settings missing from the earlier import. Conflicting saved values produce a numbered copy so existing edits are preserved.
 
@@ -404,6 +492,7 @@ If a macro contains only a press or a chord with no release, **Hold until releas
 **Record a take**
 
 - **Record ▾** sets the countdown, recording shortcut and destination. Click **Record** or use the shortcut with the editor focused. The take goes after the selection or at the end. Choose **Choose a key after recording** to go straight to assignment after saving.
+- Choose a recording key that is free under **App Shortcuts**. If an older recording key conflicts, the enabled app shortcut keeps that key. You can still click **Record** and press Escape to stop, or choose another key.
 - In **This window**, Escape or a focus change stops recording. On compatible keyboards you can arm the on-the-fly key for one take. Use the same key to stop and choose the destination.
 - To record in a linked game, pick the game, up to 16 keys and a free function key. Click **Arm**, focus the game and press the function key to start or stop. Capture includes mouse buttons. Switching windows ends the take. Enable **Record wheel in game** to include discrete wheel turns. They still reach the game. On Linux, this requires X11 with XInput 2.1.
 - Each Standard macro remembers its recording delay mode. Choose recorded, fixed, randomized or no delays. The duration and random range are shared. These choices affect future recordings. Random ranges vary on each local playback. The timer shows the full range, including loops. **Freeze** samples each selected range once for a fixed timeline you can upload.
@@ -473,11 +562,19 @@ Automatic polling requires UnSynapsed to keep running. On Windows it continues i
 
 ### Lighting and calibration
 
-On supported BlackWidow Chroma and Blade keyboards, choose **Lighting** and read controls first. If the keyboard can confirm a preset command but cannot report the previous effect, UnSynapsed asks before replacing it. Check the keyboard after sending. Use one RGB controller at a time. If you prefer OpenRGB, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**.
+On the Mamba TE, Naga Hex V2, Naga Chroma, Firefly Hard Edition and supported BlackWidow Chroma and Blade keyboards, choose **Lighting** and read controls first. Select a preset and choose **Write lighting preview**. Check the device name and effect before confirming. These devices can acknowledge a command without reporting the previous effect. Check the lights after sending. If the result is unclear, read controls again and explicitly select the effect you want. UnSynapsed cannot recover the old effect or replay this command on wake.
+
+Both Nagas need readings for **Logo brightness**, **Wheel brightness** and **Backlight brightness**. Static, Breathing and Spectrum Cycling apply to the whole mouse. You can still adjust brightness separately.
+
+On a wired DeathAdder Elite, look for **Wheel effect** and **Logo effect**. These controls appear only when both zones report supported effects and brightness. Changes apply live to one zone and are checked against both readings. They stay out of profile saves and automatic restore. If only brightness is available, close other RGB apps and read controls again. Firmware that cannot report both effects keeps the brightness controls.
+
+Use one RGB controller at a time. If you prefer OpenRGB, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**.
 
 If your mouse returns to Spectrum Cycling, refresh **Lighting**. Where available, **Restore saved static color** reapplies just the saved color. **Review static color for onboard slot** checks whether you can save it to the active slot. Confirm only after checking the slot and color. Refreshing alone never changes the lights.
 
-Under **Lighting → Open Studio**, add **Reactive** and hover over a key on the canvas to preview its fade. Fast, Medium and Slow last 0.5, 1.5 and 2 seconds. For the device’s own Reactive effect, use one visible layer at full opacity for the entire timeline, a fixed color and all the lights in a supported zone.
+Under **Lighting → Open Studio**, select the keyboard and click a key. If you see only **Backlight**, check the message above the canvas and choose **Check lighting again**. The keyboard must report a recognized layout, matching LED dimensions and custom frame support. **Offline preview** lets you edit individual keys locally while live control is unavailable.
+
+Add **Reactive** and hover over a key on the canvas to preview its fade. Fast, Medium and Slow last 0.5, 1.5 and 2 seconds. For the device’s own Reactive effect, use one visible layer at full opacity for the entire timeline, a fixed color and all the lights in a supported zone.
 
 Individual keys, random colors and layered fades use live frames on compatible keyboards and keypads. While the scene runs, UnSynapsed samples the selected keys without recording text or blocking input. A very short tap between frames can be missed. Windows and macOS combine keyboard state, so the same key on another keyboard can trigger the effect. macOS needs Input Monitoring. Linux uses the selected USB device and needs read access to its keyboard input or a matching local X11 device.
 
@@ -496,17 +593,27 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 
 - **Gamer Room** saves named lighting scenes. Load a scene into the editor. Confirm **Replace mouse lighting** for the mouse or **Write dock lighting** on the dock page.
 - **Lighting** can turn off V3 or dock lighting when the display goes off or the session is idle. Smart Dimming uses the mouse setting if it can be read and verified. The local fallback responds to movement on any pointing device and restores brightness after three seconds of inactivity. Host effects require the app to remain open. Battery Level, Fire and Tidal approximate the effect using one live color per zone. Audio response uses the Windows output level meter. After a disconnect or error, recheck the device.
+
+For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Lighting page. After a successful start, UnSynapsed resumes the live color on the same connection and profile when a compatible mouse reports its charge. Mouse Dock Chroma needs one unambiguous mouse. Mouse Dock Pro uses the mouse paired to that dock. **Stop live effect** cancels automatic playback. The dock can show its own effect until the app starts.
 - The lighting rules use Windows session status, macOS CoreGraphics or a local X11 desktop with the required extensions. Wayland lacks this monitoring path. The app does not store pointer activity.
 - **Calibration** on the V3 and wired or receiver V2 offers low, medium or high tracking, or asymmetric lift-off (2–26) and landing (1–25). Dragging one past the other moves both. On the V2, read controls and load the saved value to review a migrated profile. Switching to asymmetric tracking requires a readable prior sensor configuration. The calibration confirmation checks the original sensor value before writing and verifies the result. These commands are experimental and can persist. A full V3 profile applies calibration only when the profile includes it. The confirmation lists this change.
 - **Performance → Sensitivity** on the Naga V3 Pro and the wired or receiver Naga V2 Pro supports one to five stages. Turn on **Sensitivity Stages** and use **+ Add stage** to copy the active stage. Click a number to select it. Hover a row for **−** or **Enable X-Y**. Disabling X-Y copies X to Y. Turning off stages keeps the active DPI and remembers the other stages in the editor. Save the profile to keep them across restarts.
 - The V3 Pro uses a segmented 100 to 50,000 DPI scale with single-DPI adjustment. The V2 Pro uses a linear 100 to 30,000 scale in steps of 50. In the V2 editor, **DPI** and **DPI stages** are separate device settings. After reading controls, finish a DPI stage edit to send the stage table.
 - **Performance → Sensitivity Matcher** accepts a known DPI or compares two drags over the same measured distance. Pointer acceleration and movement speed affect this estimate. Choosing a match updates the active DPI stage.
 
+### Ambient in Studio
+
+Open **Gamer Room → Studio → Ambient**. Select the connected devices you want to light. **Map colors to LEDs** uses the positions in the Studio **Move** tool. Arrange devices side by side to spread the selected screen area across them. A keyboard with verified frame control samples each key’s area. A device labeled **Zones** shows one average color for its part of the screen. **One color** uses the same average everywhere.
+
+Choose a region preset, drag a box on the screen diagram or enter percentages. Set the maximum refresh rate to 2, 5 or 10 frames per second. Device checks and transfers can slow playback. Choose **Start Ambient** to begin sampling on the selected devices. Other devices keep their current effects. Studio lists each running session and its devices. Choose **Stop** beside a session to end it.
+
+Sampling continues in the tray. On Windows, macOS and X11 it uses the primary display. UnSynapsed keeps temporary color averages in memory. It saves no images or screen capture requests in scenes. Global brightness shortcuts dim the live colors without changing stored brightness. If a game takes over lighting, the idle dimmer turns it off or you set global brightness to zero, choose **Start Ambient** again to resume sampling on that device.
+
 ### Ambient on Wayland
 
-On a supported Chroma ARGB controller, open **Lighting**, choose **Ambient**, select a screen region and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
+Start Ambient in Studio or open **Lighting** on a supported Chroma ARGB controller, choose **Ambient**, select a screen region and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
 
-Choose **Stop live effect** on the last controller to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
+Choose **Stop** in Studio or **Stop live effect** on the last controller to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
 
 This effect needs a local session with logind, a desktop portal with ScreenCast support and PipeWire 0.3.50 or later with CPU-readable video buffers. Restart UnSynapsed after installing PipeWire. These requirements apply only to Ambient on Wayland. On X11 the effect still samples the primary display.
 
@@ -527,6 +634,22 @@ Games have priority over background lighting apps. Among clients of the same typ
 Support depends on a live lighting route for each device. Keyboard, mouse, headset, mouse mat, keypad and Chroma Link effects use the available LEDs or zones. A connected game can send colors even if no device can display them. Game colors never go into onboard profiles. The lighting service does not capture keyboard or mouse input.
 
 Games that require Razer’s native SDK libraries or its secure WebSocket service need a different integration. This build handles local HTTP REST clients in the app itself. It does not install a driver or library for game lighting.
+
+### Windows Dynamic Lighting
+
+1. In UnSynapsed, enable **Settings → UnSynapsed → Device lighting → Manage device lighting**. Connect the device directly over USB or its own compatible receiver and choose **Refresh**. Match the device name, connection and USB product ID.
+2. On the device’s **Lighting** page or under **Device lighting**, choose **Dynamic Lighting**. UnSynapsed stops that device’s live effects and dimming rules and checks that the device released control. Other devices can stay with UnSynapsed.
+3. Select **Windows Dynamic Lighting settings**. In Windows 11, enable **Use Dynamic Lighting on my devices** and choose your effects. [Microsoft’s guide](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/lighting-dynamic-lamparray) explains how foreground apps and background controllers share control.
+
+Choose **UnSynapsed** to edit effects in the app again. If the controller could not be verified, reconnect and choose **Refresh** before retrying. While Windows controls the device, UnSynapsed also pauses Chroma game lighting and blocks saves that would replace its lighting. You can still save profiles without lighting changes.
+
+The switch appears only on supported Windows builds when the connection exposes a USB HID LampArray and a verified, reversible controller setting. Support can differ between a cable and a receiver. For example, the Kraken V4 Pro checks the headset over its cable or OLED hub. This setting does not control the hub’s screen. The wired Kraken V4 X, Kraken V4 X Sensa HD Haptics, Kraken Kitty V3 and Kitsune each use their own control connection. Bluetooth, paired receiver children and devices with no verified handoff do not get a switch. The portable executable does not register itself as a Windows background lighting controller.
+
+### Wallpaper Engine
+
+[Wallpaper Engine’s iCUE & Chroma SDK plugin](https://help.wallpaperengine.io/en/functionality/rgb.html) uses the vendor software. For its synchronized Corsair and Razer effects, keep iCUE and the required Razer Chroma Connect setup. Turn off **Settings → UnSynapsed → Device lighting → Manage device lighting** to avoid competing for control. **Allow Chroma game lighting** covers local REST clients and cannot replace that plugin’s SDKs.
+
+On a supported Chroma ARGB controller, **Lighting → Ambient** can instead follow the average color of a visible area of the primary Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
 
 ### Desktop preferences
 
@@ -570,6 +693,10 @@ New installations store profiles and drafts in `UnSynapsed/library.json` under t
 
 When matching devices first get separate editors, each starts with a copy of the main library. Changes to profiles and macros then stay with that copy. Onboard slot records and local playback permissions start fresh. The remaining device keeps its copy when you unplug the other one. The numbered Linux Raptor cards use the existing shared profile library.
 
+**Desktop mappings can affect every keyboard or mouse that sends the same key or button.** With two numbered copies, select the card or tray entry for the library you want to use. Switching libraries stops the previous desktop mappings and releases held inputs. Stop any recording before you switch. Hardware profiles keep working independently.
+
+If only one previously numbered USB device returns, an approved Linked Games mapping can resume automatically when its device, program and settings still match and there is no competing input or shortcut. If several devices could match, select the intended library yourself.
+
 Back up the entire `UnSynapsed` folder, including `devices/`. Each separate library uses a folder derived from the product ID and a hash of the operating system’s connection identity. The number on the tab can change between launches.
 
 To recover macro drafts, drop a saved library JSON file onto the macro editor. Macros with the same name and different actions get a numbered suffix. Import never writes to hardware. Keep device dumps and personal macros private.
@@ -609,9 +736,16 @@ Use a normal `cargo build` or `cargo run` to launch the app. Building every targ
 
 ### macOS device access
 
-Start UnSynapsed as your normal user, without `sudo`. If macOS denies access, check **System Settings → Privacy & Security → Input Monitoring**. [Apple explains what this permission allows](https://support.apple.com/guide/mac-help/control-access-to-input-monitoring-on-mac-mchl4cedafb6/mac). Only grant it to a trusted app. If macOS lists Terminal, the permission extends to other commands run there. Quit UnSynapsed completely and reopen it after changing access.
+Start UnSynapsed as your normal user, without `sudo`. Open **Settings → General → macOS permissions** in UnSynapsed. Request only the access needed for the feature you use.
 
-If the device is busy, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. If the problem persists, include the connection ID, macOS version and the `IOHID` error code in your report.
+- **Request Input Monitoring…** asks macOS to allow reading input. [Input Monitoring](https://support.apple.com/guide/mac-help/control-access-to-input-monitoring-on-mac-mchl4cedafb6/mac) can expose keystrokes in other apps.
+- **Request Accessibility…** asks macOS to allow sending local shortcuts. [Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac) can let an app control other apps. Lighting does not require this permission.
+
+Check which app macOS names before granting either permission. When you launch the standalone executable in Terminal, macOS may list Terminal. Granting it access can also allow other commands run there to use that permission. For an app bundle opened directly, look for the app itself. Only approve an app you trust. If no prompt appears, check the corresponding list in **System Settings → Privacy & Security**. **Check again** reads the current permissions without asking for access. Quit UnSynapsed completely and reopen it after changes.
+
+For a saved Tartarus assignment, choose **Customize → Local playback → Retry playback**. Replacing a keypad key requires exclusive access to the keypad inputs. macOS can refuse this even with Input Monitoring enabled. If the error says exclusive access was refused, the assignment stays saved and the original controls remain active. UnSynapsed stops replacement to avoid sending both actions.
+
+For a busy device, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. The BlackWidow V3 Pro has lighting controls over USB (`1532:025A`) and its receiver (`1532:025C`). The Bluetooth entry (`1532:025B`) has no lighting controls. If the problem persists, include the connection ID, macOS version and exact `IOHID` error code in your report.
 
 ### macOS temperatures
 
@@ -641,6 +775,10 @@ sudo udevadm control --reload
 Unplug and reconnect the USB device, then start UnSynapsed as your normal user. The Naga V3 Pro stock receiver (`1532:00E8`) uses interface 3 for settings. The v0.1.0 executable and its bundled rule both select interface 0. That receiver needs both the corrected build and the updated rule.
 
 If **Check receiver** works but scanning fails with a permission error, expand **Pairing permissions** under that receiver and repeat the steps with its separate command. Discovery uses interface 1, which can also carry keystrokes and mouse input. Only allow this on a trusted computer. After pairing you can remove just the extra `70-unsynapsed-XXXX-pairing.rules` file from `/etc/udev/rules.d/`, reload udev and reconnect. Ordinary settings use the original rule. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) show both interfaces for each supported receiver.
+
+On the **DeathAdder Elite** (005C) and **Mamba TE** (0046), the DPI buttons use USB interface 1. Normal mouse settings use interface 0. If Linux denies access to the buttons, expand **DPI button access** under the mouse in **Settings → General → Linux device permissions**. The extra command appears only for a matching button report on the standard Linux HID driver. It lets apps in your desktop session read keyboard input from this mouse model too. Use it only on a trusted computer. Reconnect the mouse and choose **Retry playback**. To revoke that permission, remove just the matching `70-unsynapsed-005c-dpi.rules` or `70-unsynapsed-0046-dpi.rules` file from `/etc/udev/rules.d/`, reload udev and reconnect the mouse.
+
+If Local playback reports **OpenRazer**, its [mouse driver](https://github.com/openrazer/openrazer/blob/master/driver/razermouse_driver.c#L6475-L6514) converts the DPI buttons to F13 and F14 before the reports reach UnSynapsed. Extra permissions won’t restore the original signals. UnSynapsed leaves the driver and normal keyboard input alone.
 
 Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use.
 
@@ -699,7 +837,7 @@ Choose the archive for your operating system and processor from the [latest rele
 
 ```sh
 python -m pip install "cryptography>=41"
-python tools/verify-release.py --version 0.3.0 ../downloads/UnSynapsed-Windows-x64.zip
+python tools/verify-release.py --version 0.4.0 ../downloads/UnSynapsed-Windows-x64.zip
 ```
 
 The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
@@ -710,9 +848,11 @@ These are project signatures. Windows Authenticode and Apple Developer ID signin
 
 Open **Settings → UnSynapsed → Device firmware**, choose the connected device and click **Check firmware**. For a second unit of the same model, open its numbered card first. The check reads the installed version where supported and compares it with Razer’s published Synapse listing. A receiver can have its own version. Check a shared dock separately.
 
-Some audio receivers report just one component at a time. The check leaves the current connection mode alone. A receiver version only describes the USB receiver. Supported cameras on Windows and Linux can report firmware without starting a video stream.
+Some audio receivers report just one component at a time. The check leaves the current connection mode alone. A receiver version only describes the USB receiver. Supported cameras on Windows and Linux can report firmware without starting a video stream. Stream Controller and Stream Controller X show their three-part installed versions without comparing them to four-part Synapse versions.
 
-The lookup sends the public model ID to `apps.razer.com` and may resolve an updater guide through `rzr.to`. Serial numbers, installed versions and profile data stay local. Opening Settings alone makes no firmware request.
+The lookup requests the selected model’s public Synapse manifest from `apps.razer.com`. Serial numbers, installed versions and profile data stay local. Opening Settings alone makes no firmware request. Reconnecting the device clears its previous result.
+
+Some versions require another device such as a HyperFlux V2 pad. If that connection is missing or the updater guide cannot be matched to the model, the listing stays visible without an update recommendation. The app links to reviewed Razer Support articles for the selected model. Opening a guide or support page requires a separate click.
 
 If Razer lists an updater guide, confirm the exact model and connection on that page before downloading anything. Some listings are incomplete or older than Razer Support. Use **Razer Support** to check missing versions, BIOS or embedded controller updates. UnSynapsed never installs or flashes firmware.
 
@@ -726,7 +866,7 @@ Save device edits first. **Yes, install and restart** downloads the matching por
 
 The portable app needs its original filename and a writable folder. The updater replaces only the executable. Use a full archive when companion files change.
 
-**Upgrading on Linux?** The in-app updater leaves installed rules unchanged. If a device or pairing scan reports a permission error, open **Settings → General → Linux device permissions**. You can review a command for that device or receiver. The 0.3.0 archive also includes updated [device and pairing rules](#linux-device-permissions) and the [USB audio rules](#usb-audio-permissions).
+**Upgrading on Linux?** The in-app updater leaves installed rules unchanged. If a device or pairing scan reports a permission error, open **Settings → General → Linux device permissions**. You can review a command for that device or receiver. The 0.4.0 archive also includes updated [device and pairing rules](#linux-device-permissions) and the [USB audio rules](#usb-audio-permissions).
 
 Maintainers can find build and signing instructions in [Preparing a release](releasing.md).
 
@@ -747,7 +887,9 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --test-polling PID` | Windows only. Use the USB ID of the connected mouse, receiver or dock from `--inventory`. Keep the test window active and move in wide, fast circles until it closes. The first second is excluded. The next ten measure reports delivered to Windows. Motion, foreground focus and Smart Polling can affect the result. |
 | `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
+| `UnSynapsed --read-controls 02A7` | Checks actuation, Rapid Trigger and Continuous Rapid Trigger on a wired Huntsman V3 Pro Tenkeyless. The switch checks report counts and availability, without individual settings or profile names. Use `02A6` for the full-size keyboard or `02B0` for the Mini. |
 | `UnSynapsed --read-controls 0067` | Checks both layers of the Naga Trinity’s wheel tilts and sensitivity buttons in slot 1 and the active slot. “Verified pair (fixed mode)” means both requests gave consistent results in both orders, with the same mode byte. The report omits assignments. |
+| `UnSynapsed --read-controls 00A7` | Checks a wired Naga V2 Pro. Use `00A8` for its own receiver or `00A8 --via 00A4` for the original Mouse Dock Pro. The layer check compares Standard and HyperShift without printing assigned keys. Leave the mouse awake on the same profile. |
 | `UnSynapsed --inventory` | Lists Razer product IDs, names, controls, interfaces and usages. For unknown or shared IDs, check the reported USB product label and revision before sharing the output. It sends no configuration commands. |
 | `UnSynapsed --status` | Reads the connected USB list, V2 charge and verified V3 dock pairing. No writes. |
 | `UnSynapsed --check-device PID` | Checks one dedicated route, including the active settings, live bindings, both layers of all five saved profiles and macro references. It refuses USB writes and exits with an error on incomplete reads. Use 00F1 for Mouse Dock V2 Pro, 00E7 for V3 USB or 00E8 for its receiver. |
@@ -764,7 +906,11 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 
 The [native checks](../CONTRIBUTING.md#checks-and-test-builds) run formatting, Clippy and tests on Windows, Ubuntu and macOS for code changes ready for review. Drafts run on Ubuntu and documentation-only changes get a quick diff check. CI fetches locked Rust dependencies before switching Cargo to offline mode. Code pushes to `main` also produce unsigned release candidates. Hardware tests, signing and publication are separate steps.
 
-**The Naga V2 Pro uses experimental catalog controls.** Windows checks read DPI, polling, charge status, battery threshold, standard tracking distance and two live zones on a wired V2. No V2 hardware writes were tested. The V3 and dock share a connection. A dash means the battery level is unknown. The dock Pairing tab checks existing pairing and opens the pairing utility. Cloud modules, system notifications and account services are unavailable.
+**The Naga V2 Pro uses experimental catalog controls.** Windows checks read DPI, polling, charge status, battery threshold, standard tracking distance and two live zones on a wired V2. A separate wired check changed, read back and restored one button on the unattached six-button plate without changing either saved slot. The physical press and the new layer checks through a receiver still need testing.
+
+Some V2 firmware reports Standard for both layers. When that happens, UnSynapsed checks the replies in both orders. If both actions match, another button in that same live or saved profile must demonstrate that the layers work independently before an edit. A fixed layer reply still blocks new onboard macro allocation.
+
+The V3 and dock share a connection. A dash means the battery level is unknown. The dock Pairing tab checks existing pairing and opens the pairing utility. Cloud modules, system notifications and account services are unavailable.
 
 The Windows hardware pass used a Naga V3 Pro connected through a Mouse Dock V2 Pro. A read-only scan covered all 33 switches across both layers on the live mapping and five saved profiles. Some reports echoed a stale layer or payload length. The allocation scan reserves every macro ID it sees across repeated reads. Automatic cleanup requires exact assignment reports and stops if they are ambiguous.
 

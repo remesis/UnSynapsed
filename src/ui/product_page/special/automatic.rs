@@ -3,6 +3,35 @@
 //! device without forgetting which individual controls to restore.
 use super::*;
 
+const SCROLL_WARNING: &str = "The volume wheel may scroll while special keys use software mode. Stop playback to release these controls.";
+
+fn automatic_rows(
+    ui: &mut Ui,
+    p: &Product,
+    rules: &[local::Rule],
+    inactive: &[(u32, &str)],
+    wheels: u32,
+    playing: bool,
+) {
+    for (i, rule) in rules.iter().enumerate() {
+        if !inactive.iter().any(|(mask, _)| mask & (1 << i) != 0) {
+            ui.colored_label(if playing { GREEN } else { SOFT }, playback_label(p, rule));
+        }
+    }
+    for &(mask, reason) in inactive {
+        ui.separator();
+        ui.label(trf!("Saved, inactive · {0}", notice(reason)));
+        if mask & wheels != 0 {
+            caption(ui, tr(SCROLL_WARNING));
+        }
+        for (i, rule) in rules.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                caption(ui, playback_label(p, rule));
+            }
+        }
+    }
+}
+
 impl App {
     pub(in crate::ui) fn saved_local_inputs(&mut self, p: &Product, ids: &[&str]) {
         // A local profile is shared by the cable and receiver. Clearing
@@ -166,11 +195,13 @@ impl App {
                     tr("Starting local playback. Release the controls and center any thumbstick."),
                 );
             }
-            for rule in &s.rules {
-                ui.colored_label(
-                    if s.playing() { GREEN } else { SOFT },
-                    playback_label(p, rule),
-                );
+            let inactive = s.inactive();
+            automatic_rows(ui, p, &s.rules, inactive, s.wheels(), s.playing());
+            if !inactive.is_empty() && command(ui, tr("Retry playback")).clicked() {
+                // The normal restore path revalidates approvals and ownership.
+                // A failed release remains a blocking error.
+                self.stop_playback(p.pid);
+                return true;
             }
             if command(ui, tr("Stop playback")).clicked() {
                 let mut plan = self
@@ -219,4 +250,62 @@ impl App {
         }
         false
     }
+}
+
+#[test]
+fn inactive_wheel_turns_are_separate_from_the_working_media_key_in_every_language() {
+    let ctx = Context::default();
+    configure(&ctx);
+    let p = &PRODUCTS[&0x0228];
+    let mut lib = crate::model::Library::default();
+    let set = lib.products.entry(p.model).or_default();
+    let layer = &mut set.entries.get_mut("Default").unwrap()[0];
+    let [down, up] = inputs::volume_wheel(p).unwrap();
+    for id in [down, up, "DKM_KBMK_04"] {
+        layer.insert(id.into(), Assignment::default());
+    }
+    let (rules, warnings, defaults) = local::playback_rules(p, &lib, false);
+    assert!(warnings.is_empty());
+    assert_eq!(defaults, 0);
+    assert_eq!(rules.len(), 3);
+    let click = p
+        .layout()
+        .buttons
+        .iter()
+        .find(|b| b.id == "DKM_KBMK_04")
+        .unwrap();
+    let key = rules.iter().position(|r| r.input == click.label).unwrap();
+    let turns = 7 ^ (1 << key);
+    let reason = "Replacing volume on Windows requires a device filter.";
+    for &language in Language::ALL {
+        language.activate();
+        configure_fonts(&ctx);
+        let frame = crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(380., 800.))),
+                ..Default::default()
+            },
+            |ui| automatic_rows(ui, p, &rules, &[(turns, reason)], turns, true),
+        );
+        let labels = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels[0], playback_label(p, &rules[key]));
+        assert_eq!(labels[1], trf!("Saved, inactive · {0}", tr(reason)));
+        assert_eq!(labels[2], tr(SCROLL_WARNING));
+        if language != Language::English {
+            assert_ne!(labels[2], SCROLL_WARNING);
+        }
+        for (i, rule) in rules.iter().enumerate() {
+            let label = playback_label(p, rule);
+            assert_eq!(labels[3..].contains(&label.as_str()), i != key);
+        }
+    }
+    Language::English.activate();
 }

@@ -272,8 +272,14 @@ impl Board {
 
     pub fn new(ui: &mut Ui, model: u16, bounds: Rect, visible: &[(usize, &Input)]) -> Self {
         // Reuse the keycap contours, never another keyboard's illustration.
-        let layout = crate::product::legacy_keyboard_layout(model).unwrap_or(model);
-        Self::from_layout(ui, model, frames(layout, bounds), visible)
+        let frames = if let Some(ratio) = crate::product::portable_aspect(model) {
+            let rect = photos::fit(bounds, vec2(ratio, 1.));
+            (rect, rect)
+        } else {
+            let layout = crate::product::legacy_keyboard_layout(model).unwrap_or(model);
+            frames(layout, bounds)
+        };
+        Self::from_layout(ui, model, frames, visible)
     }
 
     fn from_layout(

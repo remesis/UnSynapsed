@@ -370,6 +370,9 @@ impl App {
         }
     }
     fn resolve_confirmation(&mut self, yes: bool) {
+        if yes && self.hardware.inventory_failed() {
+            return;
+        }
         let Some(mut job) = self.confirmation.take() else {
             return;
         };
@@ -388,6 +391,9 @@ impl App {
         }
         if let Job::StoreButton(plan) = &mut job {
             plan.approve(&self.library);
+        }
+        if let Job::ActivateButtons(request) = &mut job {
+            request.approve();
         }
         if let Job::QuickLighting(plan) = &mut job {
             plan.approve_storage();
@@ -442,6 +448,12 @@ impl App {
             && (self.pending.is_some() || !self.current_plan(&request.plan))
         {
             self.info("The profile or mouse changed. Select the profile again.");
+            return;
+        }
+        if let Job::ActivateButtons(request) = &job
+            && !self.current_catalog_activation(request)
+        {
+            self.info("The profile changed. Select it again to review macro uploads.");
             return;
         }
         if self.hardware.lighting_disabled && job.writes_lighting() {
@@ -521,6 +533,7 @@ impl App {
                 | Job::Button(..)
                 | Job::StoreButton(_)
                 | Job::LiveButtons(_)
+                | Job::ActivateButtons(_)
                 | Job::Polling(..)
                 | Job::ReviseRate(..)
                 | Job::StopRate(..)
@@ -634,6 +647,7 @@ impl App {
                     }
                     Job::Switch(ticket) => ticket.pid == pid,
                     Job::LiveButtons(request) => request.plan.pid == pid,
+                    Job::ActivateButtons(request) => request.plan().pid == pid,
                     Job::SelectMap(target, ..) => *target == pid,
                     Job::CalibrateKeys(req) => req.pid == pid && !req.reads_only(),
                     Job::Actuation(req) => req.pid == pid && temporary,
@@ -756,13 +770,14 @@ impl App {
         self.editor.loading = false;
         let reason = "Device worker stopped. Reopen UnSynapsed to reconnect.";
         self.firmware.stopped(reason);
+        self.hardware.receiver_slots.clear();
         self.pair.checked(Err(reason.into()));
         self.pair.finished(Err(reason.into()));
         self.msg = reason.into();
         self.hardware.message = reason.into();
     }
     fn ready(&self) -> bool {
-        self.online && self.pending.is_none()
+        self.online && !self.hardware.inventory_failed() && self.pending.is_none()
     }
     fn complete(&self, area: Section) -> bool {
         self.ready() && self.snap.complete(area)
@@ -833,6 +848,7 @@ impl App {
         self.online = false;
         self.snap.battery = None;
         self.snap.charging = false;
+        self.snap.shared_hz = None;
         self.snap.rules.clear();
         self.writes = Default::default();
         if matches!(
@@ -857,6 +873,10 @@ impl App {
         self.disconnect_linked_inputs(pid);
         self.resume.disconnect(pid);
         self.mixer.clear(pid);
+        self.hardware.mixer.disconnected(pid);
+        if pid == crate::catalog::emote::PID {
+            self.emote_running = false;
+        }
         #[cfg(target_os = "linux")]
         for session in self.app_audio.values().filter(|s| s.route.pid == pid) {
             session.stop();
@@ -892,6 +912,7 @@ impl App {
             Some(Job::Button(t, ..)) => Some(t.pid),
             Some(Job::StoreButton(plan)) => Some(plan.target().pid),
             Some(Job::LiveButtons(r)) => Some(r.plan.pid),
+            Some(Job::ActivateButtons(r)) => Some(r.plan().pid),
             Some(Job::Polling(r, _)) => Some(r.pid),
             Some(Job::Memory(r)) => Some(r.pid()),
             Some(Job::Wheel(id, ..)) => Some(*id),
@@ -914,6 +935,11 @@ impl App {
                 }
             };
             let completed = event.finish(&mut self.pending);
+            let scroll_ready = !completed || self.finish_scroll_save(&event.reply);
+            if !scroll_ready {
+                self.reconnect.button = None;
+                self.resume.revision = None;
+            }
             let resuming = event.finish(&mut self.resume.activating);
             let tray_request = event.finish(&mut self.switching.tray_request);
             let dock_write = completed
@@ -942,7 +968,7 @@ impl App {
                         && self.hardware.selected == Some(pid)
                         && self.hardware.connected.contains(&pid)
                     {
-                        self.info(report);
+                        self.info(self.windows_input_report(pid, report));
                     }
                 }
                 #[cfg(windows)]
@@ -955,7 +981,12 @@ impl App {
                             "UnSynapsed can control this device’s lighting again.".into()
                         };
                     }
-                    Err(error) => self.msg = error,
+                    Err(error) => {
+                        if let Some(owner) = self.hardware.owners.get_mut(&pid) {
+                            *owner = crate::catalog::dynamic_lighting::Owner::Unverified;
+                        }
+                        self.msg = error;
+                    }
                 },
                 Reply::Acknowledged => {}
                 Reply::Firmware(target, version) => {
@@ -978,7 +1009,10 @@ impl App {
                 Reply::HybridPower {
                     blocked,
                     generation,
-                } => self.hybrid_power_changed(blocked, generation),
+                } => {
+                    self.stop_fly();
+                    self.hybrid_power_changed(blocked, generation);
+                }
                 Reply::PowerRules(status) => self.hardware.power_rules = status,
                 Reply::Cooling(status) => self.hardware.fan_rules = status,
                 Reply::Fans(status) => self.hardware.fan_sessions = status,
@@ -1052,8 +1086,27 @@ impl App {
                         self.live_buttons_applied(plan)
                     }
                     Ok(_) => {}
-                    Err(e) => self.info(e),
+                    Err(e) => {
+                        if completed {
+                            self.hardware.message.clone_from(&e);
+                        }
+                        self.info(e);
+                    }
                 },
+                Reply::LiveButtonUpload(request) => {
+                    if completed && self.hardware.message == "Waiting for the device…" {
+                        self.hardware.message.clear();
+                    }
+                    if completed
+                        && !resuming
+                        && self.confirmation.is_none()
+                        && self.current_catalog_activation(&request)
+                    {
+                        self.confirmation = Some(Job::ActivateButtons(request));
+                    } else {
+                        self.info("The profile changed. Select it again to review macro uploads.");
+                    }
+                }
                 Reply::ActivationUpload(request) => {
                     if resuming {
                         self.msg =
@@ -1138,11 +1191,28 @@ impl App {
                         self.info("The profile or connection changed. Save the assignment again to write it.");
                     }
                 }
-                Reply::Dock(result) => self.pair.checked(result),
-                Reply::DockLight(unit, result) => {
-                    if completed && self.hardware.arrival(DOCK) == Some(unit) {
+                Reply::Dock(result) => {
+                    if completed {
+                        self.pair.inspected(&mut self.hardware, result);
+                    }
+                }
+                Reply::ReleasedRadio(unit, pid) => self.released_radio(unit, pid),
+                Reply::DockLight(unit, write, result) => {
+                    if completed
+                        && self.hardware.arrival(DOCK) == Some(unit)
+                        && self.hardware.allows_lighting(DOCK)
+                        && !(self.online && self.pid == DOCK)
+                    {
                         match result {
-                            Ok(light) => self.dock_light = Some((unit, light, light.light)),
+                            Ok(light) => {
+                                self.dock_light = Some((unit, light, light.light));
+                                self.msg = if write {
+                                    "Setting updated and verified"
+                                } else {
+                                    "Settings read from device."
+                                }
+                                .into();
+                            }
                             Err(e) => {
                                 self.dock_light = None;
                                 self.info(e);
@@ -1171,6 +1241,7 @@ impl App {
                             self.disconnect_catalog(pid);
                         }
                     }
+                    self.hardware.receiver_slots.remove(&self.pair.receiver);
                     self.pair.unpaired(result);
                     if self.online {
                         self.discover();
@@ -1183,6 +1254,7 @@ impl App {
                         .as_ref()
                         .ok()
                         .and_then(|mouse| crate::routes::paired_route(self.pair.receiver, *mouse));
+                    self.hardware.receiver_slots.remove(&self.pair.receiver);
                     self.pair.finished(result);
                     if !self.exit_after_io {
                         self.discover();
@@ -1225,28 +1297,30 @@ impl App {
                         self.hardware.message = status;
                     }
                 }
-                Reply::HeadsetPresence(unit, result) => self.reconnect.presence(unit, result),
+                Reply::WirelessPresence(unit, result) => self.reconnect.presence(unit, result),
                 Reply::SettingsRestored(unit, result, _) => self.settings_restored(unit, result),
                 Reply::Products(result, explicit) => {
+                    self.pair
+                        .retain_review(&self.hardware, result.as_ref().ok());
                     if let Ok(scan) = &result {
+                        self.retain_dock_light(scan);
                         for pid in self.hardware.lost_connections(scan) {
                             self.disconnect_catalog(pid);
                             if self.online && route(self.pid).pid == pid {
                                 self.disconnect_mouse();
                             }
                         }
-                        self.reconnect.inventory(scan);
+                        let starts = self.reconnect.inventory(scan);
+                        self.queue_catalog_resume(scan, &starts);
                         if self.online
-                            && !scan.usb.contains(&route(self.pid).pid)
-                            && !scan.radios.contains_key(&self.pid)
+                            && ((!scan.usb.contains(&route(self.pid).pid)
+                                && !scan.radios.contains_key(&self.pid))
+                                || (self.pid == DOCK && scan.standalone_dock()))
                         {
                             self.disconnect_mouse();
                         }
                     }
                     let detect = explicit && std::mem::take(&mut self.connect_after_scan);
-                    if let Ok(scan) = &result {
-                        self.queue_catalog_resume(scan);
-                    }
                     let reconnect = self.hardware.selected.filter(|pid| {
                         self.page == Screen::Product
                             && (!self.hardware.connected.contains(pid)
@@ -1262,9 +1336,13 @@ impl App {
                     if let Some(pid) = reconnect {
                         self.hardware.queue_read(pid);
                     }
-                    self.switching
-                        .observed
-                        .retain(|pid, _| self.hardware.connected.contains(pid));
+                    // A failed enumeration cannot establish a disconnect.
+                    // Keep the comparison baseline for physical slot changes.
+                    if !self.hardware.inventory_failed() {
+                        self.switching
+                            .observed
+                            .retain(|pid, _| self.hardware.connected.contains(pid));
+                    }
                     if detect && self.pending.is_none() {
                         if let Some(r) = self.hardware.editor_route() {
                             self.hardware.arriving = None;
@@ -1310,7 +1388,7 @@ impl App {
                     {
                         self.confirm_turn(turn, target, *bytes);
                     }
-                    if completed && self.hardware.selected == Some(target.pid) {
+                    if completed && scroll_ready && self.hardware.selected == Some(target.pid) {
                         self.receive_catalog_button(target, result, write, review);
                     }
                 }
@@ -1454,7 +1532,7 @@ impl App {
                         self.stop_playback(pid);
                     }
                     self.catalog_slot(pid, slot, key);
-                    if changed {
+                    if changed && !self.hardware.inventory_failed() {
                         self.remember_physical(pid);
                         self.polling_profile_selected(pid);
                     }
@@ -1496,17 +1574,23 @@ impl App {
                         }
                     }
                 }
-                Reply::KeyboardLighting(pid, result) => {
+                Reply::UnverifiedLighting(pid, result) => {
                     let ok = result.is_ok();
+                    if ok {
+                        self.studio.preview_succeeded(pid);
+                    }
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
                         self.hardware.message =
-                            "Lighting command acknowledged. Check the keyboard for the result."
+                            "Lighting command acknowledged. Check the device for the result."
                                 .into();
                     }
                 }
                 Reply::QuickLighting(pid, slot, result) => {
                     let ok = result.is_ok();
+                    if ok {
+                        self.studio.preview_succeeded(pid);
+                    }
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
                         self.hardware.message = if let Some(slot) = slot {
@@ -1535,13 +1619,19 @@ impl App {
                     let arrived = !self.online || self.pid != pid;
                     self.hardware.arriving = None;
                     if route(pid).paired().is_some() {
+                        self.dock_light = None;
                         self.hardware.paired_routes.insert(pid);
                     }
                     let model = route(pid).model;
                     s.previous_names =
                         Library::remember_labels(model, &s.names).unwrap_or_default();
                     self.connect_editor(pid, *s, Library::load(model));
-                    if arrived && self.load_error.is_none() {
+                    if arrived
+                        && self.load_error.is_none()
+                        && self
+                            .reconnect
+                            .mouse_arrived(pid, self.hardware.arrival(pid))
+                    {
                         self.queue_mouse_resume();
                         self.queue_settings(Target::Mouse);
                         self.queue_settings(Target::Dock);
@@ -1791,12 +1881,12 @@ impl App {
                 });
         }
         let mut queue = false;
-        let mut button6 = false;
+        let mut local_mouse = None;
         ui.vertical(|ui| {
             let a = &mut self.action;
             match a.kind {
                 Mouse | TurboMouse | WheelMode | DoubleClick => {
-                    button6 = assignment::mouse_output(
+                    local_mouse = assignment::mouse_output(
                         ui,
                         a,
                         assignment::MOUSE,
@@ -1861,9 +1951,8 @@ impl App {
                 );
             }
         });
-        if button6
-            && let Some(binding) =
-                self.propose(shortcuts::Destination::MouseButton6 { model: WIRED })
+        if let Some(request) = local_mouse
+            && let Some(binding) = self.propose(request.action(WIRED))
         {
             self.action = binding;
             self.local_macro = None;
@@ -2111,6 +2200,7 @@ fn macro_menu(
 }
 impl App {
     fn tick(&mut self, ctx: &Context) {
+        self.guard_pad_input(ctx);
         if self.closing {
             return;
         }
@@ -2132,7 +2222,7 @@ impl App {
             return;
         }
         if self.page == Screen::Product && ctx.input(|i| i.viewport().minimized == Some(true)) {
-            self.product.stop_video();
+            self.product.stop_previews();
         }
         self.guard_mat(ctx);
         self.guard_controller(ctx);
@@ -2150,6 +2240,28 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.begin_keys();
+        }
+        self.draw_window(root);
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.finish_keys(
+                !self.closing
+                    && self.recorder.is_some()
+                    && self.editor.game_take.is_none()
+                    && self.editor.armed.as_ref().map_or_else(
+                        || self.editor.record_at.is_none(),
+                        |take| take.started.is_some(),
+                    ),
+            );
+        }
+    }
+}
+
+impl App {
+    fn draw_window(&mut self, root: &mut Ui) {
         if self.closing {
             return;
         }
@@ -2210,16 +2322,9 @@ impl eframe::App for App {
             return;
         }
         if let Some(recorder) = &mut self.recorder {
-            let remaining = self.editor.record_at - root.input(|i| i.time);
-            let stop = remaining > 0. && root.input(|i| self.editor.record.triggered(i));
-            let recording = if stop {
-                recorder.stop(&mut self.seq.steps)
-            } else if remaining > 0. {
-                root.ctx().request_repaint_after(Duration::from_millis(50));
-                root.input(|i| i.focused && !i.key_pressed(Key::Escape))
-            } else {
-                recorder.capture(root.ctx(), &mut self.seq.steps, self.editor.take_movement)
-            };
+            let (remaining, recording) =
+                self.editor
+                    .record_frame(root.ctx(), recorder, &mut self.seq.steps);
             CentralPanel::default().show(root, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(168.);
@@ -2402,6 +2507,16 @@ impl eframe::App for App {
         self.wireless_dialogs(root.ctx());
         if let Some(job) = &self.confirmation {
             let message = match job {
+                Job::ActivateButtons(request) => {
+                    let plan = request.plan();
+                    let missing = request.missing().map(|name| format!("• {name}")).collect::<Vec<_>>().join("\n");
+                    let ask = trf!(
+                        "“{0}” needs macros that aren't on the mouse. Upload missing macros to onboard memory and activate the live buttons and DPI?\n\nCheck for exact matches and keep existing copies. New uploads use onboard storage.\n\n{1}",
+                        plan.selection().unwrap_or_default(),
+                        missing
+                    );
+                    format!("{}\n\n{ask}\n\n{}", crate::catalog::PRODUCTS[&plan.pid].name, tr("Keep the mouse connected. An interrupted transfer may leave partial changes."))
+                }
                 Job::Activate(ticket, true) => trf!(
                     "“{0}” needs macros that aren't on the mouse. Upload missing macros to onboard memory and activate the live buttons and DPI?\n\nCheck for exact matches and keep existing copies. New uploads use onboard storage.\n\n{1}",
                     ticket.profile.name,
@@ -2702,6 +2817,11 @@ impl eframe::App for App {
                 _ => String::new(),
             };
             let mut result = None;
+            let mut preview = None;
+            let activation_current = match job {
+                Job::ActivateButtons(request) => self.current_catalog_activation(request),
+                _ => false,
+            };
             let mut use_one_line = match job {
                 Job::Wheel(_, Some(change)) if cfg!(target_os = "windows") && change.browser => {
                     Some(change.high_resolution)
@@ -2755,9 +2875,17 @@ impl eframe::App for App {
                     ui.add_space(10.);
                     ui.separator();
                     ui.add_space(6.);
+                    if let Job::ActivateButtons(request) = job
+                        && let Some(name) = request.plan().selection()
+                        && ui.add_enabled(activation_current, Button::new(tr("Preview without switching"))).clicked()
+                    {
+                        preview = Some((request.plan().pid, name.to_owned()));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary(ui, tr("Confirm"), if let Job::StoreButton(plan) = job {
+                        if primary(ui, tr("Confirm"), !self.hardware.inventory_failed() && if let Job::StoreButton(plan) = job {
                             self.current_button_store(plan)
+                        } else if matches!(job, Job::ActivateButtons(_)) {
+                            activation_current
                         } else if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::LiveButtons(_) | Job::Polling(..) | Job::StopRate(..) | Job::Wheel(..)) {
                             self.pending.is_none()
                         } else {
@@ -2775,7 +2903,10 @@ impl eframe::App for App {
             {
                 change.high_resolution = value;
             }
-            if let Some(yes) = result {
+            if let Some((pid, name)) = preview {
+                self.resolve_confirmation(false);
+                self.preview_catalog_profile(&crate::catalog::PRODUCTS[&pid], &name);
+            } else if let Some(yes) = result {
                 self.resolve_confirmation(yes);
             }
         }

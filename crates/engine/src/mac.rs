@@ -3,6 +3,7 @@
 //! <https://github.com/apple-oss-distributions/IOKitUser/blob/main/hid.subproj/IOHIDDevice.h>
 //! <https://github.com/libusb/hidapi/blob/master/mac/hid.c>
 pub mod comparison;
+pub(crate) mod gamepad;
 mod local;
 pub mod ports;
 pub mod tap;
@@ -13,7 +14,10 @@ pub use virtual_pad::VirtualPad;
 
 use crate::{
     catalog::kraken::mailbox::{Framing, Inbox},
-    link::Transport,
+    link::{
+        Transport,
+        macos::{self, Operation},
+    },
 };
 use anyhow::{Result, bail, ensure};
 use std::{
@@ -228,7 +232,11 @@ pub fn connected() -> Result<Vec<u16>> {
     Ok(devices()?
         .iter()
         .filter(|d| prop(d, c"VendorID") == 0x1532)
-        .filter_map(|d| u16::try_from(prop(d, c"ProductID")).ok())
+        .filter_map(|d| {
+            let pid = u16::try_from(prop(d, c"ProductID")).ok()?;
+            (!crate::catalog::gamepad::input::supported(pid) || is_usb(d).unwrap_or(false))
+                .then_some(pid)
+        })
         .collect())
 }
 pub fn open_interface(
@@ -236,30 +244,52 @@ pub fn open_interface(
     interface: i32,
     fallback: Option<(u16, u16)>,
 ) -> Result<Box<dyn Transport>> {
-    Ok(Box::new(open_device(pid, interface, fallback)?))
+    Ok(Box::new(open_matching(pid, interface, fallback, true)?))
 }
 
-// IOKit/IOReturn.h. An IOHID open can fail for reasons unrelated to
-// permission. Keep the actual IOReturn for people reporting other failures.
-fn check_open(status: i32) -> Result<()> {
-    let code = status as u32;
-    let message = match code {
-        0 => return Ok(()),
-        0xe000_02c1 | 0xe000_02e2 => {
-            "macOS denied device access. Run without sudo, check Input Monitoring and reopen the app."
-        }
-        0xe000_02c5 | 0xe000_02d5 => "Device is busy. Close other device controllers and retry.",
-        0xe000_02c0 | 0xe000_02d7 | 0xe000_02ed => "Device unavailable. Reconnect it and refresh.",
-        _ => "Cannot open HID device",
+fn check_io(status: i32, operation: Operation) -> Result<()> {
+    // Only check on a relevant access error. This never prompts and
+    // does not make Input Monitoring a requirement for vendor controls.
+    macos::check(status, operation, || {
+        !crate::TEST_SUPPORT && objc2_core_graphics::CGPreflightListenEventAccess()
+    })
+}
+
+fn open_handle(d: Owned, options: u32) -> Result<Device> {
+    let operation = match options {
+        0 => Operation::Open,
+        1 => Operation::Seize,
+        _ => bail!("Cannot open HID device"),
     };
-    bail!("{message}: IOHID 0x{code:08X}")
+    // SAFETY: d is retained until the matching close with these options.
+    check_io(unsafe { IOHIDDeviceOpen(d.0, options) }, operation)?;
+    Ok(Device(d, options))
+}
+
+fn standard_feature(device: &Owned, usage: Option<(u16, u16)>) -> bool {
+    let Ok(key) = cf_string(c"ReportDescriptor") else {
+        return false;
+    };
+    matches!(local::descriptor(device, &key), Ok(Some(desc)) if macos::feature(&desc, usage))
 }
 
 fn open_device(pid: u16, interface: i32, fallback: Option<(u16, u16)>) -> Result<Device> {
+    open_matching(pid, interface, fallback, false)
+}
+
+fn open_matching(
+    pid: u16,
+    interface: i32,
+    fallback: Option<(u16, u16)>,
+    standard: bool,
+) -> Result<Device> {
     let mut choices: Vec<_> = devices()?
         .into_iter()
         .filter(|d| {
-            if prop(d, c"VendorID") != 0x1532 || prop(d, c"ProductID") != pid as i32 {
+            if prop(d, c"VendorID") != 0x1532
+                || prop(d, c"ProductID") != pid as i32
+                || !is_usb(d).unwrap_or(false)
+            {
                 return false;
             }
             if (matches!(pid, 0xf66 | crate::catalog::emote::PID)
@@ -269,40 +299,68 @@ fn open_device(pid: u16, interface: i32, fallback: Option<(u16, u16)>) -> Result
                 return false;
             }
             let index = usb_interface(d);
+            if let Some(legacy) = crate::catalog::legacy_matrix::find(pid) {
+                return legacy.collection(
+                    interface,
+                    index,
+                    (prop(d, c"PrimaryUsagePage"), prop(d, c"PrimaryUsage")),
+                );
+            }
             if index >= 0 {
+                if pid == crate::catalog::emote::PID {
+                    return crate::catalog::emote::interface(interface, index);
+                }
                 return index == interface || (pid == 0xd03 && interface == -1);
             }
             fallback.is_some_and(|(page, usage)| {
+                // IOHIDKeys.h: a composite device's primary usage can
+                // omit the registered application. Only accept a secondary
+                // usage when that application owns this exact feature.
                 (prop(d, c"PrimaryUsagePage"), prop(d, c"PrimaryUsage"))
                     == (page as i32, usage as i32)
+                    || (standard
+                        && prop(d, c"MaxFeatureReportSize") == 90
+                        && standard_feature(d, fallback))
             })
         })
         .collect();
+    if standard
+        && choices.len() > 1
+        && interface >= 0
+        && choices.iter().all(|d| usb_interface(d) == interface)
+        && let Some(index) = macos::unique_feature(
+            pid,
+            choices
+                .iter()
+                .map(|d| (ports::hid_parent(d), prop(d, c"MaxFeatureReportSize"))),
+        )
+        && standard_feature(&choices[index], fallback)
+    {
+        return open_handle(choices.swap_remove(index), 0);
+    }
     if choices.len() != 1 {
         bail!(
             "Expected one matching HID interface, found {}",
             choices.len()
         )
     }
-    let d = choices.remove(0);
-    check_open(unsafe { IOHIDDeviceOpen(d.0, 0) })?;
-    Ok(Device(d, 0))
+    open_handle(choices.remove(0), 0)
 }
 impl Transport for Device {
     fn send(&mut self, b: &[u8; 90]) -> Result<()> {
-        ensure!(
-            unsafe { IOHIDDeviceSetReport(self.0.0, 2, 0, b.as_ptr(), 90) } == 0,
-            "IOHID feature request failed"
-        );
-        Ok(())
+        check_io(
+            unsafe { IOHIDDeviceSetReport(self.0.0, 2, 0, b.as_ptr(), 90) },
+            Operation::Send,
+        )
     }
     fn recv(&mut self) -> Result<[u8; 90]> {
         let mut n = 90;
         let mut b = [0; 90];
-        ensure!(
-            unsafe { IOHIDDeviceGetReport(self.0.0, 2, 0, b.as_mut_ptr(), &mut n) } == 0 && n == 90,
-            "IOHID feature read failed"
-        );
+        check_io(
+            unsafe { IOHIDDeviceGetReport(self.0.0, 2, 0, b.as_mut_ptr(), &mut n) },
+            Operation::Receive,
+        )?;
+        ensure!(n == 90, "IOHID feature read failed");
         Ok(b)
     }
 }
@@ -917,25 +975,6 @@ impl Drop for Hanbo {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hid_open_retains_the_status_and_only_suggests_permissions_on_access_errors() {
-        check_open(0).unwrap();
-        for (status, hint) in [
-            (0xe000_02c1u32, "Input Monitoring"),
-            (0xe000_02e2, "Input Monitoring"),
-            (0xe000_02c5, "busy"),
-            (0xe000_02d7, "Reconnect"),
-            (0xe000_02bc, "Cannot open HID"),
-        ] {
-            let message = check_open(status as i32).unwrap_err().to_string();
-            assert!(message.contains(hint) && message.contains(&format!("0x{status:08X}")));
-            assert_eq!(
-                message.contains("Input Monitoring"),
-                hint == "Input Monitoring"
-            );
-        }
-    }
 
     #[test]
     fn hanbo_only_accepts_the_pending_unnumbered_reply() {

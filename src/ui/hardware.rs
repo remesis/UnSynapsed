@@ -25,6 +25,9 @@ use crate::product::{Preference, StageOptions, preference_key};
 #[derive(Default)]
 pub(super) struct Browser {
     pub lighting_disabled: bool,
+    // Only for comparing the next successful scan with the worker's retained
+    // sessions. Never expose these as connected devices during an outage.
+    before_failure: Option<(Vec<u16>, crate::pairing::radio::Routes)>,
     pub units: Vec<crate::catalog::units::Unit>,
     pub arrivals: std::collections::BTreeMap<u16, crate::catalog::units::Unit>,
     #[cfg(target_os = "linux")]
@@ -38,10 +41,10 @@ pub(super) struct Browser {
     pub(super) mic_source: super::levels::MicSource,
     pub(super) rates: (u64, Option<crate::catalog::levels::rates::Reply>),
     pub connected: Vec<u16>,
-    // A failed scan clears live readings. Retain the last confirmed IDs
-    // only to detect replacements before accepting the next good scan.
-    unconfirmed: Option<(Vec<u16>, crate::pairing::radio::Routes)>,
     pub radios: crate::pairing::radio::Routes,
+    // Last inventory only. Seeing a paired child does not grant a control
+    // route or authorize a pairing operation.
+    pub(super) receiver_slots: std::collections::BTreeMap<u16, crate::pairing::Inventory>,
     pub shared_dock: bool,
     pub paired_routes: std::collections::BTreeSet<u16>,
     batteries: std::collections::BTreeMap<u16, (u8, bool)>,
@@ -77,7 +80,15 @@ pub(super) struct Browser {
 
 impl Browser {
     pub(super) fn scan_failed(&self) -> bool {
-        self.unconfirmed.is_some()
+        self.inventory_failed()
+    }
+    pub(super) fn inventory_failed(&self) -> bool {
+        self.before_failure.is_some()
+    }
+    pub(super) fn previous_radios(&self) -> &crate::pairing::radio::Routes {
+        self.before_failure
+            .as_ref()
+            .map_or(&self.radios, |(_, radios)| radios)
     }
     // Adding or removing a second device can change the dock's polling
     // limit without a USB replug. Reopen only the affected connections.
@@ -87,9 +98,7 @@ impl Browser {
             && crate::catalog::units::same_arrival(
                 pid,
                 &self.arrivals,
-                self.unconfirmed
-                    .as_ref()
-                    .map_or(&self.radios, |(_, radios)| radios),
+                self.previous_radios(),
                 &next.arrivals,
                 &next.radios,
             )
@@ -103,9 +112,9 @@ impl Browser {
         )
     }
     pub(super) fn lost_connections(&self, next: &crate::worker::Inventory) -> Vec<u16> {
-        self.unconfirmed
+        self.before_failure
             .as_ref()
-            .map_or(&self.connected, |(pids, _)| pids)
+            .map_or(&self.connected, |(ids, _)| ids)
             .iter()
             .copied()
             .filter(|pid| {
@@ -187,6 +196,9 @@ impl Browser {
         })
     }
     fn connection_label(&self, p: &crate::catalog::Product) -> std::borrow::Cow<'static, str> {
+        if p.variant == "Monitor" || p.controller_test_only() {
+            return p.connection_id().into();
+        }
         if p.bluetooth {
             return "Bluetooth".into();
         }
@@ -213,10 +225,24 @@ impl Browser {
             return false;
         }
         #[cfg(windows)]
-        if self.owners.get(&pid) == Some(&crate::catalog::dynamic_lighting::Owner::Windows) {
+        if crate::catalog::dynamic_lighting::blocked(&self.owners, pid).is_some() {
             return false;
         }
         self.connected.contains(&pid)
+    }
+    pub(super) fn lighting_save_warning(
+        &self,
+        _pid: u16,
+        paused: &'static str,
+    ) -> Option<&'static str> {
+        if self.lighting_disabled {
+            return Some(paused);
+        }
+        #[cfg(windows)]
+        if let Some(reason) = crate::catalog::dynamic_lighting::blocked(&self.owners, _pid) {
+            return Some(tr(reason));
+        }
+        None
     }
     pub(super) fn refresh(
         &mut self,
@@ -262,10 +288,11 @@ impl Browser {
                     }
                     self.raptors = data.raptors;
                 }
-                self.unconfirmed = None;
+                self.before_failure = None;
                 self.units = data.units;
                 self.arrivals = data.arrivals;
                 self.radios = data.radios;
+                self.receiver_slots = data.receiver_slots;
                 self.shared_dock = data.shared_dock;
                 self.paired_routes = data.paired_routes;
                 self.batteries = data.battery;
@@ -283,7 +310,14 @@ impl Browser {
                 self.plates = data.plates;
                 if let Some(pid) = self.selected {
                     for (control, value, _) in &mut self.readings {
-                        if matches!(control, Control::Battery(_)) {
+                        // An inventory GET cannot confirm that an earlier
+                        // temporary mode switch was restored. Keep that
+                        // warning until the user rereads the controls.
+                        if matches!(control, Control::Battery(_))
+                            && !value.as_ref().is_err_and(|error| {
+                                error.starts_with(crate::catalog::sound::RESTORE_FAILED)
+                            })
+                        {
                             *value = self
                                 .batteries
                                 .get(&pid)
@@ -293,23 +327,29 @@ impl Browser {
                     }
                 }
             }
-            Err(e) => self.discovered(Err(e)),
+            Err(e) => {
+                self.discovered(Err(e));
+            }
         }
     }
     pub fn discovered(&mut self, result: Result<Vec<u16>, String>) {
         if result.is_ok() {
-            self.unconfirmed = None;
-        } else if self.unconfirmed.is_none() {
-            self.unconfirmed = Some((
-                std::mem::take(&mut self.connected),
-                std::mem::take(&mut self.radios),
-            ));
+            self.before_failure = None;
+        } else {
+            // Retain only the last confirmed identities for replacement checks.
+            self.before_failure.get_or_insert_with(|| {
+                (
+                    std::mem::take(&mut self.connected),
+                    std::mem::take(&mut self.radios),
+                )
+            });
             self.arriving = None;
         }
         self.batteries.clear();
         self.plates.clear();
         self.paired_routes.clear();
         self.radios.clear();
+        self.receiver_slots.clear();
         self.message.clear();
         self.screen = None;
         self.readings.clear();
@@ -503,9 +543,10 @@ impl Browser {
         });
         let term = self.query.trim().to_lowercase();
         let term = term.strip_prefix("0x").unwrap_or(&term);
+        let component = crate::catalog::components::search(term);
         let mut rows = vec![];
         for p in PRODUCTS.values() {
-            if self.configurable && !p.has_hardware() {
+            if self.configurable && !p.has_controls() {
                 continue;
             }
             if !self.family.is_empty() && self.family != p.family {
@@ -517,7 +558,11 @@ impl Browser {
             if self.connected_only && !connected {
                 continue;
             }
-            if !term.is_empty()
+            if let Some((_, pid)) = component {
+                if p.pid != pid {
+                    continue;
+                }
+            } else if !term.is_empty()
                 && !format!(
                     "razer {} {} {:04x} {:04x} {} {} {}",
                     p.name,
@@ -548,6 +593,16 @@ impl Browser {
             }
         }
         rows.sort_unstable();
+        if let Some((component, controls)) = component {
+            caption(
+                ui,
+                trf!(
+                    "USB 1532:{0} identifies a component. Controls require a separate connection (1532:{1}).",
+                    format!("{component:04X}"),
+                    format!("{controls:04X}")
+                ),
+            );
+        }
         caption(
             ui,
             trf!(
@@ -916,10 +971,11 @@ impl App {
             }
             return;
         }
-        if crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid)
-            && command(ui, tr("Open Pairing Utility")).clicked()
-        {
-            self.pair.receiver_for(pid);
+        if crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid) {
+            self.receiver_summary(ui, pid);
+            if command(ui, tr("Open Pairing Utility")).clicked() {
+                self.pair.receiver_for(pid);
+            }
         }
         let paired = self.hardware.dock_route(pid);
         let online = self.hardware.connected.contains(&pid) || paired.is_some();
@@ -944,6 +1000,14 @@ impl App {
                 )
             },
         );
+        if p.controller_test_only() {
+            ui.separator();
+            caption(ui, support_text(p));
+            if primary(ui, tr("Test inputs"), true) {
+                self.open_product(pid);
+            }
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             for alt in PRODUCTS.values().filter(|q| q.model == p.model) {
                 let tag = if self.hardware.via_dock(alt.pid) {
@@ -997,6 +1061,12 @@ impl App {
         if primary(ui, tr("Open device page"), true) {
             self.open_product(pid);
         }
+        if crate::catalog::gamepad::input::supported(pid) && ui.link(tr("Test inputs")).clicked() {
+            self.open_product(pid);
+            if self.page == Screen::Product && self.product.opened(pid) {
+                self.open_section(p.tabs().len() - 1);
+            }
+        }
         if p.controls.is_empty() {
             caption(
                 ui,
@@ -1008,6 +1078,10 @@ impl App {
                     tr(
                         "Open Customize for the ten dynamic keys or Display for the key icons and trackpad LCD.",
                     )
+                } else if pid == crate::catalog::emote::PID {
+                    tr("Microphone display")
+                } else if crate::catalog::levels::standalone(pid) {
+                    tr("System audio")
                 } else if p.has_hardware() {
                     tr("Pairing is available on this connection. Other options are stored locally.")
                 } else {
@@ -1104,7 +1178,7 @@ impl App {
         let views = crate::catalog::camera::Views::get(pid, profiles.preferences.get(&name));
         let curves = crate::catalog::dsp::Presets::get(pid, profiles.preferences.get(&name));
         let mut settings = editor_settings(profiles, p);
-        if p.family == "Camera" {
+        if crate::catalog::camera::known(pid) {
             let pic = if self.hardware.readings.is_empty() {
                 crate::catalog::camera::Picture::draft(pid).map(Value::Picture)
             } else {
@@ -1310,7 +1384,7 @@ impl App {
                                 Control::Pump | Control::Radiator => tr("Read the cooler to check temperatures and fan speed."),
                                 Control::Fan(_) | Control::SystemFans => tr("Read the controller to see measured RPM."),
                                 Control::PerformanceMode => tr("Connect power and read the system to change its performance mode and fan controls."),
-                                Control::Battery(_) => tr("Connect the device to read the charge level."),
+                                Control::Battery(_) | Control::EarbudLevels => tr("Connect the device to read the charge level."),
                                 Control::Laptop(f) => tr(f.hint()),
                                 Control::Timer(crate::catalog::timers::Field::GlobalDim, _) => tr("Connect the device to change idle dimming across all profiles."),
                                 Control::System(crate::catalog::system::Field::AutoPair) => {
@@ -1416,7 +1490,7 @@ impl App {
                     ui.add_space(6.);
                 }
                 let menu = filter.is_some()
-                    && !c.live_only()
+                    && !c.live_only_for(pid)
                     && !c.read_only()
                     && !matches!(*c, Control::MicEq | Control::PlaybackEq)
                     && result.is_ok()
@@ -1673,7 +1747,7 @@ impl App {
                     && c.saved_polling().is_some_and(|(_,saved)| *edit != Value::Polling(saved)));
                 let metadata = options_changed(ui, &old_options, &options);
                 let commit = ready && can_save && (committed || metadata || choice == Choice::Save);
-                let live_only = c.live_only();
+                let live_only = c.live_only_for(pid);
                 // Keep the same profile for these controls on the device
                 // page and in Devices & Modules.
                 if !c.read_only() && !live_only && commit {
@@ -1875,7 +1949,16 @@ impl Browser {
     }
 
     pub(super) fn rate_limit(&self, pid: u16) -> u16 {
-        crate::catalog::polling::limit(pid, self.radios.get(&pid).copied(), self.shared_dock)
+        let live = self.readings.iter().find_map(|(control, value, _)| {
+            (self.selected == Some(pid) && matches!(value, Ok(Value::Polling(_))))
+                .then_some(*control)
+        });
+        crate::catalog::polling::control_limit(
+            pid,
+            self.radios.get(&pid).copied(),
+            self.shared_dock,
+            live,
+        )
     }
 
     // The page has one sensitivity editor. The individual DPI control is
@@ -2151,7 +2234,7 @@ impl App {
     /// A live-only control has no draft profile. Cancel must return to
     /// the exact reading, even when the widget is a two-way toggle.
     pub(super) fn cancel_live_change(&mut self, c: Change) {
-        if c.control.live_only()
+        if c.control.live_only_for(c.pid)
             && self.hardware.selected == Some(c.pid)
             && let Some((_, Ok(value), draft)) = self
                 .hardware
@@ -2653,6 +2736,9 @@ pub(crate) fn control_group(c: Control) -> &'static str {
         Control::BluetoothLight => "Brightness",
         Control::BluetoothSleep => "Wireless Power Saving",
         Control::Sound(s) => s.group(),
+        Control::MicrophoneMute | Control::MicrophoneVolume if cfg!(target_os = "linux") => {
+            "USB microphone"
+        }
         Control::MicMute | Control::MicrophoneMute | Control::MicrophoneVolume => "Microphone",
         Control::Display(f) => f.group(),
         Control::Camera(p) => p.group(),
@@ -5119,6 +5205,14 @@ mod tests {
     #[test]
     fn catalog_ids_distinguish_bluetooth_and_non_razer_transports() {
         assert_eq!(PRODUCTS[&0x30a].connection_id(), "USB 26CE:01A2");
+        let browser = Browser::default();
+        for (pid, id) in [
+            (0x1400, "RZR1400 · HDMI"),
+            (0x1406, "RZR1406 · DisplayPort"),
+        ] {
+            let summary = browser.summary(&PRODUCTS[&pid]);
+            assert!(summary.contains(id) && !summary.contains("1532"));
+        }
         assert_eq!(PRODUCTS[&0x2a8].connection_id(), "Catalog ID 02A8");
         assert_eq!(PRODUCTS[&0x576].connection_id(), "USB 1532:0576");
         for pid in [0x575, 0x566, 0x562, 0xf36] {
@@ -5291,6 +5385,55 @@ mod tests {
     }
 
     #[test]
+    fn shared_basilisk_polling_only_offers_two_khz_after_live_discovery() {
+        use crate::catalog::polling;
+        let pid = 0xe3;
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        app.hardware.select(pid);
+        app.hardware.connected = vec![pid, DOCK];
+        app.hardware.radios.insert(pid, DOCK);
+        app.hardware.shared_dock = true;
+        assert_eq!(app.hardware.rate_limit(pid), 1000);
+        for (shared, version, limit) in [
+            (false, Some([1, 0, 12, 0]), 1000),
+            (true, Some([1, 0, 11, 0]), 1000),
+            (true, None, 1000),
+            (true, Some([1, 0, 12, 0]), 2000),
+        ] {
+            let control = polling::paired_mouse(pid, DOCK, shared, version).unwrap();
+            app.hardware
+                .received(pid, Ok(vec![(control, Ok(Value::Polling(1000)))]));
+            assert_eq!(app.hardware.rate_limit(pid), limit);
+            assert_eq!(app.hardware.rate_limit(DOCK), 1000);
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                app.product_controls(ui, pid, Some(("Performance", "Polling Rate")));
+            });
+            let rates = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => t.galley.text().parse::<u16>().ok(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                rates,
+                if limit == 2000 {
+                    &[125, 500, 1000, 2000][..]
+                } else {
+                    &[125, 500, 1000][..]
+                }
+            );
+            assert!(!app.writes.in_progress() && app.pending.is_none());
+            app.hardware
+                .received(pid, Ok(vec![(control, Err("read failed".into()))]));
+            assert_eq!(app.hardware.rate_limit(pid), 1000);
+        }
+    }
+
+    #[test]
     fn controller_polling_uses_the_shared_rate_row_without_inventing_steps() {
         let ctx = Context::default();
         style::configure(&ctx);
@@ -5355,6 +5498,117 @@ mod tests {
         assert_eq!(browser.mouse_rates(DOCK).last(), Some(&8000));
         browser.shared_dock = true;
         assert_eq!(browser.mouse_rates(DOCK).last(), Some(&1000));
+    }
+
+    fn simulated_scans(
+        app: &mut App,
+    ) -> impl Fn(&mut App, Result<crate::worker::Inventory, String>) + use<> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.worker.rx = rx;
+        move |app, result| {
+            tx.send(crate::worker::Delivery {
+                completed: None,
+                reply: Reply::Products(result, false),
+            })
+            .unwrap();
+            app.replies();
+        }
+    }
+
+    #[test]
+    fn failed_inventory_keeps_the_slot_baseline_for_the_same_mouse_only() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut app = App::workspace(&Context::default());
+        let observe = simulated_scans(&mut app);
+        let pid = 0x8f;
+        let scan = |arrival| Inventory {
+            usb: vec![pid],
+            arrivals: [(pid, Unit::new(pid, b"mouse", arrival))].into(),
+            ..Default::default()
+        };
+        observe(&mut app, Ok(scan(1)));
+        app.catalog_slot(pid, 1, Some(Slot::named(1, "Default")));
+        app.switching.local.insert(pid, "Local".into());
+        observe(&mut app, Err("Scan failed".into()));
+        assert!(app.active_catalog_slot(pid).is_none());
+        observe(&mut app, Ok(scan(1)));
+        assert_eq!(app.active_catalog_slot(pid), Some(1));
+        assert!(app.switching.local.contains_key(&pid));
+        app.catalog_slot(pid, 2, Some(Slot::named(2, "Work")));
+        assert!(!app.switching.local.contains_key(&pid));
+        app.switching.local.insert(pid, "Local".into());
+        observe(&mut app, Err("Scan failed".into()));
+        observe(&mut app, Ok(scan(2)));
+        assert!(!app.switching.local.contains_key(&pid));
+        assert!(!app.switching.identities.contains_key(&pid));
+        assert!(app.active_catalog_slot(pid).is_none());
+    }
+
+    #[test]
+    fn failed_inventory_does_not_hide_a_replaced_dock_from_the_open_editor() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut app = App::workspace(&Context::default());
+        let observe = simulated_scans(&mut app);
+        let scan = |arrival| Inventory {
+            usb: vec![DOCK],
+            arrivals: [(DOCK, Unit::new(DOCK, b"dock", arrival))].into(),
+            paired_routes: [DOCK].into(),
+            battery: [(DOCK, (80, false))].into(),
+            ..Default::default()
+        };
+        observe(&mut app, Ok(scan(1)));
+        assert_eq!(app.hardware.arriving.take(), Some(DOCK));
+        app.online = true;
+        app.pid = DOCK;
+        app.confirmation = Some(Job::Apply(Section::Wheel, Box::default(), vec![]));
+        for arrival in [1, 2] {
+            for _ in 0..2 {
+                observe(&mut app, Err("Scan failed".into()));
+                assert!(!app.ready());
+                app.resolve_confirmation(true);
+                assert!(app.confirmation.is_some() && app.pending.is_none());
+                assert!(app.hardware.connected_models().is_empty());
+                assert!(app.hardware.editor_route().is_none());
+            }
+            observe(&mut app, Ok(scan(arrival)));
+            assert_eq!(app.online, arrival == 1);
+            assert_eq!(app.ready(), arrival == 1);
+            assert_eq!(app.confirmation.is_some(), arrival == 1);
+            assert_eq!(app.hardware.arriving, (arrival == 2).then_some(DOCK));
+            assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn failed_inventory_preserves_the_receiver_comparison_only_until_recovery() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut browser = Browser::default();
+        let mut scan = Inventory {
+            usb: vec![DOCK, WIRED],
+            arrivals: [
+                (DOCK, Unit::new(DOCK, b"dock", 1)),
+                (WIRED, Unit::new(WIRED, b"mouse", 1)),
+            ]
+            .into(),
+            radios: [(0xe3, DOCK)].into(),
+            ..Default::default()
+        };
+        browser.refresh(Ok(scan.clone()), false);
+        for _ in 0..2 {
+            browser.refresh(Err("Scan failed".into()), false);
+            assert!(browser.connected.is_empty() && browser.radios.is_empty());
+            assert!(browser.lost_connections(&scan).is_empty());
+        }
+        scan.shared_dock = true;
+        scan.radios.insert(0x290, DOCK);
+        assert_eq!(browser.lost_connections(&scan), [DOCK, 0xe3]);
+        browser.refresh(Ok(scan.clone()), false);
+        assert!(browser.lost_connections(&scan).is_empty());
+        browser.refresh(Err("Scan failed".into()), false);
+        scan.radios.remove(&0x290);
+        assert_eq!(browser.lost_connections(&scan), [0x290]);
+        browser.refresh(Ok(scan.clone()), false);
+        assert!(browser.lost_connections(&scan).is_empty());
     }
 
     #[test]
@@ -5547,6 +5801,31 @@ mod tests {
         assert!(catalog.connected_models().is_empty());
     }
     #[test]
+    fn local_usb_profiles_are_findable_without_queuing_a_hardware_read() {
+        let mut browser = Browser::default();
+        for p in PRODUCTS
+            .values()
+            .filter(|p| p.variant == "Other" && !p.has_hardware())
+        {
+            let local = p.can_assign() || crate::catalog::levels::standalone(p.pid);
+            assert_eq!(p.has_controls(), local, "{:04X}", p.pid);
+            browser.connected = vec![p.pid];
+            browser.select(p.pid);
+            browser.queue_read(p.pid);
+            assert_eq!(browser.queued, None);
+            assert_eq!(browser.reading, None);
+        }
+        // Local USB audio is adjustable without a HID request. Input
+        // tests, the unpaired receiver and capture-only IDs have no settings.
+        for id in [0x000e, 0x003c, 0x004d, 0x0109, 0x0119, 0x020d, 0x021b] {
+            assert!(PRODUCTS[&id].has_controls());
+        }
+        for id in [0x0021, 0x0031, 0x0033, 0x004a, 0x00fd, 0x0900, 0x0d00] {
+            assert!(!PRODUCTS[&id].has_controls());
+        }
+    }
+
+    #[test]
     fn opening_a_connected_product_queues_one_refresh_and_cancels_on_navigation() {
         let pid = 0xa8;
         let mut browser = Browser::default();
@@ -5568,6 +5847,32 @@ mod tests {
         browser.select(0xcc);
         assert_eq!(browser.queued, None);
     }
+    #[test]
+    fn inventory_cannot_clear_a_receiver_restoration_warning() {
+        let mut browser = Browser::default();
+        let pid = 0x53a;
+        let scan = |power: Option<(u8, bool)>| crate::worker::Inventory {
+            usb: vec![pid],
+            battery: power.map(|v| (pid, v)).into_iter().collect(),
+            ..Default::default()
+        };
+        browser.refresh(Ok(scan(None)), true);
+        browser.select(pid);
+        let control = Control::Battery(0);
+        let error = format!(
+            "{}: Invalid headset report",
+            crate::catalog::sound::RESTORE_FAILED
+        );
+        browser.received(pid, Ok(vec![(control, Err(error.clone()))]));
+        for power in [None, Some((61, false))] {
+            browser.refresh(Ok(scan(power)), false);
+            assert_eq!(browser.readings[0].1, Err(error.clone()));
+        }
+        browser.received(pid, Ok(vec![(control, Ok(Value::Battery(61, false)))]));
+        browser.refresh(Ok(scan(Some((62, true)))), false);
+        assert_eq!(browser.readings[0].1, Ok(Value::Battery(62, true)));
+    }
+
     #[test]
     fn hotplug_preserves_only_the_continuously_connected_editor() {
         let mut browser = Browser::default();

@@ -254,7 +254,7 @@ pub fn compatible(pid: u16, saved: Value, base: Value, c: Control) -> bool {
             matches!(i, 1 | 2) || (matches!(i, 0 | 3) && rgb == [0; 3])
         }
         (v, Value::Effect(..) | Value::Preset(_), Control::Effect { mask, .. }) => {
-            super::presets::supported_on(pid, mask, v, Some(base))
+            !c.live_only_for(pid) && super::presets::supported_on(pid, mask, v, Some(base))
         }
         (Value::UsbMode(_), _, _) => false,
         (Value::Socd(mode), Value::Socd(_), Control::Gamepad(_)) => {
@@ -285,6 +285,18 @@ pub fn accepts(pid: u16, key: &str, saved: Value) -> bool {
     let Some(p) = super::PRODUCTS.get(&pid) else {
         return false;
     };
+    // Older exports could contain these two fields under the Emote display
+    // model. Preserve the file without projecting them onto the audio PID.
+    if pid == super::emote::PID {
+        return matches!(
+            (key, saved),
+            ("Mute microphone", Value::Toggle(_))
+                | ("Microphone Volume", Value::MicrophoneVolume(0..=100))
+        );
+    }
+    if super::microphone::usb_family(pid).is_some() {
+        return false;
+    }
     if key == "Lid logo" && super::system::has_logo(pid) {
         return matches!(saved, Value::Toggle(_));
     }

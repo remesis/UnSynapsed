@@ -69,6 +69,15 @@ pub(super) fn listening(ctx: &Context) -> bool {
     active(ctx).is_some()
 }
 
+// Input events belong to the window, including when an editor is still
+// being drawn under a dialog. Never take a chord from the newly focused UI.
+pub(super) fn can_capture(ui: &Ui, field: Rect) -> bool {
+    ui.is_enabled()
+        && ui.is_rect_visible(field)
+        && ui.memory(|m| m.allows_interaction(ui.layer_id()))
+        && ui.input(|i| i.focused && !i.events.contains(&Event::WindowFocused(false)))
+}
+
 pub(super) fn capture(input: &InputState) -> Option<(u8, u8)> {
     let mut mods = input.modifiers;
     input.events.iter().find_map(|event| {
@@ -91,6 +100,18 @@ pub(super) fn capture(input: &InputState) -> Option<(u8, u8)> {
     })
 }
 
+/// Keep left and right modifiers separate for device assignments. Global
+/// shortcuts are registered with a side-independent modifier mask.
+pub(super) fn captured(ui: &Ui, id: Id) -> Option<(u8, u8)> {
+    #[cfg(windows)]
+    if let Some(chord) = crate::recorder::windows::chord(ui.ctx(), id) {
+        return chord;
+    }
+    #[cfg(not(windows))]
+    let _ = id;
+    ui.input(capture)
+}
+
 pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -> Option<(u8, u8)> {
     let (r, response) =
         ui.allocate_exact_size(vec2(ui.available_width().min(300.), 28.), Sense::click());
@@ -100,14 +121,12 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
     let mut value = None;
     let error = id.with("invalid");
     if live {
-        if !ui.is_enabled()
-            || !ui.is_rect_visible(r)
-            || !ui.input(|i| i.focused)
+        if !can_capture(ui, r)
             || response.clicked_elsewhere()
             || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             live = false;
-        } else if let Some((key, mods)) = ui.input(capture) {
+        } else if let Some((key, mods)) = captured(ui, id) {
             if accept(key, mods) {
                 value = Some((key, mods));
                 live = false;
@@ -119,13 +138,15 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
             ctx.data_mut(|d| d.remove::<Armed>(capture_id()));
             response.surrender_focus();
         }
-    } else if response.clicked() {
+    } else if response.clicked() && can_capture(ui, r) {
         response.request_focus();
         ctx.data_mut(|d| d.remove::<bool>(error));
         ctx.request_repaint();
         live = true;
     }
     if live {
+        #[cfg(windows)]
+        crate::recorder::windows::listen(ctx, id);
         let frame = ctx.cumulative_frame_nr();
         ctx.data_mut(|d| d.insert_temp(capture_id(), Armed { id, frame }));
         ui.memory_mut(|m| {
@@ -177,6 +198,15 @@ pub(super) fn field(ui: &mut Ui, label: &str, accept: impl Fn(u8, u8) -> bool) -
         label
     ));
     value
+}
+
+pub(super) fn global_field(
+    ui: &mut Ui,
+    label: &str,
+    accept: impl Fn(u8, u8) -> bool,
+) -> Option<(u8, u8)> {
+    let folded = |m: u8| (m & 15) | (m >> 4);
+    field(ui, label, |k, m| accept(k, folded(m))).map(|(k, m)| (k, folded(m)))
 }
 
 pub(super) fn assignment(ui: &mut Ui, action: &mut Binding, supported: impl Fn(u8) -> bool) {
@@ -324,6 +354,27 @@ mod tests {
         }
         assert!(listening(ctx));
     }
+    #[cfg(windows)]
+    #[test]
+    fn recording_field_uses_physical_numpad_and_sided_modifiers_once() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN;
+        for (scan, expected) in [(0x51, 91), (0x04, 32), (0x14d, 79), (0x4d, 94)] {
+            let ctx = Context::default();
+            let mut input = crate::recorder::windows::Input::default();
+            arm(&ctx);
+            input.finish(&ctx, false);
+            assert!(input.message(WM_SYSKEYDOWN, 0, 0x138 << 16));
+            assert!(input.message(WM_SYSKEYDOWN, 0, scan << 16));
+            input.begin(&ctx);
+            assert_eq!(
+                frame(&ctx, vec![key(Key::Num3, Modifiers::ALT)], true),
+                Some((expected, 64))
+            );
+            input.finish(&ctx, false);
+            assert!(!input.message(WM_SYSKEYDOWN, 0, scan << 16));
+            assert!(!listening(&ctx));
+        }
+    }
     #[test]
     fn focused_combination_is_one_shot_and_respects_the_device_filter() {
         let ctx = Context::default();
@@ -356,6 +407,20 @@ mod tests {
         assert!(!listening(&ctx));
         arm(&ctx);
         assert_eq!(frame(&ctx, vec![key(Key::G, Modifiers::CTRL)], false), None);
+        assert!(!listening(&ctx));
+        arm(&ctx);
+        assert_eq!(
+            frame(
+                &ctx,
+                vec![
+                    Event::WindowFocused(false),
+                    Event::WindowFocused(true),
+                    key(Key::A, Modifiers::ALT)
+                ],
+                true
+            ),
+            None
+        );
         assert!(!listening(&ctx));
     }
 }

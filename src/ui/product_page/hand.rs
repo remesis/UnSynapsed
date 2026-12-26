@@ -31,6 +31,14 @@ pub(super) fn profile_switch(p: &Product, key: &Input) -> bool {
 pub(super) fn caption(p: &Product, key: &Input) -> String {
     if profile_switch(p, key) {
         super::tr("Profile switch (underside)").into()
+    } else if matches!(p.model, 0x0046 | 0x005c) {
+        // Keep the physical names short enough to distinguish the two top
+        // buttons in the input column. Their factory actions are unchanged.
+        super::input_caption(match key.id.as_str() {
+            "DKM_M_01" => "DPI up",
+            "DKM_M_02" => "DPI down",
+            _ => &key.label,
+        })
     } else {
         super::input_caption(&key.label)
     }

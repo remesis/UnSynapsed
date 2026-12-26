@@ -6,7 +6,7 @@ mod frame;
 mod pipewire;
 mod portal;
 
-use crate::studio::{Rgb, quick::Area};
+use crate::studio::{Rgb, ambient::Grid, quick::Area};
 use anyhow::{Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,6 +29,31 @@ type Colors = BTreeMap<Area, Rgb>;
 struct Region {
     users: usize,
     color: Option<Rgb>,
+    need_color: bool,
+    spatial: usize,
+    grid: Option<Arc<Grid>>,
+    need_grid: bool,
+}
+
+impl Region {
+    fn request(&mut self, spatial: bool) {
+        if spatial {
+            self.need_grid = true;
+        } else {
+            self.need_color = true;
+        }
+    }
+
+    fn discard_unused(&mut self) {
+        if self.users == self.spatial {
+            self.color = None;
+            self.need_color = false;
+        }
+        if self.spatial == 0 {
+            self.grid = None;
+            self.need_grid = false;
+        }
+    }
 }
 
 struct Samples {
@@ -58,9 +83,13 @@ impl Samples {
         self.requested = false;
     }
 
-    fn unregister(&mut self, area: &Area) {
+    fn unregister(&mut self, area: &Area, spatial: bool) {
         if let Some(region) = self.areas.get_mut(area) {
             region.users -= 1;
+            if spatial {
+                region.spatial -= 1;
+            }
+            region.discard_unused();
             if region.users == 0 {
                 self.areas.remove(area);
             }
@@ -73,7 +102,20 @@ impl Samples {
         }
         let [w, h] = view.logical_size();
         for (&area, region) in &mut self.areas {
-            region.color = Some(view.mean_rect(frame::area_rect(area, w, h)?)?);
+            // A faster output must not read another region more often,
+            // or refresh the LED grid for a slower output on the same area.
+            if !region.need_color && !region.need_grid {
+                continue;
+            }
+            let rect = frame::area_rect(area, w, h)?;
+            if region.need_color && region.users > region.spatial {
+                region.color = Some(view.mean_rect(rect)?);
+            }
+            if region.need_grid && region.spatial > 0 {
+                region.grid = Some(Arc::new(view.grid(rect)?));
+            }
+            region.need_color = false;
+            region.need_grid = false;
         }
         self.received = true;
         self.requested = false;
@@ -93,6 +135,7 @@ pub(crate) struct Subscription {
     session: Arc<Session>,
     areas: BTreeSet<Area>,
     changed: Instant,
+    spatial: bool,
 }
 
 impl Subscription {
@@ -128,6 +171,7 @@ impl Subscription {
             session,
             areas: BTreeSet::new(),
             changed: Instant::now(),
+            spatial: false,
         };
         user.set_areas(areas);
         if let Some(stopped) = launch {
@@ -144,10 +188,13 @@ impl Subscription {
         let mut samples = self.session.samples.lock().unwrap();
         if samples.failure.is_none() {
             for area in self.areas.difference(&areas) {
-                samples.unregister(area);
+                samples.unregister(area, self.spatial);
             }
             for &area in areas.difference(&self.areas) {
-                samples.areas.entry(area).or_default().users += 1;
+                let region = samples.areas.entry(area).or_default();
+                region.users += 1;
+                region.spatial += usize::from(self.spatial);
+                region.request(self.spatial);
             }
             samples.requested = true;
         }
@@ -157,6 +204,35 @@ impl Subscription {
 
     /// A frame is usable only when every selected area has a measured color.
     pub(crate) fn read(&self) -> Outcome<Option<Colors>> {
+        self.latest(|r| r.color)
+    }
+
+    /// The Studio group covers just one explicitly selected area. Keep
+    /// tile averages only while at least one spatial consumer needs them.
+    pub(crate) fn grid(&mut self) -> Outcome<Option<Arc<Grid>>> {
+        if self.areas.len() != 1 {
+            return Err(REGION);
+        }
+        if !self.spatial {
+            let mut samples = self.session.samples.lock().unwrap();
+            if let Some(reason) = samples.failure {
+                return Err(reason);
+            }
+            let area = self.areas.first().ok_or(REGION)?;
+            let region = samples.areas.get_mut(area).ok_or(REGION)?;
+            region.spatial += 1;
+            region.discard_unused();
+            self.spatial = true;
+            self.changed = Instant::now();
+        }
+        self.latest(|r| r.grid.clone())
+            .map(|m| m.and_then(|g| g.into_values().next()))
+    }
+
+    fn latest<T>(
+        &self,
+        value: impl Fn(&Region) -> Option<T>,
+    ) -> Outcome<Option<BTreeMap<Area, T>>> {
         let mut samples = self.session.samples.lock().unwrap();
         if self.session.cancel.is_closed() {
             samples.fail(CLOSED);
@@ -166,10 +242,17 @@ impl Subscription {
         }
         samples.last_poll = Instant::now();
         samples.requested = true;
-        let colors: Option<Colors> = self
+        for area in &self.areas {
+            samples
+                .areas
+                .get_mut(area)
+                .ok_or(REGION)?
+                .request(self.spatial);
+        }
+        let colors: Option<_> = self
             .areas
             .iter()
-            .map(|a| Some((*a, samples.areas.get(a)?.color?)))
+            .map(|a| Some((*a, value(samples.areas.get(a)?)?)))
             .collect();
         // Static desktops can stop producing frames. If a new region can't
         // be sampled, end only this request. Keep existing colors usable.
@@ -295,6 +378,67 @@ mod tests {
     const FULL: Area = Area([0, 0, 100, 100]);
     const LEFT: Area = Area([0, 0, 50, 100]);
     const RIGHT: Area = Area([50, 0, 100, 100]);
+
+    #[test]
+    fn spatial_and_average_consumers_share_the_portal_and_release_tiles_separately() -> Result<()> {
+        let (mut spatial, mut worker) = Simulated::start(FULL);
+        let current = Mutex::new(Arc::downgrade(&spatial.session));
+        let plain =
+            Subscription::subscribe(&current, [FULL].into(), |_, _| panic!("second portal"))?;
+        assert!(spatial.grid().unwrap().is_none());
+        let mut other =
+            Subscription::subscribe(&current, [FULL].into(), |_, _| panic!("second portal"))?;
+        assert!(other.grid().unwrap().is_none());
+        let pixels = [5, 10, 15, 0, 95, 90, 85, 0];
+        let frame = frame::FrameView::new(
+            &pixels,
+            2,
+            1,
+            8,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.samples.lock().unwrap().sample(&frame)?;
+        assert_eq!(plain.read().unwrap().unwrap()[&FULL], [50, 50, 50]);
+        let grid = spatial.grid().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&grid, &other.grid().unwrap().unwrap()));
+        assert_eq!(grid.0[0], [5, 10, 15]);
+        assert_eq!(grid.0.last(), Some(&[95, 90, 85]));
+        drop(grid);
+        drop(spatial);
+        assert!(worker.samples.lock().unwrap().areas[&FULL].grid.is_some());
+        drop(other);
+        assert!(worker.samples.lock().unwrap().areas[&FULL].grid.is_none());
+        assert!(!worker.stopped());
+        drop(plain);
+        assert!(worker.stopped());
+        Ok(())
+    }
+
+    #[test]
+    fn faster_readers_do_not_refresh_unrequested_areas_or_grids() -> Result<()> {
+        let (mut slow, worker) = Simulated::start(LEFT);
+        let current = Mutex::new(Arc::downgrade(&slow.session));
+        let mut fast =
+            Subscription::subscribe(&current, [RIGHT].into(), |_, _| panic!("second portal"))?;
+        let plain =
+            Subscription::subscribe(&current, [LEFT].into(), |_, _| panic!("second portal"))?;
+        assert!(slow.grid().unwrap().is_none() && fast.grid().unwrap().is_none());
+        worker.frame([10, 20, 30]);
+        assert_eq!(fast.grid().unwrap().unwrap().0[0], [10, 20, 30]);
+        worker.frame([40, 50, 60]);
+        assert_eq!(fast.grid().unwrap().unwrap().0[0], [40, 50, 60]);
+        // A subsequent average-only request must leave LEFT's grid alone.
+        assert_eq!(plain.read().unwrap().unwrap()[&LEFT], [10, 20, 30]);
+        worker.frame([70, 80, 90]);
+        assert_eq!(plain.read().unwrap().unwrap()[&LEFT], [70, 80, 90]);
+        drop(plain);
+        assert!(worker.samples.lock().unwrap().areas[&LEFT].color.is_none());
+        assert_eq!(slow.grid().unwrap().unwrap().0[0], [10, 20, 30]);
+        worker.frame([100, 110, 120]);
+        assert_eq!(slow.grid().unwrap().unwrap().0[0], [100, 110, 120]);
+        Ok(())
+    }
 
     #[test]
     fn overlapping_consumers_share_a_single_session_and_only_keep_live_areas() -> Result<()> {

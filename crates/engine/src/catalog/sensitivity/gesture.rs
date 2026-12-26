@@ -1,12 +1,14 @@
-//! A held Windows sensitivity shortcut is allowed to consume the vertical
-//! wheel only while the selected USB arrival is the sole mouse input source.
-//! Low-level hook messages have no device handle. Do identity checks off the
-//! event thread, then require an unchanged set of handles on each detent.
+//! A held Windows sensitivity shortcut consumes the vertical wheel only
+//! with an exclusive, verified mouse source. With other mouse collections
+//! present, observe only the selected USB arrival via Raw Input in a helper
+//! process, without suppressing any application's scrolling.
+mod physical;
 use crate::catalog::{
     onboard::local::raw_wheel::mouse_paths,
     units::{self, Unit},
 };
 use anyhow::{Context, Result, ensure};
+pub use physical::helper;
 use std::{
     cell::RefCell,
     ptr::null_mut,
@@ -62,28 +64,93 @@ fn same_sources(expected: &[usize], current: impl Iterator<Item = usize>) -> boo
     seen.count_ones() as usize == expected.len()
 }
 
-struct Sources(Vec<usize>);
-impl Sources {
-    fn verify(unit: Unit) -> Result<Self> {
-        ensure!(!unit.bluetooth && unit.token() != [0; 24], EXCLUSIVE);
-        let mut handles = Vec::new();
-        for (handle, path) in mouse_paths()? {
+// A collection from another arrival, including another unit of the same
+// model, must never be included in the selected physical source set.
+fn select_handles(items: impl IntoIterator<Item = (usize, bool)>) -> Result<(Vec<usize>, bool)> {
+    let mut selected = Vec::new();
+    let mut exclusive = true;
+    for (handle, matches) in items {
+        if !matches || handle == 0 {
+            exclusive = false;
+        } else {
             ensure!(
-                crate::matching::windows::target_path(&path, unit.pid)
-                    && units::matches_input(unit.pid, &path, unit.token()),
-                EXCLUSIVE
+                !selected.contains(&handle),
+                "Ambiguous wheel input collection"
             );
-            handles.push(handle as usize);
+            selected.push(handle);
         }
-        let result = Self(handles);
-        // Also catches paths that could not be queried and arrivals mid-scan.
-        ensure!(result.current(), EXCLUSIVE);
-        Ok(result)
     }
-    fn current(&self) -> bool {
+    ensure!(
+        !selected.is_empty(),
+        "Read controls on the same mouse first"
+    );
+    Ok((selected, exclusive))
+}
+
+fn verified_handles(pid: u16, token: [u8; 24]) -> Result<(Vec<usize>, bool)> {
+    ensure!(token != [0; 24], "Read controls on the same mouse first");
+    select_handles(mouse_paths()?.into_iter().map(|(handle, path)| {
+        let matches = crate::matching::windows::target_path(&path, pid)
+            && units::matches_input(pid, &path, token);
+        (handle as usize, matches)
+    }))
+}
+
+fn queue_ticks(queue: &AtomicI32, ticks: i32, wake: &crate::wake::Wake) {
+    if ticks == 0 {
+        return;
+    }
+    let mut old = queue.load(Ordering::Relaxed);
+    loop {
+        let new = (old + ticks).clamp(-16, 16);
+        match queue.compare_exchange_weak(old, new, Ordering::Release, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(actual) => old = actual,
+        }
+    }
+    wake.now();
+}
+
+struct Sources {
+    handles: Vec<usize>,
+    buffer: Vec<RAWINPUTDEVICELIST>,
+}
+impl Sources {
+    fn verify(unit: Unit) -> Result<Option<Self>> {
+        ensure!(
+            !unit.bluetooth && unit.token() != [0; 24],
+            "Read controls on the same mouse first"
+        );
+        let (handles, exclusive) = verified_handles(unit.pid, unit.token())?;
+        if !exclusive {
+            return Ok(None);
+        }
+        // Size the scratch buffer outside the hook. Non-mouse HID arrivals
+        // must not exhaust a fixed 128-entry enumeration buffer.
+        let mut count = 0;
+        let rc = unsafe {
+            GetRawInputDeviceList(
+                null_mut(),
+                &mut count,
+                size_of::<RAWINPUTDEVICELIST>() as u32,
+            )
+        };
+        ensure!(rc == 0 && count <= 16384, "Cannot size raw input list");
+        let mut result = Self {
+            handles,
+            buffer: vec![RAWINPUTDEVICELIST::default(); (count as usize + 256).max(512)],
+        };
+        // An unreadable path or a new collection must not grant permission
+        // to consume an anonymous low-level hook event.
+        if !result.current() {
+            return Ok(None);
+        }
+        Ok(Some(result))
+    }
+    fn current(&mut self) -> bool {
         // Avoid allocations, path queries, device opens and locks inside the hook.
         // A failed/truncated enumeration always passes the event through.
-        let mut list = [RAWINPUTDEVICELIST::default(); 128];
+        let list = &mut self.buffer;
         let mut count = list.len() as u32;
         // SAFETY: count is the capacity and Windows returns the number written.
         let n = unsafe {
@@ -95,7 +162,7 @@ impl Sources {
         };
         list.get(..n as usize).is_some_and(|v| {
             same_sources(
-                &self.0,
+                &self.handles,
                 v.iter()
                     .filter(|d| d.dwType == RIM_TYPEMOUSE)
                     .map(|d| d.hDevice as usize),
@@ -137,28 +204,15 @@ unsafe extern "system" fn wheel_event(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     return false;
                 }
                 if !input.sources.current() {
-                    input.source_changed.store(true, Ordering::Release);
                     input.alive.store(false, Ordering::Release);
+                    input.ticks.store(0, Ordering::Release);
+                    input.source_changed.store(true, Ordering::Release);
+                    input.wake.now();
                     return false;
                 }
                 let delta = (event.mouseData >> 16) as u16 as i16 as i32;
                 let ticks = input.residual.add(delta);
-                let mut old = input.ticks.load(Ordering::Relaxed);
-                loop {
-                    let new = (old + ticks).clamp(-16, 16);
-                    match input.ticks.compare_exchange_weak(
-                        old,
-                        new,
-                        Ordering::Release,
-                        Ordering::Relaxed,
-                    ) {
-                        Ok(_) => break,
-                        Err(actual) => old = actual,
-                    }
-                }
-                if ticks != 0 {
-                    input.wake.now();
-                }
+                queue_ticks(&input.ticks, ticks, &input.wake);
                 true
             });
             if consume {
@@ -200,10 +254,11 @@ impl Wheel {
                     key,
                     unit,
                     alive.clone(),
-                    ticks,
+                    ticks.clone(),
                     wake.clone(),
                     source_changed,
                 ) {
+                    ticks.store(0, Ordering::Release);
                     let _ = tx.send(e);
                 }
                 alive.store(false, Ordering::Release);
@@ -216,7 +271,9 @@ impl Wheel {
     }
     pub fn error(&self) -> Option<anyhow::Error> {
         if self.source_changed.load(Ordering::Acquire) {
-            return Some(anyhow::anyhow!(EXCLUSIVE));
+            return Some(anyhow::anyhow!(
+                "{EXCLUSIVE} (runtime raw input enumeration or mouse handle set changed)"
+            ));
         }
         self.failures.try_recv().ok()
     }
@@ -248,6 +305,9 @@ fn run(
     if !alive.load(Ordering::Acquire) || !crate::controls::pressed(key)? {
         return Ok(());
     }
+    let Some(sources) = sources else {
+        return physical::listen(key, unit, start, &alive, &ticks, &wake);
+    };
     let input = Input {
         sources,
         start,
@@ -308,6 +368,20 @@ mod tests {
             assert!(!same_sources(&ids, sources.into_iter()));
         }
         assert!(!same_sources(&[], [].into_iter()));
+    }
+    #[test]
+    fn multiple_collections_select_only_the_verified_arrival() {
+        let (handles, exclusive) =
+            select_handles([(12, true), (98, true), (80, false), (99, false)]).unwrap();
+        assert_eq!(handles, [12, 98]);
+        assert!(!exclusive);
+        assert_eq!(
+            select_handles([(12, true), (98, true)]).unwrap(),
+            (vec![12, 98], true)
+        );
+        assert!(select_handles([(12, false), (98, false)]).is_err());
+        assert!(select_handles([(0, true)]).is_err());
+        assert!(select_handles([(12, true), (12, true)]).is_err());
     }
     #[test]
     fn high_resolution_wheel_accumulates_signed_detents() {

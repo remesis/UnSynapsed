@@ -75,6 +75,10 @@ impl State {
         self.local.remove(&pid);
         self.applied.remove(&pid);
     }
+    pub(super) fn cancel_replay(&mut self, pid: u16) {
+        self.queue
+            .retain(|s| s.pid != pid || !matches!(s.origin, Origin::Reopen | Origin::Physical));
+    }
     pub(super) fn observe(&mut self, pid: u16, id: u8, key: Option<Slot>) -> bool {
         let known = self.observed.contains_key(&pid);
         let changed =
@@ -269,7 +273,10 @@ impl App {
                 .is_some_and(|n| n == &self.p.name)
     }
     pub(super) fn local_mouse_request(&self, name: &str) -> anyhow::Result<Local> {
-        let Some(from) = self.current_mouse_slot() else {
+        let Some(from) = self
+            .current_mouse_slot()
+            .filter(|_| !self.hardware.inventory_failed())
+        else {
             anyhow::bail!("Refresh the mouse to identify the active profile.");
         };
         Local::prepare(self.pid, from, &self.library, name)
@@ -409,14 +416,56 @@ impl App {
                 .as_ref()
                 == Some(plan)
     }
+    pub(super) fn activation_unit(
+        &self,
+        plan: &crate::catalog::buttons::live::Plan,
+    ) -> Option<crate::catalog::units::Unit> {
+        let unit = self.hardware.arrival(plan.pid)?;
+        (plan.can_review_macros()
+            && unit.pid == plan.pid
+            && !unit.bluetooth
+            && !self.hardware.radios.contains_key(&plan.pid))
+        .then_some(unit)
+    }
+    pub(super) fn current_catalog_activation(
+        &self,
+        request: &crate::catalog::buttons::live::Activation,
+    ) -> bool {
+        let plan = request.plan();
+        let Some(p) = PRODUCTS.get(&plan.pid) else {
+            return false;
+        };
+        self.pending.is_none()
+            && !self.closing
+            && !self.stopped
+            && self.load_error.is_none()
+            && !self.pair.busy()
+            && !self.import_modal()
+            && !self.foreground_inputs(plan.pid)
+            && self.library.products.get(&p.model).is_some_and(|set| {
+                request.current(self.activation_unit(plan), &set.selected)
+                    && !set
+                        .onboard
+                        .values()
+                        .any(|n| Some(n.as_str()) == plan.selection())
+            })
+            && self.current_plan(plan)
+    }
     /// Manual activation is always a live bank request. In particular,
     /// an imported name matching an onboard slot is not a slot selection.
     pub(super) fn activate_catalog_inputs(&mut self, plan: crate::catalog::buttons::live::Plan) {
-        use crate::catalog::buttons::live::Request;
+        use crate::catalog::buttons::live::{Activation, Request};
         let model = PRODUCTS[&plan.pid].model;
         self.games.manual(model);
         self.switching.queue.retain(|s| s.model != model);
-        self.send(Job::LiveButtons(Request { plan, focus: None }));
+        if let Some(unit) = self.activation_unit(&plan)
+            && let Some(set) = self.library.products.get(&model)
+        {
+            let request = Activation::new(plan, unit, set.selected.clone());
+            self.send(Job::ActivateButtons(Box::new(request)));
+        } else {
+            self.send(Job::LiveButtons(Request { plan, focus: None }));
+        }
     }
     pub(super) fn select_catalog_profile(&mut self, p: &Product, name: &str) {
         if let Some(choice) = self.catalog_selection(p, name) {
@@ -435,6 +484,16 @@ impl App {
                 }
                 Ok(None) => {}
             }
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.hardware.connected.contains(&p.pid)
+            && self
+                .library
+                .products
+                .get(&p.model)
+                .is_some_and(|set| set.selected != name)
+        {
+            self.leave_fly_profile(p.pid);
         }
         if self.load_catalog_editor(p, name, false) && self.hardware.connected.contains(&p.pid) {
             // An explicit switch to a software-only profile supersedes the
@@ -542,6 +601,8 @@ impl App {
         }
     }
     pub(super) fn request_switch(&mut self, choice: Selection) {
+        #[cfg(any(windows, target_os = "macos"))]
+        self.stop_fly();
         self.resume.disconnect(choice.pid);
         if self
             .switching
@@ -558,6 +619,9 @@ impl App {
         self.switching.queue.push_back(choice);
     }
     fn ticket(&self, s: &Selection) -> Option<Switch> {
+        if self.hardware.inventory_failed() {
+            return None;
+        }
         let bluetooth = s.model == WIRED && s.pid == NAGA_BLE;
         let mouse = s.model == WIRED && !bluetooth;
         let restoring = s.origin == Origin::Restore && s.from.is_some();
@@ -642,6 +706,9 @@ impl App {
         }
     }
     pub(super) fn poll_switches(&mut self, ctx: &Context) {
+        if self.hardware.inventory_failed() {
+            return;
+        }
         self.poll_profile_lighting(ctx);
         if self.closing
             || self.stopped
@@ -837,6 +904,30 @@ mod tests {
             origin: Origin::Manual,
         }
     }
+    #[test]
+    fn failed_inventory_holds_queued_switches_and_blocks_immediate_shortcuts() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.pid = DOCK;
+        app.online = true;
+        let choice = Selection {
+            model: WIRED,
+            pid: DOCK,
+            name: String::new(),
+            from: Some(pick(2).slot),
+            origin: Origin::Restore,
+            ..pick(1)
+        };
+        assert!(app.ticket(&choice).is_some());
+        app.request_switch(choice.clone());
+        app.hardware.refresh(Err("Scan failed".into()), false);
+        assert!(app.ticket(&choice).is_none());
+        app.poll_switches(&ctx);
+        assert!(app.switching_busy() && app.pending.is_none());
+        app.disconnect_mouse();
+        assert!(!app.switching_busy());
+    }
+
     #[test]
     fn naga_bluetooth_uses_slot_numbers_and_restores_the_verified_previous_slot() {
         let mut app = App::workspace(&Context::default());

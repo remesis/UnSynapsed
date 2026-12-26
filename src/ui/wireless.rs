@@ -64,6 +64,46 @@ impl PairDialog {
             }
         };
     }
+    // The explicit review belongs to one receiver arrival. A background
+    // scan can revoke it but must never populate it or authorize actions.
+    pub(super) fn retain_review(
+        &mut self,
+        browser: &hardware::Browser,
+        next: Option<&crate::worker::Inventory>,
+    ) {
+        if !self.open || self.removing || (!self.checking && self.radios.is_none()) {
+            return;
+        }
+        let id = self.receiver;
+        if !next.is_some_and(|scan| {
+            scan.usb.contains(&id)
+                && browser
+                    .arrivals
+                    .get(&id)
+                    .is_some_and(|unit| scan.arrivals.get(&id) == Some(unit))
+                && self
+                    .radios
+                    .is_none_or(|slots| scan.receiver_slots.get(&id) == Some(&slots))
+        }) {
+            self.remove = None;
+            self.checked(Err("Receiver changed. Check again.".into()));
+        }
+    }
+
+    pub(super) fn inspected(
+        &mut self,
+        browser: &mut hardware::Browser,
+        result: Result<Radios, String>,
+    ) {
+        if !self.checking {
+            return;
+        }
+        self.checked(result);
+        browser.receiver_slots.remove(&self.receiver);
+        if let Some(slots) = self.radios {
+            browser.receiver_slots.insert(self.receiver, slots);
+        }
+    }
     pub(super) fn removing(&self) -> Option<u16> {
         self.remove.filter(|_| self.removing)
     }
@@ -575,6 +615,11 @@ impl App {
                             d.remove = Some(device.pid);
                         }
                     });
+                    if device.awake && radios.known()
+                        && let Some(other) = self.hardware.competing_connection(d.receiver, device.pid)
+                    {
+                        dock::conflict(ui, other);
+                    }
                 }
                 if radios.devices().next().is_none() {
                     caption(ui, tr("No paired devices."));

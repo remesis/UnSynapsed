@@ -21,6 +21,7 @@ struct Mouse {
     fail_once: bool,
     flash: BTreeMap<u16, Image>,
     paired: u16,
+    slots: Option<[u8; 7]>,
 }
 fn checksum(d: &[u8]) -> u8 {
     d[2..88].iter().fold(0, |x, y| x ^ y)
@@ -36,7 +37,7 @@ impl Transport for Mouse {
             (0, 191) => {
                 assert_eq!(tx, BASE);
                 let [a, b] = self.paired.to_be_bytes();
-                vec![1, 1, a, b]
+                self.slots.map_or_else(|| vec![1, 1, a, b], |s| s.to_vec())
             }
             (5, 132) => vec![1],
             (2, 132) => vec![3, 1, 64, 65],
@@ -177,6 +178,16 @@ pub fn mock(fail: bool) -> Link {
         io: Box::new(Mouse {
             paired: DONGLE,
             fail_once: fail,
+            ..Default::default()
+        }),
+    }
+}
+
+pub fn dock(slots: [u8; 7]) -> Link {
+    Link {
+        pid: DOCK,
+        io: Box::new(Mouse {
+            slots: Some(slots),
             ..Default::default()
         }),
     }
@@ -1503,9 +1514,16 @@ fn shared_dock_standard_report_is_an_observation_never_a_write_token() -> Result
         Rejected,
         Corrupt,
         Malformed,
+        RefusedOtherSlot,
+        RefusedMalformed,
         WrongEcho,
         ChangedSlot,
         LostKeyboard,
+        ReplacedKeyboard,
+        SleepingMouse,
+        UnknownKeyboard,
+        RepeatedMouse,
+        StoredOnly,
     }
     fn dock(case: Reply, divisor: u8) -> Link {
         let mut standard = false;
@@ -1516,11 +1534,21 @@ fn shared_dock_standard_report_is_an_observation_never_a_write_token() -> Result
                 (0, 0xbf) if case != Reply::Alone && !(case == Reply::LostKeyboard && standard) => {
                     m.reply[5] = 7;
                     m.reply[8..15].copy_from_slice(&[2, 1, 0, 0xe8, 1, 2, 0x90]);
+                    match case {
+                        Reply::ReplacedKeyboard if standard => m.reply[14] = 0x5c,
+                        Reply::SleepingMouse => m.reply[9] = 0,
+                        Reply::UnknownKeyboard => m.reply[14] = 0xff,
+                        Reply::RepeatedMouse => m.reply[13..15].copy_from_slice(&[0, DONGLE as u8]),
+                        _ => {}
+                    }
                 }
+                (0, 0xc0) if case == Reply::StoredOnly && packet[8] != 0 => return Ok(()),
                 (0, 0xc0) => {
                     m.reply[0] = 5;
                     match case {
                         Reply::Rejected => m.reply[0] = 3,
+                        Reply::RefusedOtherSlot => m.reply[8] = 1,
+                        Reply::RefusedMalformed => m.reply[5] = 1,
                         Reply::Stale => m.reply[1] ^= 1,
                         Reply::Corrupt => {
                             m.reply[88] ^= 1;
@@ -1540,6 +1568,7 @@ fn shared_dock_standard_report_is_an_observation_never_a_write_token() -> Result
                             | Reply::WrongEcho
                             | Reply::ChangedSlot
                             | Reply::LostKeyboard
+                            | Reply::ReplacedKeyboard
                     ));
                     assert_eq!(packet[1], MOUSE);
                     assert_eq!(packet[5..10], [2, 0, 0x8e, 0, 0]);
@@ -1565,6 +1594,9 @@ fn shared_dock_standard_report_is_an_observation_never_a_write_token() -> Result
     assert_eq!(Polling::from_snapshot(l.polling_route(), &s), None);
     let old = mock(false).polling()?;
     assert!(l.set_rate(old, 500).is_err());
+    let mut stored_only = dock(Reply::StoredOnly, 1);
+    assert_eq!(stored_only.request(MOUSE, 0, 0xc0, 2, &[1])?, [1, 8]);
+    assert!(stored_only.check_polling_link(500).is_err());
     s.update_polling(dock(Reply::Confirmed, 2).observe_polling(1).ok());
     assert_eq!(s.shared_hz, Some(500));
     s.update_polling(Some(PollingReading::Live(old)));
@@ -1575,9 +1607,15 @@ fn shared_dock_standard_report_is_an_observation_never_a_write_token() -> Result
         Reply::Rejected,
         Reply::Corrupt,
         Reply::Malformed,
+        Reply::RefusedOtherSlot,
+        Reply::RefusedMalformed,
         Reply::WrongEcho,
         Reply::ChangedSlot,
         Reply::LostKeyboard,
+        Reply::ReplacedKeyboard,
+        Reply::SleepingMouse,
+        Reply::UnknownKeyboard,
+        Reply::RepeatedMouse,
     ] {
         assert!(dock(case, 1).observe_polling(1).is_err());
     }

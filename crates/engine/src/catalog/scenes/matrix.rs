@@ -2,6 +2,7 @@
 //! effect on a saved profile. It requires the live all-regions selector,
 //! ownership of every region, and a validated device-specific layout.
 use super::*;
+use crate::catalog::legacy_matrix;
 use crate::studio::{
     Timeline,
     layout::{self, Cell, Layout},
@@ -9,10 +10,22 @@ use crate::studio::{
 
 pub(super) const CUSTOM: Value = Value::Effect(8, [0; 3]);
 
+/// A zone can still play quick effects when per-LED playback is unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameIssue {
+    UnknownLayout,
+    ZonesOnly,
+    NoCustomFrame,
+    Unverified,
+    OtherRegions,
+    NotRgb,
+    Dimensions([u8; 2]),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Map {
     pub(super) id: u8,
-    pub(super) frames: bool,
+    pub(super) frames: Result<(), FrameIssue>,
     pub(super) ports: Option<strips::Ports>,
 }
 fn edition(l: &mut Link, model: u16, tx: u8) -> Option<u8> {
@@ -21,11 +34,32 @@ fn edition(l: &mut Link, model: u16, tx: u8) -> Option<u8> {
     }
     // Protocol 2.5 Get Edition Information. Only use a known layout.
     let data = l.request(tx, 0, 0x86, 3, &[]).ok()?;
-    let &[id, _, ..] = data.as_slice() else {
+    let &[id, edition, ..] = data.as_slice() else {
         return None;
     };
     let id = id & 0x7f;
     let id = if id == 0 { 1 } else { id };
+    // Synapse keys its LED tables by product, edition and regional layout.
+    // Some layouts exist only on a particular edition. Other editions reuse
+    // a layout number with different LED or key addresses. In those cases
+    // keep quick effects available but never stream an unverified map.
+    let verified = match (model, id) {
+        (0x0257, 18) => edition == 129,
+        (0x0293, 16..=18) | (0x02b1, 2 | 10 | 16 | 18) => edition == 128,
+        (0x0298, 5) => matches!((l.pid, edition), (0x0296, 128 | 130) | (0x0298, 128)),
+        _ if edition == 0 => true,
+        (0x0228, 4 | 10 | 15..=18) => edition == 128,
+        (0x024e, 1 | 7 | 8 | 9 | 11 | 12 | 19) => edition == 134,
+        (0x0228, 2 | 5 | 8 | 9 | 11)
+        | (0x024e, 5)
+        | (0x026c, 8)
+        | (0x0295, 16)
+        | (0x02b0, 4 | 6..=9) => false,
+        _ => true,
+    };
+    if !verified {
+        return None;
+    }
     layout::find(model, id).map(|_| id)
 }
 
@@ -40,35 +74,82 @@ pub(super) fn probe(l: &mut Link, zones: &BTreeMap<u8, Region>) -> Option<Map> {
         .then(|| strips::Ports::read(l).ok())
         .flatten()
         .filter(|p| p.limits(l.pid).is_ok() && p.total() > 0);
-    let frames = geometry.frames
-        && (!external
-            || ports.is_some_and(|p| {
-                (0..6).all(|i| p.physical[i] == 0 || zones.contains_key(&(26 + i as u8)))
-            }))
-        && zones.values().all(|z| z.tx == tx && z.mask & (1 << 8) != 0)
-        && verify(l, tx, zones, geometry).is_ok();
+    let frames = if !geometry.frames {
+        Err(FrameIssue::ZonesOnly)
+    } else if external
+        && !ports.is_some_and(|p| {
+            (0..6).all(|i| p.physical[i] == 0 || zones.contains_key(&(26 + i as u8)))
+        })
+    {
+        Err(FrameIssue::Unverified)
+    } else if zones.values().any(|z| z.tx != tx) {
+        Err(FrameIssue::OtherRegions)
+    } else if zones.values().any(|z| z.mask & (1 << 8) == 0) {
+        Err(FrameIssue::NoCustomFrame)
+    } else {
+        verify(l, tx, zones, geometry)
+    };
     Some(Map { id, frames, ports })
 }
 
-fn verify(l: &mut Link, tx: u8, zones: &BTreeMap<u8, Region>, layout: &Layout) -> Result<()> {
-    let raw = l.request(tx, 15, 0x80, 80, &[])?;
-    let raw = crate::catalog::region_records(&raw)?;
-    ensure!(
-        !zones.is_empty() && raw.len() == zones.len() * 5,
-        "Other lighting regions are present"
-    );
+fn verify(
+    l: &mut Link,
+    tx: u8,
+    zones: &BTreeMap<u8, Region>,
+    layout: &Layout,
+) -> Result<(), FrameIssue> {
+    if let Some(spec) = legacy_matrix::find(l.pid) {
+        let (&id, zone) = zones.first_key_value().ok_or(FrameIssue::OtherRegions)?;
+        if zones.len() != 1 || (layout.rows, layout.cols) != spec.size {
+            return Err(FrameIssue::OtherRegions);
+        }
+        let (live, size) = spec.region(l, tx).map_err(|_| FrameIssue::Unverified)?;
+        if size != spec.size {
+            return Err(FrameIssue::Dimensions([size.1, size.0]));
+        }
+        let effects = effect_control(l, tx, id).map_err(|_| FrameIssue::Unverified)?;
+        if live != zone.level() || effects != zone.color() {
+            return Err(FrameIssue::Unverified);
+        }
+        return Ok(());
+    }
+    let raw = l
+        .request(tx, 15, 0x80, 80, &[])
+        .map_err(|_| FrameIssue::Unverified)?;
+    let raw = crate::catalog::region_records(&raw).map_err(|_| FrameIssue::Unverified)?;
+    if zones.is_empty() || raw.len() != zones.len() * 5 {
+        return Err(FrameIssue::OtherRegions);
+    }
     let mut seen = std::collections::BTreeSet::new();
     for r in raw.chunks_exact(5) {
         let id = r[0];
-        ensure!(
-            seen.insert(id) && zones.contains_key(&id) && r[2] == 3,
-            "RGB region inventory changed"
-        );
-        if zones.len() == 1 && r[3] != 0 && r[4] != 0 {
-            ensure!(
-                r[3..5] == [layout.cols, layout.rows],
-                "Unexpected lighting dimensions"
-            );
+        if !seen.insert(id) || !zones.contains_key(&id) {
+            return Err(FrameIssue::OtherRegions);
+        }
+        if r[2] != 3 {
+            return Err(FrameIssue::NotRgb);
+        }
+        if zones.len() == 1 {
+            // The 029F capture reports the keyboard as rows then columns.
+            // Compare against the selected edition's DeviceMaxRow/Col,
+            // never its visual bounds. For example, 0228 draws seven rows
+            // but sends six. Neither reply order changes LED addresses.
+            let keyboard = id == 5 && PRODUCTS[&l.pid].family == "Keyboard" && layout.rows > 1;
+            let dimensions = [r[3], r[4]];
+            if (keyboard || !dimensions.contains(&0))
+                && dimensions != [layout.cols, layout.rows]
+                && !(keyboard && dimensions == [layout.rows, layout.cols])
+            {
+                return Err(FrameIssue::Dimensions(dimensions));
+            }
+            if keyboard {
+                // A running stream reuses the original quick-effect mask.
+                // Check its live custom-frame claim again on each refresh.
+                let live = effect_control(l, tx, id).map_err(|_| FrameIssue::Unverified)?;
+                if live != zones[&id].color() {
+                    return Err(FrameIssue::Unverified);
+                }
+            }
         }
     }
     Ok(())
@@ -185,8 +266,14 @@ impl Stream {
         }
         Ok(image)
     }
-    fn activate(&self, l: &mut Link, key: &Profile, zones: &mut BTreeMap<u8, Zone>) -> Result<()> {
-        if zones.values().all(|z| z.last.color == CUSTOM) {
+    fn activate(
+        &self,
+        l: &mut Link,
+        key: &Profile,
+        zones: &mut BTreeMap<u8, Zone>,
+        staged: Option<&[u8]>,
+    ) -> Result<()> {
+        if staged.is_none() && zones.values().all(|z| z.last.color == CUSTOM) {
             return Ok(());
         }
         key.check(l, true)?;
@@ -198,7 +285,15 @@ impl Stream {
         }
         // Effect 8 selects streaming on all regions. Account for a lost
         // acknowledgement or a partial transition one region at a time.
-        let ack = l.request(self.tx, 15, 2, 6, &[0, 0, 8, 0, 0, 0]);
+        if let Some(image) = staged {
+            legacy_matrix::stage(l, self.tx, image)?;
+        }
+        let length = if legacy_matrix::find(l.pid).is_some() {
+            12
+        } else {
+            6
+        };
+        let ack = l.request(self.tx, 15, 2, length, &[0, 0, 8]);
         let mut all = true;
         for z in zones.values_mut() {
             if z.region.read(l).is_ok_and(|actual| {
@@ -217,6 +312,10 @@ impl Stream {
             ack?;
             bail!("This device did not confirm Studio mode on every zone.");
         }
+        // The custom mode echo alone cannot acknowledge a new staged image.
+        if staged.is_some() {
+            ack?;
+        }
         Ok(())
     }
     pub(super) fn update(
@@ -228,7 +327,9 @@ impl Stream {
         level: Option<Levels>,
         full: bool,
     ) -> Result<()> {
+        let staged = legacy_matrix::staged(l.pid).map(|_| image.as_slice());
         let refresh = full
+            || (staged.is_some() && self.last != image)
             || self
                 .refresh
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
@@ -238,13 +339,15 @@ impl Stream {
                 probe(l, &regions)
                     == Some(Map {
                         id: self.id,
-                        frames: true,
+                        frames: Ok(()),
                         ports: self.ports.as_ref().map(|(p, _)| *p)
                     }),
                 "Lighting layout changed"
             );
         }
-        self.activate(l, key, zones)?;
+        if staged.is_none() || refresh {
+            self.activate(l, key, zones, staged)?;
+        }
         for z in zones.values_mut() {
             let level = match &level {
                 Some(level) => level.for_port(z.saved.level)?,
@@ -260,6 +363,13 @@ impl Stream {
                     },
                 )?;
             }
+        }
+        if staged.is_some() {
+            if refresh {
+                self.last = image;
+                self.refresh = Some(Instant::now());
+            }
+            return Ok(());
         }
         if let Some((p, device)) = &self.ports {
             if refresh || self.last != image {
@@ -289,6 +399,8 @@ impl Stream {
     }
 }
 
+#[cfg(test)]
+mod legacy;
 #[cfg(test)]
 mod tests {
     use super::*;

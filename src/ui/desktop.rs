@@ -5,6 +5,8 @@ use crate::catalog::PRODUCTS;
 use eframe::emath::GuiRounding;
 
 mod language;
+#[cfg(any(test, target_os = "macos"))]
+mod mac_permissions;
 mod preferences;
 pub(crate) use preferences::DesktopStartup;
 mod tabs;
@@ -182,7 +184,7 @@ impl App {
             self.remember_location();
             self.product.close_assignment();
             self.reset_assignment_link();
-            self.product.stop_video();
+            self.product.stop_previews();
             self.product.oled.leave();
             self.page = page;
             self.desk.assignment = false;
@@ -244,7 +246,7 @@ impl App {
             opposite.push(current);
             self.product.close_assignment();
             self.reset_assignment_link();
-            self.product.stop_video();
+            self.product.stop_previews();
             self.product.oled.leave();
             self.page = location.page;
             if let Some(pos) = location.device {
@@ -686,7 +688,7 @@ impl App {
         match Screen::dedicated(pid) {
             Some(Screen::Pairing) => self.selected_profile(Target::Dock).map_or_else(
                 || {
-                    if self.online && route(self.pid).paired().is_some() {
+                    if self.online && route(self.pid).pid == pid {
                         tr("On dock")
                     } else if pid == DOCK && self.hardware.connected.contains(&pid) {
                         tr("Connected")
@@ -946,7 +948,12 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn linux_permissions(&self, ui: &mut Ui) {
+    fn linux_permission_row(
+        ui: &mut Ui,
+        pid: u16,
+        setup: String,
+        extra: Option<crate::catalog::units::access::Permission>,
+    ) {
         use crate::catalog::units::access;
         fn show_command(ui: &mut Ui, name: Option<String>, setup: String) {
             ui.horizontal_wrapped(|ui| {
@@ -976,6 +983,33 @@ impl App {
                 );
             });
         }
+        ui.push_id(pid, |ui| {
+            let label = format!("{} · 1532:{pid:04X}", PRODUCTS[&pid].name);
+            if let Some(access::Permission::WholeUsb(rule)) = extra {
+                ui.label(label);
+                caption(ui, tr("Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input."));
+                show_command(ui, None, rule);
+            } else {
+                show_command(ui, Some(label), setup);
+                if let Some(access::Permission::DpiButtons(rule)) = extra {
+                    ui.collapsing(tr("DPI button access"), |ui| {
+                        caption(ui, tr("Only needed for local playback. This also lets apps in your desktop session read keystrokes from this mouse model."));
+                        ui.push_id("dpi", |ui| show_command(ui, None, rule));
+                    });
+                }
+            }
+            if let Some(pairing) = access::pairing_commands(pid) {
+                ui.collapsing(tr("Pairing permissions"), |ui| {
+                    caption(ui, tr("Only needed to pair a device. This also lets apps in your desktop session read keystrokes and mouse input from this receiver."));
+                    ui.push_id("pairing", |ui| show_command(ui, None, pairing));
+                });
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_permissions(&self, ui: &mut Ui) {
+        use crate::catalog::units::access;
         // Receivers can also list a paired child. Only a physical USB
         // interface has a hidraw node that a udev rule can match.
         let devices = self
@@ -1006,12 +1040,12 @@ impl App {
             for (pid, unit) in devices {
                 // Cache the USB descriptor check by physical arrival. A
                 // reconnect gets its own result, even at the same port.
-                let mut direct = None;
-                if let Some(check) = access::direct_check(unit) {
+                let mut extra = None;
+                if let Some(check) = access::permission_check(unit) {
                     use std::sync::{Arc, OnceLock};
                     let key = ui.make_persistent_id(("usb-permission", unit));
                     let result = ui
-                        .data(|d| d.get_temp::<Arc<OnceLock<Option<String>>>>(key))
+                        .data(|d| d.get_temp::<Arc<OnceLock<Option<access::Permission>>>>(key))
                         .unwrap_or_else(|| {
                             let result = Arc::new(OnceLock::new());
                             let output = result.clone();
@@ -1033,27 +1067,12 @@ impl App {
                         ui.label(tr("Checking USB devices…"));
                         continue;
                     };
-                    direct.clone_from(command);
+                    extra.clone_from(command);
                 }
                 let Some(setup) = access::commands(pid) else {
                     continue;
                 };
-                ui.push_id(pid, |ui| {
-                    let label = format!("{} · 1532:{pid:04X}", PRODUCTS[&pid].name);
-                    if let Some(rule) = direct {
-                        ui.label(label);
-                        caption(ui, tr("Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input."));
-                        show_command(ui, None, rule);
-                    } else {
-                        show_command(ui, Some(label), setup);
-                    }
-                    if let Some(pairing) = access::pairing_commands(pid) {
-                        ui.collapsing(tr("Pairing permissions"), |ui| {
-                            caption(ui, tr("Only needed to pair a device. This also lets apps in your desktop session read keystrokes and mouse input from this receiver."));
-                            ui.push_id("pairing", |ui| show_command(ui, None, pairing));
-                        });
-                    }
-                });
+                Self::linux_permission_row(ui, pid, setup, extra);
             }
         });
     }
@@ -1196,6 +1215,8 @@ impl App {
                 });
                 #[cfg(target_os = "linux")]
                 self.linux_permissions(ui);
+                #[cfg(target_os = "macos")]
+                mac_permissions::show(ui);
                 card(ui, |ui| {
                     heading(ui, tr("About"));
                     ui.label(tr(
@@ -1351,6 +1372,66 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn dpi_access_is_opt_in_and_copying_it_never_copies_the_control_rule() {
+        use crate::catalog::units::access::Permission;
+        let ctx = Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.);
+        let frame = |events| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(rect(Pos2::ZERO, 0., 0., 540., 610.)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    App::linux_permission_row(
+                        ui,
+                        0x005c,
+                        "controls".into(),
+                        Some(Permission::DpiButtons("buttons".into())),
+                    )
+                },
+            )
+        };
+        let positions = |label: &str| {
+            frame(vec![])
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let click = |pos| {
+            frame(vec![Event::PointerMoved(pos)]);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::default(),
+            };
+            frame(vec![button(true)]);
+            frame(vec![button(false)]).platform_output.commands
+        };
+        assert_eq!(positions("Copy setup command").len(), 1);
+        assert!(click(positions("DPI button access")[0]).is_empty());
+        assert_eq!(positions("Only needed for local playback. This also lets apps in your desktop session read keystrokes from this mouse model.").len(), 1);
+        let copies = positions("Copy setup command");
+        assert_eq!(copies.len(), 2);
+        assert!(
+            matches!(click(copies[1]).as_slice(), [OutputCommand::CopyText(s)] if s == "buttons")
+        );
+        assert!(
+            matches!(click(copies[0]).as_slice(), [OutputCommand::CopyText(s)] if s == "controls")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn permissions_offers_each_physical_control_once_and_only_copies_the_selected_rule() {
         use crate::catalog::units::{Unit, access};
         let ctx = Context::default();
@@ -1487,10 +1568,17 @@ mod tests {
         let ctx = Context::default();
         let mut app = paired_app(&ctx, &[]);
         assert_eq!(app.card_status(DOCK), tr("On dock"));
+        app.pid = crate::model::DONGLE;
+        assert_eq!(app.card_status(DOCK), tr("Connected"));
+        assert_eq!(app.card_status(app.pid), tr("On mouse"));
+        app.pid = DOCK;
         app.online = false;
         assert_eq!(app.card_status(DOCK), tr("Connected"));
         app.hardware.connected.clear();
         assert_eq!(app.card_status(DOCK), tr("Offline"));
+        let mut saved = paired_app(&ctx, &[(Target::Dock, "Desk")]);
+        saved.online = false;
+        assert_eq!(saved.card_status(DOCK), "Desk");
     }
 
     #[test]

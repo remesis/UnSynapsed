@@ -46,12 +46,33 @@ def transport(c):
         return "Bluetooth"
     if c["wifi"] or c["hue_bridge"]:
         return "Wi-Fi" if c["wifi"] else "Local network"
-    if address.startswith("Display"):
+    # Older signed inventories printed a USB address for Raptor EDID codes.
+    if address.startswith("Display") or c["transport"] == "Monitor":
         return "Display"
     if address.startswith("Catalog"):
         return "Unknown"
     return {"Receiver": "Receiver", "Main": "USB", "PS": "PlayStation",
-            "Monitor": "USB", "Xbox": "Xbox", "USB": "USB"}[c["transport"]]
+            "Xbox": "Xbox", "USB": "USB"}[c["transport"]]
+
+
+def usb_alias(c, kind):
+    """Return a searchable USB address when the default transport label hides it."""
+    if c["transport"] == "Monitor":
+        return None  # EDID codes, even in inventories that used to print USB.
+    canonical = "1532:" + c["pid"]
+    if kind == "Display" and c["transport"] == "Main" and c["connection"].endswith(canonical):
+        return canonical
+    usb = re.match(r"USB ([0-9A-F]{4}:[0-9A-F]{4})", c["connection"])
+    if usb and usb[1] != canonical:
+        return usb[1]
+    return None
+
+
+def pairing_features(c):
+    if not c["pairing_receiver"]:
+        return []
+    # Earlier native inventories only identified mouse pairing.
+    return ["Mouse pairing", "Keyboard pairing"] if c.get("keyboard_pairing") else ["Mouse pairing"]
 
 
 def snap_tap(names, access, backend=UNREPORTED):
@@ -99,8 +120,7 @@ def route(c, model, notes):
                      "Smart Tracking", "Asymmetric cut-off", "Brightness", "Lighting effects",
                      "Smart Dimming", "Sleep after inactivity", "Low battery threshold",
                      "Battery (read only)", "HyperShift"]
-    if c["pairing_receiver"]:
-        names.append("Mouse pairing")
+    names.extend(pairing_features(c))
     if c["wifi"]:
         names += ["Wi-Fi lighting", "Gamer Room"]
     if c["hue_bridge"]:
@@ -147,6 +167,10 @@ def route(c, model, notes):
     functions = [name + (" (read only)" if name in c["read_only"] else "")
                  for name in dict.fromkeys(names)]
     result = dict(pid=pid, kind=kind, access=access, features=functions)
+    if c.get("component_ids"):
+        result["components"] = c["component_ids"]
+    if c["transport"] == "Monitor":
+        result["panel"] = c["connection"] if c["connection"].startswith("RZR") else "RZR" + pid
     if c["local_playback"]:
         result["local"] = sorted({LOCAL_INPUTS[t] for t in c["local_playback"].values()})
     if onboard and ob["paired_dial"]:
@@ -155,9 +179,8 @@ def route(c, model, notes):
         result["storage"] = True
     if c["resizable_dpi_stages"] and not c["requires_paired_id"]:
         result["resize"] = True
-    usb = re.match(r"USB ([0-9A-F]{4}:[0-9A-F]{4})", c["connection"])
-    if usb and usb[1] != "1532:" + pid:
-        result["usb"] = usb[1]
+    if usb := usb_alias(c, kind):
+        result["usb"] = usb
     if c["requires_paired_id"]:
         result["paired"] = c["requires_paired_id"]
     if c["dedicated"] and not c["requires_paired_id"]:
@@ -177,6 +200,23 @@ def route(c, model, notes):
     return result
 
 
+def extra_route(pid, shared, desc, record):
+    features = [] if shared or desc == "Identification only" else desc.split(" · ")
+    path = dict(pid=pid, kind="Shared ID" if shared else "USB",
+                features=features, access="controls" if features else "id")
+    if record is None:
+        return path
+    if record["reports"] != desc or (record["transport"] == "Shared") != shared:
+        raise ValueError(f"Conflicting release details for {pid}")
+    if record["input_test"]:
+        path.update(access="read", features=["Optional input test (read only)"])
+    elif not record["has_controls"]:
+        path["access"] = "id"
+    if record["desktop_inputs"]:
+        path["desktop"] = len(record["desktop_inputs"])
+    return path
+
+
 def load(source, platform, records, art, notes):
     doc = json.loads((source / f"{platform}.json").read_bytes())
     if doc["platform"] != platform or len(doc["models"]) != doc["products"]:
@@ -194,37 +234,45 @@ def load(source, platform, records, art, notes):
                 model["memory"]["reportedOnly"] = True
         models.append(model)
 
-    # The dashboard audit deliberately excludes legacy and ambiguous IDs.
-    # Cross-check those records against the release's own CLI descriptions.
+    # The dashboard totals exclude legacy and ambiguous IDs. Older
+    # releases describe those records only in the CLI listing.
     lines = (source / f"{platform}.txt").read_text(encoding="utf8").splitlines()
-    extras = [(r[0], r[2], r[3], r[-1]) for r in records if r[2] in ("Other", "Shared")]
+    extras = [r for r in records if r[2] in ("Other", "Shared")]
     legacy_pairs = doc.get("legacy_software_snap_tap", [])
-    legacy_ids = {pid for pid, flavor, family, _ in extras
+    legacy_ids = {pid for pid, _, flavor, family, *_ in extras
                   if flavor == "Other" and family in ("Keyboard", "Keypad", "Laptop")}
     if (not isinstance(legacy_pairs, list)
             or any(not isinstance(pid, str) or pid not in legacy_ids for pid in legacy_pairs)
             or len(set(legacy_pairs)) != len(legacy_pairs)):
         raise ValueError(f"Invalid legacy Snap Tap inventory for {platform}")
     legacy_pairs = set(legacy_pairs)
-    for pid, flavor, family, name in extras:
-        prefix = f"{pid}  {flavor:10} {family:12} {name:44} "
+    additional = {c["pid"]: c for c in doc.get("additional_connections", [])}
+    if "additional_connections" in doc and (len(additional) != len(doc["additional_connections"])
+            or set(additional) != {row[0] for row in extras}):
+        raise ValueError(f"Additional connection mismatch for {platform}")
+    for pid, model_id, flavor, family, *_, name in extras:
+        # --catalog prints the connection address first and the model ID
+        # second. Multiple USB modes can have the same model and name.
+        prefix = f"{model_id}  {flavor:10} {family:12} {name:44} "
+        record = additional.get(pid)
+        if record is not None:
+            prefix = f"{record['connection']:26}  {prefix}"
         matches = [line.split(prefix, 1)[1] for line in lines if prefix in line]
         if len(matches) != 1:
             raise ValueError(f"No unique --catalog entry for {pid}")
         desc = re.sub(r" · \d+ inputs$", "", matches[0])
         shared = flavor == "Shared"
-        features = [] if shared or desc == "Identification only" else desc.split(" · ")
-        access = "controls" if features else "id"
+        path = extra_route(pid, shared, desc, record)
         if pid in legacy_pairs:
-            features, access = snap_tap(features, access, "software")
-        path = dict(pid=pid, kind="Shared ID" if shared else "USB",
-                    features=features, access=access)
+            path["features"], path["access"] = snap_tap(
+                path["features"], path["access"], "software")
         models.append(dict(id=pid, name=name, family=family, art=pid in art,
                            extra="Shared ID" if shared else "Legacy", paths=[path]))
     pids = [p["pid"] for m in models for p in m["paths"]]
     if (len(set(pids)) != len(pids) or sorted(pids) != sorted(r[0] for r in records) or len(lines) != len(pids)
             or not set(notes) <= set(pids)):
         raise ValueError(f"Connection inventory mismatch for {platform}")
+    check_components(models, pids)
     by_pid = {p["pid"]: m for m in models for p in m["paths"]}
     for model in models:
         for path in model["paths"]:
@@ -237,6 +285,17 @@ def load(source, platform, records, art, notes):
     print(platform,
           doc["products"], "products,", len(extras), "additional IDs,", len(pids), "total connections")
     return models
+
+
+def check_components(models, pids):
+    """Search aliases cannot overlap a real connection or another model."""
+    seen = set(pids)
+    for model in models:
+        for path in model["paths"]:
+            for pid in path.get("components", []):
+                if not re.fullmatch("[0-9A-F]{4}", pid) or pid in seen:
+                    raise ValueError(f"Invalid or ambiguous USB component ID {pid}")
+                seen.add(pid)
 
 
 def export(args):

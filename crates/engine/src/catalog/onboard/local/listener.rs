@@ -180,24 +180,35 @@ impl Listener {
         }
         identity.context("Missing Control Pod input interface")
     }
+    fn available(&self) -> u16 {
+        self.sources.iter().fold(0, |mask, s| mask | s.mask)
+    }
     // A media usage can identify a click in the passive test. It cannot
     // prove the device switched to reporting a private Razer key.
+    pub(super) fn missing_key_report(&self, code: u8) -> Option<&'static str> {
+        let available = self.available();
+        if available & SPECIAL == 0 {
+            Some(
+                "This device did not expose its Razer key report. Use USB or its receiver and close other device software.",
+            )
+        } else if reports::media(code).is_some() && available & MEDIA == 0 {
+            Some("Cannot check for a second media action on this connection.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn require_vendor(&self, trigger: Trigger) -> Result<()> {
-        let available = self.sources.iter().fold(0, |mask, s| mask | s.mask);
+        let available = self.available();
         match trigger {
             Trigger::Dynamic(_) => ensure!(
                 available & DYNAMIC != 0,
                 "Could not read Switchblade keys on USB interface 1. Close other Switchblade applications and check access."
             ),
             Trigger::Special(code) => {
-                ensure!(
-                    available & SPECIAL != 0,
-                    "This device did not expose its Razer key report. Use USB or its receiver and close other device software."
-                );
-                ensure!(
-                    reports::media(code).is_none() || available & MEDIA != 0,
-                    "Cannot check for a second media action on this connection."
-                );
+                if let Some(reason) = self.missing_key_report(code) {
+                    anyhow::bail!(reason)
+                }
             }
             Trigger::Stick(_) => ensure!(
                 self.switches || available & AXES != 0,
@@ -280,8 +291,14 @@ impl Listener {
         };
         #[cfg(target_os = "macos")]
         let devices = Device::open(pid, |desc| report_ids(accepts(desc)))?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         let devices = open(pid, accepts)?;
+        #[cfg(target_os = "linux")]
+        let devices = if wanted == SPECIAL && reports::legacy_mouse(pid) {
+            super::dpi::open(pid)?
+        } else {
+            open(pid, accepts)?
+        };
         let mut sources = Vec::new();
         let mut seen = 0;
         for (device, desc) in devices {

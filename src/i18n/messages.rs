@@ -547,6 +547,9 @@ fn render_pattern(pattern: &Pattern, fields: Vec<&str>, depth: u8) -> String {
         || pattern
             .key
             .starts_with("{0}\n\nThis check reads device information only.")
+        || pattern
+            .key
+            .starts_with("{0}\n\nLinked Games → Local profiles can remap ordinary keys")
         || matches!(
             pattern.key,
             "The pad now reports {0}." | "Could not read the current setting ({0})."
@@ -699,6 +702,29 @@ pub(crate) fn notice(text: impl AsRef<str>) -> String {
 mod tests {
     use super::*;
     use crate::i18n::trf;
+
+    #[test]
+    fn profile_directory_errors_keep_the_numeric_reply_summary() {
+        Language::Japanese.activate();
+        let report = "028D · 05/8A=5 · 05/80=0 · 05/81(1)=[0]";
+        assert_eq!(
+            notice(format!("Unexpected profile count\n{report}")),
+            format!("{}\n{report}", tr("Unexpected profile count"))
+        );
+        Language::English.activate();
+    }
+
+    #[test]
+    fn dock_lighting_notices_keep_the_paired_mouse_name() {
+        let message =
+            "Wake the paired Naga V3 Pro and select its dock connection to edit lighting.";
+        for &lang in Language::ALL {
+            lang.activate();
+            assert_eq!(notice(message), tr(message));
+            assert!(notice(message).contains("Naga V3 Pro"));
+        }
+        Language::English.activate();
+    }
 
     #[test]
     fn translate_each_import_line_once_without_changing_user_text() {
@@ -943,16 +969,19 @@ mod tests {
             notice(format!("The pad now reports {reading}.")),
             trf!("The pad now reports {0}.", state)
         );
-        assert_eq!(
-            notice(
-                "Slot 2 saved rate 8000 Hz. Up to 1,000 Hz while two devices are paired to the dock."
-            ),
-            format!(
-                "{} {}",
-                trf!("Slot {0} saved rate {1} Hz.", 2, 8000),
-                tr("Up to 1,000 Hz while two devices are paired to the dock.")
-            )
-        );
+        for cap in [
+            "Up to 1,000 Hz while two devices are paired to the dock.",
+            "Up to 2,000 Hz while two devices are paired to the dock.",
+        ] {
+            assert_eq!(
+                notice(format!("Slot 2 saved rate 8000 Hz. {cap}")),
+                format!(
+                    "{} {}",
+                    trf!("Slot {0} saved rate {1} Hz.", 2, 8000),
+                    tr(cap)
+                )
+            );
+        }
         assert_eq!(
             notice("Polling change unconfirmed. The rate in profile 2 now reads 8000 Hz"),
             trf!(
@@ -1083,6 +1112,47 @@ mod tests {
     }
 
     #[test]
+    fn mac_permissions_keep_iohid_codes_and_the_name_of_the_affected_device() {
+        let exclusive =
+            "macOS refused exclusive input access. The original controls remain active.";
+        let shared = "macOS denied device access. Run without sudo and check Input Monitoring in Settings → General.";
+        let approved = "macOS denied device access. Run without sudo and reconnect the device.";
+        let post = "To send local shortcuts, request Accessibility in Settings → General.";
+        for lang in [Language::Japanese, Language::German] {
+            lang.activate();
+            for (action, code, hint) in [
+                ("Cannot open HID device", "0xE00002C1", exclusive),
+                ("IOHID feature request failed", "0xE00002E2", shared),
+                ("IOHID feature read failed", "0xE00002C1", approved),
+            ] {
+                assert_ne!(tr(hint), hint);
+                assert_eq!(
+                    notice(format!(
+                        "Tartarus Pro · Assignments saved. Local playback stopped. {action}: IOHID {code}: {hint}"
+                    )),
+                    trf!(
+                        "{0} · Assignments saved. Local playback stopped. {1}",
+                        "Tartarus Pro",
+                        format!("{}: IOHID {code}: {}", tr(action), tr(hint))
+                    )
+                );
+            }
+            assert_ne!(tr(post), post);
+            assert_eq!(
+                notice(format!(
+                    "Tartarus Pro · Assignments saved. Local playback stopped. {post}"
+                )),
+                trf!(
+                    "{0} · Assignments saved. Local playback stopped. {1}",
+                    "Tartarus Pro",
+                    tr(post)
+                )
+            );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
     fn keypad_errors_explain_missing_windows_support_in_the_selected_language() {
         let missing = "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.";
         let context = "Could not isolate the selected keypad inputs";
@@ -1134,6 +1204,29 @@ mod tests {
                     detail
                 )
             );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
+    fn windows_keypad_link_hint_preserves_individual_filter_results() {
+        let details = "Keypad and thumbstick\nRazer filter detected. Synapse can stay closed.\n\nWheel\nNo compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.\n\nThis check reads device information only. Use Test replacement to verify your selected controls.";
+        for &lang in Language::ALL {
+            lang.activate();
+            let message = notice(format!(
+                "{details}\n\nLinked Games → Local profiles can remap ordinary keys without a device filter. Review this profile first. These mappings affect all keyboards while the linked app has focus. Some games ignore software input."
+            ));
+            assert_eq!(
+                message,
+                trf!(
+                    "{0}\n\nLinked Games → Local profiles can remap ordinary keys without a device filter. Review this profile first. These mappings affect all keyboards while the linked app has focus. Some games ignore software input.",
+                    notice(details)
+                )
+            );
+            assert!(message.contains(tr("Keypad and thumbstick")));
+            assert!(message.contains(tr("Wheel")));
+            assert!(message.contains(tr("Linked Games")));
+            assert!(message.contains(tr("Local profiles")));
         }
         Language::English.activate();
     }
@@ -1251,6 +1344,42 @@ mod tests {
     }
 
     #[test]
+    fn audio_report_errors_keep_the_command_and_status_in_all_languages() {
+        let previous = Language::current();
+        for &language in Language::ALL {
+            language.activate();
+            for (message, translated) in [
+                (
+                    "Audio reply 0F/80 declares 80 data bytes, but only 54 fit",
+                    trf!(
+                        "Audio reply {0}/{1} declares {2} data bytes, but only {3} fit",
+                        "0F",
+                        "80",
+                        80,
+                        54
+                    ),
+                ),
+                (
+                    "Invalid checksum for audio reply 08/87 (transaction 1E, status 02)",
+                    trf!(
+                        "Invalid checksum for audio reply {0}/{1} (transaction {2}, status {3})",
+                        "08",
+                        "87",
+                        "1E",
+                        "02"
+                    ),
+                ),
+            ] {
+                assert_eq!(notice(message), translated, "{language:?}");
+                if language != Language::English {
+                    assert_ne!(translated, message, "{language:?}");
+                }
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn translate_readback_values_and_keep_hexadecimal_identifiers() {
         Language::Japanese.activate();
         let error =
@@ -1291,6 +1420,28 @@ mod tests {
             trf!("{0} · Account {1}", "Synapse 2", 7)
         );
         assert_eq!(notice("Logitech G HUB"), "Logitech G HUB");
+        Language::English.activate();
+    }
+
+    #[test]
+    fn linux_dpi_reports_explain_the_driver_or_the_separate_permission() {
+        let driver = "OpenRazer converts the DPI buttons to function keys. Local playback needs the original button reports.";
+        let denied = "Linux denied access to the DPI buttons. Open Settings > General > Linux device permissions and expand DPI button access.";
+        let other =
+            "Linux denied access to this mouse’s button reports. Check USB input permissions.";
+        for &language in Language::ALL {
+            language.activate();
+            for message in [driver, denied, other] {
+                let shown = notice(message);
+                assert_eq!(shown, tr(message));
+                if language != Language::English {
+                    assert_ne!(shown, message);
+                }
+            }
+            assert!(notice(driver).contains("OpenRazer"));
+            assert!(notice(denied).contains(tr("Linux device permissions")));
+            assert!(notice(denied).contains(tr("DPI button access")));
+        }
         Language::English.activate();
     }
 

@@ -16,6 +16,8 @@ mod backend;
 #[cfg(target_os = "linux")]
 #[path = "levels/linux.rs"]
 mod backend;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(super) use backend::adapter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Flow {
@@ -79,15 +81,50 @@ impl Binding {
     }
 }
 
+pub const SYSTEM_AUDIO: &str = "System audio";
+
+// USB audio endpoints without Synapse 3/4 panel metadata. They get a live
+// channel picker only and never acquire an automatic profile or a HID route.
+fn standalone_flow(pid: u16, flow: Flow) -> bool {
+    let usb = super::microphone::usb_family(pid).is_some()
+        || matches!(
+            pid,
+            0x000e | 0x002c | 0x0501 | 0x0504 | 0x0506 | 0x0507 | 0x050d | 0x0510 | 0x0522
+        );
+    usb && match flow {
+        // The Seiren and Seiren Pro manuals describe the headphone socket
+        // as a monitor only. Seiren Mini and Stargazer have no USB output.
+        Flow::Playback => !matches!(pid, 0x0503 | 0x0508 | 0x0531 | 0x0e01),
+        Flow::Capture => !(cfg!(windows) && super::microphone::supported(pid)),
+    }
+}
+
+pub fn standalone(pid: u16) -> bool {
+    standalone_flow(pid, Flow::Playback) || standalone_flow(pid, Flow::Capture)
+}
+
 pub fn binding(p: &Product, flow: Flow) -> Option<Binding> {
     if p.bluetooth
+        || p.pid == super::emote::PID
         || p.variant == "Shared"
-        || !matches!(
+        || !(matches!(
             p.family,
             "Audio" | "Speaker" | "Earbuds" | "Audio earphones" | "Microphone" | "Chair"
-        )
+        ) || (p.family == "Camera" && p.pid == 0x0e01))
     {
         return None;
+    }
+    if p.variant == "Other" {
+        return (p.pid == p.model && standalone_flow(p.pid, flow)).then_some(Binding {
+            flow,
+            tab: SYSTEM_AUDIO,
+            group: flow.label(),
+            level: match flow {
+                Flow::Capture => "Microphone Volume",
+                Flow::Playback => "Volume",
+            },
+            enable_key: Some("Enabled"),
+        });
     }
     if super::dsp::supported(p.pid) {
         let (level, toggle) = match flow {
@@ -115,10 +152,10 @@ pub fn binding(p: &Product, flow: Flow) -> Option<Binding> {
         });
     }
     let (tab, group, level) = match flow {
-        Flow::Playback if p.model == 0xf1b => ("Sound", "Playback Volume", "Playback Volume"),
         Flow::Playback => ("Sound", "Volume", "Volume"),
-        Flow::Capture if super::microphone::supported(p.pid) => return None,
-        Flow::Capture if p.model == 0xf1b => ("Sound", "Mic Volume", "Mic Volume"),
+        // On Linux a separate PipeWire/Pulse software fader can remain useful
+        // even when a USB mixer reports no writable volume or mute switch.
+        Flow::Capture if cfg!(windows) && super::microphone::supported(p.pid) => return None,
         Flow::Capture => ("Mic", "Microphone", "Microphone Volume"),
     };
     let panel = crate::panels::for_tab(p.model, tab)
@@ -498,6 +535,51 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn legacy_mixers_use_only_verified_streams_and_never_default_routing() {
+        use crate::catalog::{microphone, restore};
+        let devices = [
+            0x000e, 0x001b, 0x002c, 0x0501, 0x0502, 0x0503, 0x0504, 0x0506, 0x0507, 0x0508, 0x050d,
+            0x050f, 0x0510, 0x0511, 0x0512, 0x0514, 0x0516, 0x0522, 0x0524, 0x0531, 0x0536, 0x053d,
+            0x0544, 0x054e, 0x0552, 0x0a02, 0x0a3a, 0x0e01, 0x1507,
+        ];
+        for pid in devices {
+            let p = &PRODUCTS[&pid];
+            assert_eq!((p.model, p.variant), (pid, "Other"));
+            let input = !cfg!(windows) || !microphone::known(pid);
+            let output = !matches!(pid, 0x503 | 0x508 | 0x531 | 0xe01);
+            assert_eq!(p.tabs().contains(&SYSTEM_AUDIO), input || output);
+            assert_eq!(p.support().contains(SYSTEM_AUDIO), input || output);
+            for (flow, available) in [(Flow::Capture, input), (Flow::Playback, output)] {
+                let b = binding(p, flow);
+                assert_eq!(b.is_some(), available, "{pid:04X} {flow:?}");
+                if let Some(b) = b {
+                    assert_eq!((b.tab, b.flow, b.group), (SYSTEM_AUDIO, flow, flow.label()));
+                    assert!(b.enable_key.is_some() && !b.gain());
+                }
+            }
+            assert!(!surround::voice::supported(pid));
+            if !matches!(pid, 0x501 | 0x504 | 0x506 | 0x510) {
+                assert!(!restore::supported(pid));
+                assert!(p.interface.is_none());
+                assert_eq!(p.can_write(), microphone::supported(pid));
+                assert!(!p.tabs().contains(&"Lighting"));
+            }
+        }
+        for p in PRODUCTS.values().filter(|p| standalone(p.pid)) {
+            assert!(devices.contains(&p.pid));
+        }
+        for pid in [0x0519, 0x051b, 0x051d, 0x051f, 0x052e, 0x0f03] {
+            let p = &PRODUCTS[&pid];
+            assert_eq!(p.tabs(), ["Overview"]);
+            assert!(p.interface.is_none() && !p.has_hardware());
+            assert!(binding(p, Flow::Playback).is_none());
+            assert!(binding(p, Flow::Capture).is_none());
+        }
+        selected_channel(0x000e);
+        selected_channel(0x0524);
+    }
+
     #[test]
     fn only_exact_usb_mixer_panels_request_the_matching_direction() {
         let bindings =

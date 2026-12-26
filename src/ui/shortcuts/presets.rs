@@ -32,7 +32,7 @@ impl App {
         };
         let mut next = self.global_links().to_vec();
         let mut changed = false;
-        if let Some((usage, mods)) = keyboard::field(ui, &label, |usage, mods| {
+        if let Some((usage, mods)) = keyboard::global_field(ui, &label, |usage, mods| {
             Chord { usage, mods }.valid() && crate::catalog::onboard::local::supports_key(usage)
         }) {
             let chord = Chord { usage, mods };

@@ -72,6 +72,10 @@ pub struct DockLight {
 }
 
 impl DockLight {
+    pub fn matches_inventory(self, slots: Option<crate::pairing::Inventory>) -> bool {
+        slots == Some(self.inventory)
+    }
+
     const CHANGED: &str =
         "Dock lighting changed during selection. Refresh the dock before continuing.";
     const PAIRING: &str = "Receiver pairings changed. Check the receiver again.";
@@ -84,8 +88,8 @@ impl DockLight {
         let inventory = crate::pairing::Inventory::read(link)?;
         ensure!(inventory.known(), Self::PAIRING);
         ensure!(
-            !inventory.devices().any(|d| d.pid == DONGLE),
-            "Use the Naga dock lighting page while Naga is paired"
+            inventory.standalone_dock(),
+            "Wake the paired Naga V3 Pro and select its dock connection to edit lighting."
         );
         let (level, brightness) = link.brightness_sample(DOCK_ZONE, 1)?;
         let bytes = link.effect_report(DOCK_ZONE, 1)?;
@@ -135,7 +139,14 @@ impl DockLight {
 
 impl Link {
     /// Independent stored dock scene; never borrow a Naga profile or slot.
-    pub fn standalone_dock_light(&mut self, edit: Option<(DockLight, Light)>) -> Result<DockLight> {
+    /// Synapse product 241 registers dock region 15. Its quick-effect
+    /// encoder maps breathing to 0/1/2 colors and wave speeds 1/3/5 to
+    /// 75/40/15. The stored profile and zone also match the #42 trace.
+    pub fn standalone_dock_light(
+        &mut self,
+        edit: Option<(DockLight, Light)>,
+        permitted: impl Fn() -> bool,
+    ) -> Result<DockLight> {
         let mut current = DockLight::read(self)?;
         let Some((expected, next)) = edit else {
             return Ok(current);
@@ -146,16 +157,25 @@ impl Link {
             matches!(next.effect, 1..=4 | 6) && next.level <= 100 && (1..=3).contains(&next.speed),
             "Invalid lighting setting"
         );
+        let allowed = || -> Result<()> {
+            ensure!(
+                permitted(),
+                "Manage device lighting is off in Settings → UnSynapsed."
+            );
+            Ok(())
+        };
         if !next.matches_effect(&current.light) {
             let data = effect_data(1, DOCK_ZONE, next);
+            allowed()?;
             current = current.write(self, cmd::EFFECT, &data, |seen| {
                 seen.brightness == current.brightness
                     && next.matches_effect(&seen.light)
-                    && (next.effect != 4 || seen.effect[..3] == data[2..5])
+                    && seen.effect[..3] == data[2..5]
             })?;
         }
         if next.brightness() != current.light.brightness() {
             let level = ((u16::from(next.brightness()) * 255 + 50) / 100) as u8;
+            allowed()?;
             current = current.write(self, cmd::BRIGHTNESS, &[1, DOCK_ZONE, level], |seen| {
                 seen.brightness == level && seen.effect == current.effect
             })?;
@@ -457,6 +477,11 @@ mod tests {
         Brightness,
         Speed,
         WrongSelector,
+        ShortBrightness,
+        LongEffect,
+        Unpaired,
+        MouseAsleep,
+        UnknownSlot,
         PairKeyboard,
         PairNaga,
         SleepingNaga,
@@ -464,6 +489,7 @@ mod tests {
     #[derive(Default)]
     struct DockRig {
         writes: RefCell<Vec<u8>>,
+        payloads: RefCell<Vec<Vec<u8>>>,
         fault: Cell<Option<(usize, Fault)>>,
     }
     struct Standalone(Box<dyn Transport>, Rc<DockRig>);
@@ -478,6 +504,10 @@ mod tests {
             self.0.send(packet)?;
             if packet[7] < 128 {
                 self.1.writes.borrow_mut().push(packet[7]);
+                self.1
+                    .payloads
+                    .borrow_mut()
+                    .push(packet[8..8 + usize::from(packet[5])].to_vec());
                 if matches!(self.1.fault.get(), Some((_, Fault::LostAck))) {
                     bail!("Simulated lost acknowledgement");
                 }
@@ -495,17 +525,27 @@ mod tests {
             match reply[7] {
                 0xbf => {
                     reply[5] = 7;
-                    let row = match fault {
-                        Some(Fault::PairKeyboard) => [1, 2, 92],
+                    let mouse = match fault {
+                        Some(Fault::MouseAsleep) => [0, 0, 0xe3],
+                        Some(Fault::Unpaired) => [0, 255, 255],
                         Some(Fault::PairNaga) => [1, 0, 232],
                         Some(Fault::SleepingNaga) => [0, 0, 232],
+                        _ => [1, 0, 0xe3],
+                    };
+                    let other = match fault {
+                        Some(Fault::PairKeyboard) => [1, 2, 0x90],
+                        Some(Fault::UnknownSlot) => [1, 2, 0xff],
                         _ => [0, 255, 255],
                     };
-                    reply[8..15].copy_from_slice(&[2, row[0], row[1], row[2], 0, 255, 255]);
+                    reply[8] = 2;
+                    reply[9..12].copy_from_slice(&mouse);
+                    reply[12..15].copy_from_slice(&other);
                 }
                 0x84 if matches!(fault, Some(Fault::Brightness)) => reply[10] = 99,
                 0x82 if matches!(fault, Some(Fault::Speed)) => reply[12] = 40,
                 0x82 if matches!(fault, Some(Fault::WrongSelector)) => reply[8] = 2,
+                0x82 if matches!(fault, Some(Fault::LongEffect)) => reply[5] = 13,
+                0x84 if matches!(fault, Some(Fault::ShortBrightness)) => reply[5] = 2,
                 _ => return Ok(reply),
             }
             reply[88] = reply[2..88].iter().fold(0, |sum, byte| sum ^ byte);
@@ -523,24 +563,49 @@ mod tests {
     #[test]
     fn standalone_dock_rejects_stale_edits_even_when_display_values_match() -> Result<()> {
         let (mut link, rig) = standalone()?;
-        let before = link.standalone_dock_light(None)?;
+        let before = link.standalone_dock_light(None, || true)?;
         let next = Light {
             level: 80,
             ..before.light
         };
-        for change in [Fault::Brightness, Fault::Speed, Fault::PairKeyboard] {
+        for change in [
+            Fault::Brightness,
+            Fault::Speed,
+            Fault::PairKeyboard,
+            Fault::MouseAsleep,
+            Fault::Unpaired,
+        ] {
             rig.fault.set(Some((0, change)));
-            assert_eq!(link.standalone_dock_light(None)?.light, before.light);
-            assert!(link.standalone_dock_light(Some((before, next))).is_err());
+            assert_eq!(
+                link.standalone_dock_light(None, || true)?.light,
+                before.light
+            );
+            assert!(
+                link.standalone_dock_light(Some((before, next)), || true)
+                    .is_err()
+            );
         }
-        for change in [Fault::PairNaga, Fault::SleepingNaga, Fault::WrongSelector] {
+        for change in [
+            Fault::PairNaga,
+            Fault::SleepingNaga,
+            Fault::WrongSelector,
+            Fault::ShortBrightness,
+            Fault::LongEffect,
+            Fault::UnknownSlot,
+        ] {
             rig.fault.set(Some((0, change)));
-            assert!(link.standalone_dock_light(None).is_err());
-            assert!(link.standalone_dock_light(Some((before, next))).is_err());
+            assert!(link.standalone_dock_light(None, || true).is_err());
+            assert!(
+                link.standalone_dock_light(Some((before, next)), || true)
+                    .is_err()
+            );
         }
         link.pid = DONGLE;
         rig.fault.set(None);
-        assert!(link.standalone_dock_light(Some((before, next))).is_err());
+        assert!(
+            link.standalone_dock_light(Some((before, next)), || true)
+                .is_err()
+        );
         assert!(rig.writes.borrow().is_empty());
         Ok(())
     }
@@ -548,7 +613,7 @@ mod tests {
     #[test]
     fn standalone_dock_preserves_wave_timing_on_a_brightness_edit() -> Result<()> {
         let (mut link, rig) = standalone()?;
-        let before = link.standalone_dock_light(None)?;
+        let before = link.standalone_dock_light(None, || true)?;
         let next = Light {
             level: 80,
             ..before.light
@@ -558,18 +623,86 @@ mod tests {
             Light { speed: 0, ..next },
             Light { level: 101, ..next },
         ] {
-            assert!(link.standalone_dock_light(Some((before, invalid))).is_err());
+            assert!(
+                link.standalone_dock_light(Some((before, invalid)), || true)
+                    .is_err()
+            );
         }
         assert_eq!(
-            link.standalone_dock_light(Some((before, before.light)))?,
+            link.standalone_dock_light(Some((before, before.light)), || true)?,
             before
         );
         assert!(rig.writes.borrow().is_empty());
-        let after = link.standalone_dock_light(Some((before, next)))?;
+        let after = link.standalone_dock_light(Some((before, next)), || true)?;
         assert_eq!(after.light, next);
         assert_eq!(after.effect[2], 45);
         assert_eq!(after.brightness, 204);
         assert_eq!(*rig.writes.borrow(), [4]);
+        assert_eq!(*rig.payloads.borrow(), [vec![1, 15, 204]]);
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_dock_stored_effects_use_the_base_and_one_zone() -> Result<()> {
+        for (effect, random, speed, data) in [
+            (1, false, 2, vec![1, 15, 1, 0, 0, 1, 10, 20, 30]),
+            (2, true, 2, vec![1, 15, 2, 0, 0, 0]),
+            (2, false, 2, vec![1, 15, 2, 1, 0, 1, 10, 20, 30]),
+            (3, false, 2, vec![1, 15, 3, 0, 0, 0]),
+            (4, false, 1, vec![1, 15, 4, 2, 75, 0]),
+            (4, false, 2, vec![1, 15, 4, 2, 40, 0]),
+            (4, false, 3, vec![1, 15, 4, 2, 15, 0]),
+            (6, false, 2, vec![1, 15, 2, 2, 0, 2, 10, 20, 30, 40, 50, 60]),
+        ] {
+            let (mut link, rig) = standalone()?;
+            let before = link.standalone_dock_light(None, || false)?;
+            let next = Light {
+                effect,
+                random,
+                speed,
+                reverse: true,
+                rgb: [10, 20, 30],
+                alt: [40, 50, 60],
+                ..before.light
+            };
+            let after = link.standalone_dock_light(Some((before, next)), || true)?;
+            assert!(next.matches_device(&after.light));
+            assert_eq!(*rig.writes.borrow(), [2]);
+            assert_eq!(*rig.payloads.borrow(), [data]);
+            assert_eq!(link.standalone_dock_light(None, || false)?, after);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_dock_stops_on_lighting_opt_out_or_a_radio_change() -> Result<()> {
+        let (mut link, rig) = standalone()?;
+        let before = link.standalone_dock_light(None, || false)?;
+        let next = Light {
+            effect: 1,
+            level: 80,
+            ..before.light
+        };
+        assert!(
+            link.standalone_dock_light(Some((before, next)), || false)
+                .is_err()
+        );
+        assert!(rig.writes.borrow().is_empty());
+        let result =
+            link.standalone_dock_light(Some((before, next)), || rig.writes.borrow().is_empty());
+        assert!(result.is_err());
+        assert_eq!(*rig.writes.borrow(), [2]);
+        let after = link.standalone_dock_light(None, || false)?;
+        assert!(next.matches_effect(&after.light));
+        assert_eq!(after.brightness, before.brightness);
+        rig.fault.set(Some((1, Fault::Unpaired)));
+        assert!(
+            link.standalone_dock_light(Some((after, next)), || true)
+                .is_err()
+        );
+        let refreshed = link.standalone_dock_light(None, || false)?;
+        assert_eq!(refreshed.light, after.light);
+        assert_eq!(*rig.writes.borrow(), [2]);
         Ok(())
     }
 
@@ -580,17 +713,19 @@ mod tests {
             Fault::WrongSelector,
             Fault::PairKeyboard,
             Fault::PairNaga,
+            Fault::MouseAsleep,
+            Fault::Unpaired,
             Fault::LostAck,
         ] {
             let (mut link, rig) = standalone()?;
-            let before = link.standalone_dock_light(None)?;
+            let before = link.standalone_dock_light(None, || true)?;
             let next = Light {
                 effect: 1,
                 level: 80,
                 ..before.light
             };
             rig.fault.set(Some((1, change)));
-            let result = link.standalone_dock_light(Some((before, next)));
+            let result = link.standalone_dock_light(Some((before, next)), || true);
             if matches!(change, Fault::LostAck) {
                 assert!(next.matches_device(&result?.light));
                 assert_eq!(*rig.writes.borrow(), [2, 4]);
@@ -600,13 +735,16 @@ mod tests {
             }
         }
         let (mut link, rig) = standalone()?;
-        let before = link.standalone_dock_light(None)?;
+        let before = link.standalone_dock_light(None, || true)?;
         rig.fault.set(Some((1, Fault::PairKeyboard)));
         let next = Light {
             level: 80,
             ..before.light
         };
-        assert!(link.standalone_dock_light(Some((before, next))).is_err());
+        assert!(
+            link.standalone_dock_light(Some((before, next)), || true)
+                .is_err()
+        );
         assert_eq!(*rig.writes.borrow(), [4]);
         Ok(())
     }

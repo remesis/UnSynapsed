@@ -86,7 +86,7 @@ pub(super) fn run_mixer(command: &mut Command) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn adapter(card: u32) -> Option<(u16, String)> {
+pub(in crate::catalog) fn adapter(card: u32) -> Option<(u16, String)> {
     let path = Path::new("/sys/class/sound")
         .join(format!("card{card}/device"))
         .canonicalize()

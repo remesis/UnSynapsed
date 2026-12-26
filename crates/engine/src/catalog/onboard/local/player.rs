@@ -362,6 +362,9 @@ struct Voice {
     press_held: Vec<Key>,
     origin: Option<crate::pointer::Geometry>,
     running: bool,
+    // A delay can advance the cursor before a held shortcut sends anything.
+    // Keep this through repeated iterations until the voice is released.
+    dispatched: bool,
     index: usize,
     remaining: u8,
     cancel_on_switch: bool,
@@ -388,20 +391,23 @@ impl<S: Sink> Player<S> {
         }
     }
     fn change(&mut self, i: usize, key: Key, down: bool) -> Result<()> {
+        let voice = &mut self.voices[i];
         if key.pulse() {
             if down {
                 self.sink.send(key, true)?;
+                voice.dispatched = true;
             }
             return Ok(());
         }
         let count = self.owners.entry(key).or_default();
-        let held = &mut self.voices[i].held;
+        let held = &mut voice.held;
         if down {
             if held.contains(&key) {
                 return Ok(());
             }
             if *count == 0 {
-                self.sink.send(key, true)?
+                self.sink.send(key, true)?;
+                voice.dispatched = true;
             }
             *count += 1;
             held.push(key);
@@ -729,6 +735,7 @@ impl<S: Sink> Player<S> {
                 Step::Switch(_) | Step::Audio(_) | Step::Text(_) => {
                     ensure!(v.held.is_empty(), "Release all keys before desktop actions");
                     desktop(&steps[v.index - 1])?;
+                    v.dispatched = true;
                     // Return to the foreground/cancellation checks between rows.
                     if cfg!(target_os = "linux") {
                         v.due = Some(Instant::now() + Duration::from_millis(100));
@@ -770,6 +777,16 @@ fn random_delay(min: u32, max: u32) -> Result<Duration> {
 }
 
 impl<S: Sink> Player<S> {
+    // Finish the worker before returning even when it stopped mid-tick.
+    // Drop remains a last resort for unwinding. A failed release must
+    // never be converted into a normal focus or cancellation result.
+    fn run_checked<T>(mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let result = run(&mut self);
+        self.release_all()
+            .context("Could not release all keys or buttons after playback.")?;
+        result
+    }
+
     pub(super) fn release_all(&mut self) -> Result<()> {
         // The last owner releases shared keys. Continue even when sending
         // one release fails, so a failing button cannot strand a modifier.

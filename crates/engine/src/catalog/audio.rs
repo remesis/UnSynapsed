@@ -10,8 +10,10 @@ pub(super) mod firmware;
 #[path = "modern_audio/mod.rs"]
 mod modern;
 #[cfg(test)]
+mod noa;
+#[cfg(test)]
 pub(super) mod nommo;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 use anyhow::Context;
 use anyhow::{Result, ensure};
 pub(super) use modern::{
@@ -164,6 +166,9 @@ impl Layout {
                 // Kitty V3's lighting uses the saved all-region selector.
                 Protocol::Kitty => {
                     super::sound::cosplay::allowed(packet)
+                        || (cfg!(any(windows, test))
+                            && matches!(packet[5..9], [1, 15, 0x90, 0] | [1, 15, 0x10, 0..=1])
+                            && packet[9..88].iter().all(|&b| b == 0))
                         || (matches!(packet[5..11], [3, 15, 0x84, 1, 0, 0] | [3, 15, 4, 1, 0, _])
                             && packet[11..88].iter().all(|&b| b == 0))
                 }
@@ -238,32 +243,94 @@ impl Layout {
         Ok(wire)
     }
 
-    fn speaker_report(self) -> bool {
-        matches!(
-            self.pid,
-            0x532 | 0x548 | 0x5a3 | 0x54a | 0x55a | 0x55c | 0x55e
-        )
+    fn noa(self) -> bool {
+        matches!(self.pid, 0x532 | 0x548 | 0x5a3 | 0x54a)
     }
 
-    fn receive(self, mut read: impl FnMut(&mut [u8]) -> Result<usize>) -> Result<[u8; 90]> {
-        // Noa polls the input up to ten times at 5 ms intervals. Only an
-        // empty response is pending here. Never send a second SET or treat
-        // partial data as an acknowledgement.
-        let mut remaining = 9;
-        loop {
+    fn speaker_report(self) -> bool {
+        self.noa() || v2::supported(self.pid)
+    }
+
+    fn speaker_tx(self, tx: u8) -> bool {
+        if self.noa() { tx < 31 } else { tx == 31 }
+    }
+
+    // Synapse's rzDevice25Noa, NoaT2ECR and NoaT3 use the 2.5 counter
+    // 0..=30 per connection. 0x1f is the logical address in the catalog,
+    // never a Noa wire transaction. Neither ID enters the XOR (body[2..]).
+    fn request(self, packet: &[u8; 90], last: &mut Option<[u8; 3]>) -> Result<[u8; 91]> {
+        let mut wire = self.encode(packet)?;
+        if self.noa() {
+            wire[2] = last.map_or(0, |[tx, ..]| (tx + 1) % 31);
+        }
+        if self.speaker_report() {
+            *last = Some([wire[2], wire[7], wire[8]]);
+        }
+        Ok(wire)
+    }
+
+    // A Nommo V2 Pro can return an unfinished report with a stale XOR
+    // (#38). Discard it and poll again. Never repair the checksum or
+    // interpret any of its payload as data or an acknowledgement.
+    fn pending(self, wire: &[u8]) -> bool {
+        if !self.speaker_report() {
+            return false;
+        }
+        if wire.is_empty() || wire == [self.id] {
+            return true;
+        }
+        if self.pid != v2::PRO && !self.noa() {
+            return false;
+        }
+        let body = match wire {
+            [id, body @ ..]
+                if *id == self.id && (self.size - 1..=self.size).contains(&wire.len()) =>
+            {
+                body
+            }
+            [.., 0] if wire.len() == self.size - 1 => wire,
+            _ => return false,
+        };
+        matches!(body, [0 | 1, tx, 0, 0, 0, 0..=80, ..] if self.speaker_tx(*tx))
+    }
+
+    fn receive(
+        self,
+        expected: Option<[u8; 3]>,
+        mut read: impl FnMut(&mut [u8]) -> Result<usize>,
+    ) -> Result<[u8; 90]> {
+        // Noa polls the input up to ten times at 5 ms intervals. Never
+        // send a second SET or treat partial data as an acknowledgement.
+        for attempt in 0..10 {
+            if attempt != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             let mut wire = [0; 91];
             wire[0] = self.id;
             let bytes = &mut wire[..self.size];
             let n = read(bytes)?;
             ensure!(n <= bytes.len(), "Oversized audio response ({n} bytes)");
             let reply = &bytes[..n];
-            if remaining == 0 || !self.speaker_report() || !(reply.is_empty() || reply == [self.id])
-            {
-                return self.decode(reply);
+            if self.pending(reply) {
+                continue;
             }
-            remaining -= 1;
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut packet = self.decode(reply)?;
+            if !self.noa() {
+                return Ok(packet);
+            }
+            // A previous report can still be readable, even for the same
+            // opcode. Only translate a checked, matching reply.
+            if expected == Some([packet[1], packet[6], packet[7]]) {
+                packet[1] = 0x1f;
+                return Ok(packet);
+            }
         }
+        let Some([tx, class, op]) = expected else {
+            anyhow::bail!("Wrong audio report")
+        };
+        anyhow::bail!(
+            "No matching reply to {tx:02X} {class:02X}/{op:02X}. Wake the device and close other controllers"
+        )
     }
 
     fn decode(self, wire: &[u8]) -> Result<[u8; 90]> {
@@ -285,7 +352,7 @@ impl Layout {
         } else {
             ensure!(
                 short
-                    && (matches!(wire, [1..=5, 0x1f, 0, 0, 0, .., 0])
+                    && (matches!(wire, [1..=5, tx, 0, 0, 0, .., 0] if self.speaker_tx(*tx))
                         || (self.pid == v2::X
                             && matches!(
                                 wire,
@@ -301,8 +368,20 @@ impl Layout {
         // replies only. Outgoing reports always start the XOR at byte 2.
         let includes_tx = self.pid == 0x55a && body[1] == 0x1f && body[end] == (checksum ^ body[1]);
         ensure!(
-            8 + usize::from(body[5]) <= end && (body[end] == checksum || includes_tx),
-            "Invalid audio report size or checksum"
+            8 + usize::from(body[5]) <= end,
+            "Audio reply {:02X}/{:02X} declares {} data bytes, but only {} fit",
+            body[6],
+            body[7],
+            body[5],
+            end - 8
+        );
+        ensure!(
+            body[end] == checksum || includes_tx,
+            "Invalid checksum for audio reply {:02X}/{:02X} (transaction {:02X}, status {:02X})",
+            body[6],
+            body[7],
+            body[1],
+            body[0]
         );
         // Normalize only after checking the original wire checksum.
         let mut packet = [0; 90];
@@ -314,6 +393,7 @@ impl Layout {
 
 struct Feature {
     layout: Layout,
+    last: Option<[u8; 3]>,
     #[cfg(target_os = "macos")]
     device: crate::mac::Audio,
     #[cfg(not(target_os = "macos"))]
@@ -358,6 +438,44 @@ fn collection_present(
     Ok(false)
 }
 
+// Only count distinct device paths after matching the interface, usage
+// and physical unit. A repeated listing of the same settings path is
+// harmless. Two different receivers must never be resolved by list order.
+#[cfg(not(target_os = "macos"))]
+fn unambiguous_path<'a>(
+    pid: u16,
+    first: &[u8],
+    mut others: impl Iterator<Item = &'a [u8]>,
+) -> bool {
+    let repeated = cfg!(target_os = "linux") || modern::output_usage(pid).is_some();
+    !first.is_empty() && others.all(|path| repeated && first == path)
+}
+
+// The 053A / 053C USB dumps in openrazer/openrazer#2009 and #2314
+// show one HID interface with 64-byte IN and OUT endpoints. A separate
+// media collection may share it. Inspect report sizes before sending
+// anything, without choosing between distinct compatible receivers.
+#[cfg(any(not(target_os = "macos"), test))]
+fn mabel_endpoint<'a, T, D>(
+    paths: impl Iterator<Item = (&'a [u8], D)>,
+    mut inspect: impl FnMut(D) -> Result<(T, Vec<u8>)>,
+) -> Result<T> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut found = None;
+    for (path, entry) in paths {
+        ensure!(!path.is_empty(), "Missing USB control interface");
+        if !seen.insert(path) {
+            continue;
+        }
+        let (device, descriptor) = inspect(entry)?;
+        if super::sound::wired::mabel_reports(&descriptor)? {
+            ensure!(found.is_none(), "Ambiguous USB control interface");
+            found = Some(device);
+        }
+    }
+    found.context("Missing USB control interface")
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
@@ -372,16 +490,36 @@ pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
         same_device(d) && control_collection(pid, (d.usage_page(), d.usage()))
     };
     let mut choices = api.device_list().filter(|d| matches(d));
+    if matches!(pid, 0x53a | 0x53c) {
+        ensure!(interface == 3, "Wrong USB headset interface");
+        return mabel_endpoint(choices.map(|d| (d.path().to_bytes(), d)), |d| {
+            let device = crate::catalog::units::open_hid(d, &api)
+                .context("Cannot open USB control interface")?;
+            let opened = device.get_device_info()?;
+            ensure!(
+                opened.path() == d.path() && same_device(&opened),
+                "The USB audio device changed. Refresh the device list."
+            );
+            let mut data = vec![0; hidapi::MAX_REPORT_DESCRIPTOR_SIZE];
+            let n = device.get_report_descriptor(&mut data)?;
+            data.truncate(n);
+            Ok((device, data))
+        });
+    }
     let d = choices.next().context("Missing USB control interface")?;
     ensure!(
-        choices.all(|other| cfg!(target_os = "linux") && other.path() == d.path()),
+        unambiguous_path(
+            pid,
+            d.path().to_bytes(),
+            choices.map(|other| other.path().to_bytes())
+        ),
         "Ambiguous USB control interface"
     );
     let device =
         crate::catalog::units::open_hid(d, &api).context("Cannot open USB control interface")?;
-    let verify = super::sound::wired::registered(pid) || v2::supported(pid);
-    #[cfg(windows)]
-    let verify = verify || modern::output_usage(pid).is_some();
+    let verify = super::sound::wired::registered(pid)
+        || v2::supported(pid)
+        || modern::output_usage(pid).is_some();
     if verify {
         let opened = device.get_device_info()?;
         ensure!(
@@ -410,7 +548,11 @@ pub(super) fn open(pid: u16, layout: Layout) -> Result<Box<dyn Transport>> {
     };
     #[cfg(not(target_os = "macos"))]
     let device = open_usb(pid, layout.interface)?;
-    Ok(Box::new(Feature { layout, device }))
+    Ok(Box::new(Feature {
+        layout,
+        last: None,
+        device,
+    }))
 }
 
 impl Feature {
@@ -447,7 +589,7 @@ fn single_chair(payload: &[u8]) -> bool {
 
 impl Transport for Feature {
     fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
-        let wire = self.layout.encode(packet)?;
+        let wire = self.layout.request(packet, &mut self.last)?;
         if matches!(self.layout.protocol, Protocol::Marci) && packet[7] < 128 {
             let mut query = [0; 90];
             query[1] = 31;
@@ -458,7 +600,7 @@ impl Transport for Feature {
         self.transmit(&wire)
     }
     fn recv(&mut self) -> Result<[u8; 90]> {
-        self.layout.receive(|bytes| {
+        self.layout.receive(self.last, |bytes| {
             #[cfg(target_os = "macos")]
             let n = self.device.recv_feature(bytes)?;
             #[cfg(not(target_os = "macos"))]
@@ -471,6 +613,44 @@ impl Transport for Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn barracuda_selects_one_bidirectional_report_without_choosing_by_order() -> Result<()> {
+        // Report 01 includes the ID and 63 data bytes. The consumer
+        // collection has an input only, and may be listed first.
+        let control = [0x85, 1, 0x75, 8, 0x95, 63, 0x81, 2, 0x91, 2];
+        let media = [0x85, 2, 0x75, 8, 0x95, 2, 0x81, 2];
+        let inspect = |id| {
+            Ok((
+                id,
+                if id == 0 {
+                    media.to_vec()
+                } else {
+                    control.to_vec()
+                },
+            ))
+        };
+        let a = (b"a".as_slice(), 1);
+        let b = (b"b".as_slice(), 2);
+        let c = (b"c".as_slice(), 0);
+        for paths in [[c, a, a], [a, c, a]] {
+            assert_eq!(mabel_endpoint(paths.into_iter(), inspect)?, 1);
+        }
+        for paths in [[a, b], [b, a], [c, c], [(b"".as_slice(), 1), a]] {
+            assert!(mabel_endpoint(paths.into_iter(), inspect).is_err());
+        }
+        for n in 0..control.len() {
+            assert!(mabel_endpoint([a].into_iter(), |_| Ok((1, control[..n].to_vec()))).is_err());
+        }
+        for (index, value) in [(1, 2), (5, 62), (5, 64), (6, 0x91), (8, 0x81)] {
+            let mut bad = control;
+            bad[index] = value;
+            assert!(mabel_endpoint([a].into_iter(), |_| Ok((1, bad.to_vec()))).is_err());
+        }
+        let partial = [0x85, 1, 0x75, 1, 0x96, 0xf7, 1, 0x81, 2, 0x91, 2];
+        assert!(mabel_endpoint([a].into_iter(), |_| Ok((1, partial.to_vec()))).is_err());
+        Ok(())
+    }
 
     #[cfg(not(target_os = "macos"))]
     #[test]
@@ -527,6 +707,29 @@ mod tests {
             let expected = if pid == 0x568 { 0xff00 } else { 0xff14 };
             let matching = usages.into_iter().filter(|&u| control_collection(pid, u));
             assert!(matching.eq([(expected, 1)]), "{pid:04x}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn blackshark_xbox_keeps_one_settings_path_and_rejects_multiple_units() {
+        // Synapse 2638 selects AudioValkyrie (USB) or AudioValkyrieDongle
+        // (PC receiver) on interface 5. The Xbox and BLE IDs are separate.
+        for pid in [0xa4e, 0xa55] {
+            let l = layout(pid).unwrap();
+            assert_eq!((l.interface, l.id, l.size), (5, 2, 64));
+            assert_eq!(modern::modern_receiver(pid), pid == 0xa55);
+            assert_eq!(modern::output_usage(pid), Some((0xff14, 1)));
+            let first = b"interface-5-settings".as_slice();
+            let other = b"second-unit-settings".as_slice();
+            assert!(unambiguous_path(pid, first, std::iter::empty()));
+            assert!(unambiguous_path(pid, first, [first, first].into_iter()));
+            assert!(!unambiguous_path(pid, first, [first, other].into_iter()));
+            assert!(!unambiguous_path(pid, other, [first].into_iter()));
+            assert!(!unambiguous_path(pid, &[], std::iter::empty()));
+        }
+        for pid in [0xa4d, 0xa4f] {
+            assert!(layout(pid).is_none());
         }
     }
 
@@ -680,7 +883,8 @@ mod tests {
                 assert_eq!(
                     l.encode(&packet(frame)).is_ok(),
                     matches!(pid, 0x570 | 0x5a2 | 0xf66)
-                        || (pid == v2::V2 && matches!(frame[2], 0x82 | 0x84))
+                        || (v2::lighting(pid) && matches!(frame[2], 0x82 | 0x84))
+                        || (pid == v2::PRO && frame[2] == 2)
                 );
             }
             let bank = u8::from(pid == 0x548);
@@ -834,6 +1038,30 @@ mod tests {
     }
 
     #[test]
+    fn kitty_owner_uses_report_seven_and_a_single_boolean() {
+        let kitty = layout(0x5b6).unwrap();
+        for (op, value, valid) in [
+            (144, 0, true),
+            (16, 1, true),
+            (16, 0, true),
+            (16, 2, false),
+            (144, 1, false),
+        ] {
+            let mut p = [0; 90];
+            p[1] = 31;
+            p[5..9].copy_from_slice(&[1, 15, op, value]);
+            let frame = kitty.encode(&p);
+            assert_eq!(frame.is_ok(), valid);
+            if let Ok(frame) = frame {
+                assert_eq!(frame[..10], [7, 0, 31, 0, 0, 0, 1, 15, op, value]);
+                assert_eq!(frame[62], 1 ^ 15 ^ op ^ value);
+            }
+            p[9] = 1;
+            assert!(kitty.encode(&p).is_err());
+        }
+    }
+
+    #[test]
     fn kitty_v3_has_brightness_but_no_wireless_or_power_commands() {
         let kitty = layout(0x5b6).unwrap();
         let mut packet = [0; 90];
@@ -947,17 +1175,17 @@ mod tests {
     }
 
     #[test]
-    fn speaker_polls_only_empty_reads_and_never_pads_partial_data() {
+    fn speaker_polls_empty_reads_and_never_pads_partial_data() {
         let l = layout(0x548).unwrap();
         let mut calls = 0;
-        let response = l.receive(|bytes| {
+        let response = l.receive(Some([6, 8, 0x91]), |bytes| {
             calls += 1;
             assert_eq!(bytes[0], 8);
             if calls == 1 {
                 bytes.fill(0xff);
                 return Ok(0);
             }
-            bytes[1..11].copy_from_slice(&[2, 31, 0, 0, 0, 2, 8, 0x91, 1, 1]);
+            bytes[1..11].copy_from_slice(&[2, 6, 0, 0, 0, 2, 8, 0x91, 1, 1]);
             bytes[63] = 2 ^ 8 ^ 0x91;
             Ok(64)
         });
@@ -966,7 +1194,7 @@ mod tests {
         for size in [9, 63, 66] {
             let mut calls = 0;
             assert!(
-                l.receive(|_| {
+                l.receive(Some([6, 8, 0x91]), |_| {
                     calls += 1;
                     Ok(size)
                 })
@@ -987,7 +1215,7 @@ mod tests {
             (0x92, 0, 1), // Night mode
         ] {
             let mut wire = [0; 65];
-            wire[..11].copy_from_slice(&[8, 2, 31, 0, 0, 0, 2, 8, op, bank, value]);
+            wire[..11].copy_from_slice(&[8, 2, 0, 0, 0, 0, 2, 8, op, bank, value]);
             wire[63] = 2 ^ 8 ^ op ^ bank ^ value;
             let full = l.decode(&wire).unwrap();
             assert_eq!(&full[8..10], &[bank, value]);
@@ -1002,7 +1230,7 @@ mod tests {
             assert!(l.decode(&wire[1..]).is_err());
             assert!(l.decode(&wire[..64]).is_err());
             wire[10] ^= 1;
-            wire[2] = 0;
+            wire[2] = 31;
             assert!(l.decode(&wire[1..]).is_err());
         }
     }

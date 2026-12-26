@@ -62,6 +62,27 @@ fn expected(request: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn firmware_check_sends_only_the_version_request_and_validates_all_three_bytes() {
+    let expected = [UPGRADE, &VERSION_REQUEST, &CLOSE].concat();
+    let mut port = serial();
+    port.incoming.extend(REPLY);
+    assert_eq!(firmware(&mut port, 2).unwrap(), [0, 2, 21]);
+    assert_eq!(port.sent, expected);
+    for fill in [0, 255] {
+        let mut port = serial();
+        let mut invalid = REPLY;
+        invalid[5..8].fill(fill);
+        port.incoming.extend(invalid);
+        assert!(firmware(&mut port, 2).is_err());
+        assert_eq!(port.sent, expected);
+    }
+    let mut port = serial();
+    port.incoming.extend(REPLY);
+    assert!(firmware(&mut port, 3).is_err());
+    assert!(port.sent.ends_with(&CLOSE));
+}
+
+#[test]
 fn fragmented_reply_ignores_events_and_previous_transactions() {
     let mut port = serial();
     port.incoming.extend([0x82, 5, 5, 0, 0, 1, 1]);

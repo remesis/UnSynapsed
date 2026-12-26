@@ -296,10 +296,16 @@ impl Session {
                     continue;
                 };
                 self.live.game(link, target, slot, paint, begin)
-            } else if nxp::known(pid) {
-                self.headset_lights.game(pid, paint, begin)
             } else {
-                self.panels.game(pid, paint, begin, &self.radios)
+                self.catalog_lighting_scope(pid, None).and_then(|scope| {
+                    scope.run(|| {
+                        if nxp::known(pid) {
+                            self.headset_lights.game(pid, paint, begin)
+                        } else {
+                            self.panels.game(pid, paint, begin, &self.radios)
+                        }
+                    })
+                })
             };
             if let Err(e) = result {
                 self.games.stop(out);
@@ -313,7 +319,85 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::units::{self, Unit};
     use crate::chroma::testing::exercise_game;
+
+    #[test]
+    fn game_frames_open_only_the_authorized_usb_arrival() -> Result<()> {
+        // Simulate the same scope filter used by HID and serial transports.
+        let mut writes = Vec::new();
+        let mut show = |s: &Session, pid, connected: &[Unit]| -> Result<()> {
+            s.catalog_lighting_scope(pid, None)?.run(|| {
+                let master = s.radios.get(&pid).copied().unwrap_or(pid);
+                let mut matches = connected
+                    .iter()
+                    .filter(|&&unit| unit.pid == master && units::accepts(master, || Some(unit)));
+                let selected = matches.next().context("No matching device")?;
+                anyhow::ensure!(matches.next().is_none(), "Ambiguous device");
+                writes.push((*selected, pid));
+                Ok(())
+            })
+        };
+        let mut s = Session::default();
+        let pid = 0x025a;
+        let first = Unit::new(pid, b"keyboard", 1);
+        let replacement = Unit::new(pid, b"keyboard", 2);
+        let twin = Unit::new(pid, b"second", 1);
+        s.usb.push(pid);
+        assert!(show(&s, pid, &[first]).is_err());
+        s.arrivals.insert(pid, first);
+        assert!(show(&s, pid, &[replacement]).is_err());
+        assert!(show(&s, pid, &[twin]).is_err());
+        #[cfg(windows)]
+        {
+            use crate::catalog::dynamic_lighting::Owner;
+            for owner in [Owner::Windows, Owner::Unverified] {
+                s.owners.insert(pid, owner);
+                assert!(show(&s, pid, &[first]).is_err());
+            }
+            s.owners.insert(pid, Owner::App);
+        }
+        show(&s, pid, &[twin, first])?;
+        s.arrivals.insert(pid, replacement);
+        // A gesture queued before the rescan still belongs to the first unit.
+        assert!(s.catalog_lighting_scope(pid, Some(first)).is_err());
+        assert!(s.catalog_lighting_scope(pid, Some(replacement)).is_ok());
+        show(&s, pid, &[replacement])?;
+        s.manage_lighting(false);
+        assert!(show(&s, pid, &[replacement]).is_err());
+        assert_eq!(writes, [(first, pid), (replacement, pid)]);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_game_outputs_open_the_receiver_and_keep_separate_children() -> Result<()> {
+        let mut s = Session::default();
+        let receiver = Unit::new(DOCK, b"dock", 1);
+        let replacement = Unit::new(DOCK, b"dock", 2);
+        let children = [0x025c, 0x00a8];
+        s.usb.push(DOCK);
+        s.arrivals.insert(DOCK, receiver);
+        for pid in children {
+            s.radios.insert(pid, DOCK);
+        }
+        for pid in children {
+            s.catalog_lighting_scope(pid, None)?.run(|| {
+                assert_eq!(units::selected(), Some(receiver));
+                assert!(units::accepts(DOCK, || Some(receiver)));
+                assert!(!units::accepts(DOCK, || Some(replacement)));
+                assert!(!units::accepts(pid, || Some(receiver.endpoint(pid))));
+            });
+            s.usb.push(pid);
+            assert!(s.catalog_lighting_scope(pid, None).is_err());
+            s.usb.pop();
+        }
+        s.arrivals.insert(DOCK, receiver.endpoint(children[0]));
+        assert!(s.catalog_lighting_scope(children[0], None).is_err());
+        s.arrivals.insert(DOCK, receiver);
+        s.usb.clear();
+        assert!(s.catalog_lighting_scope(children[1], None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn chroma_external_edit_survives_failed_frame_or_stop_and_refresh() -> Result<()> {

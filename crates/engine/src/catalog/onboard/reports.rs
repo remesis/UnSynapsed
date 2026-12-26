@@ -94,7 +94,7 @@ pub(crate) fn accepts_descriptor(desc: &[u8]) -> bool {
 /// Only the explicitly mapped Razer buttons on these two models use it.
 pub(super) struct MouseKeys(usize);
 
-fn legacy_mouse(pid: u16) -> bool {
+pub(super) fn legacy_mouse(pid: u16) -> bool {
     matches!(pid, 0x0046 | 0x005c)
 }
 
@@ -121,8 +121,20 @@ impl MouseKeys {
     }
 
     pub(super) fn decode<'a>(&self, report: &'a [u8]) -> Option<&'a [u8]> {
-        let (&id, keys) = report.split_first()?;
-        (u32::from(id) == DKM && keys.len() == self.0).then_some(keys)
+        self.payload(report, cfg!(windows))
+    }
+
+    fn payload<'a>(&self, report: &'a [u8], windows: bool) -> Option<&'a [u8]> {
+        let (&id, data) = report.split_first()?;
+        if u32::from(id) != DKM {
+            return None;
+        }
+        let (keys, tail) = data.split_at_checked(self.0)?;
+        // Windows can return the collection's full input buffer. The
+        // legacy mice use a 16-byte keyboard endpoint. Only read keys
+        // inside the declared array, never extra usages in its padding.
+        (tail.is_empty() || (windows && report.len() == 16 && tail.iter().all(|&b| b == 0)))
+            .then_some(keys)
     }
 }
 
@@ -255,6 +267,32 @@ mod tests {
         }
         assert!(MouseKeys::layout(0x0228, &KEYS).is_none());
         assert!(MouseKeys::layout(0x0099, &KEYS).is_none());
+    }
+
+    #[test]
+    fn windows_legacy_mouse_padding_must_be_empty_and_outside_the_private_array() {
+        for pid in [0x0046, 0x005c] {
+            let mut desc = KEYS;
+            desc[18] = 7;
+            let layout = MouseKeys::layout(pid, &desc).unwrap();
+            let mut report = [0; 16];
+            report[0] = 4;
+            for key in [0x20, 0x21, 0] {
+                report[1] = key;
+                assert_eq!(layout.payload(&report, true), Some(&report[1..8]));
+                assert_eq!(layout.payload(&report, false), None);
+                assert_eq!(layout.payload(&report[..15], true), None);
+            }
+            report[8] = 0x20;
+            assert_eq!(layout.payload(&report, true), None);
+            report[8] = 0;
+            report[0] = 1;
+            assert_eq!(layout.payload(&report, true), None);
+            desc[18] = 21;
+            let wide = MouseKeys::layout(pid, &desc).unwrap();
+            report[0] = 4;
+            assert_eq!(wide.payload(&report, true), None);
+        }
     }
 
     #[test]

@@ -296,7 +296,7 @@ mod tests {
                     wiring: None,
                     map: Some(matrix::Map {
                         id,
-                        frames: true,
+                        frames: Ok(()),
                         ports: None,
                     }),
                     zones: [(
@@ -361,7 +361,7 @@ mod tests {
         assert!(!panel.supports(&Program::Layers(t.clone())));
         panel.map = Some(matrix::Map {
             id: 1,
-            frames: true,
+            frames: Ok(()),
             ports: None,
         });
         assert_eq!(panel.stream_layout(&t)?, Some(1));
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(keys(&panel, &t, map, onboard::output::supports)?, [4]);
         assert!(keys(&panel, &t, map, |_| false).is_err());
         assert!(panel.supports(&Program::Layers(t.clone())));
-        panel.map.as_mut().unwrap().frames = false;
+        panel.map.as_mut().unwrap().frames = Err(FrameIssue::NoCustomFrame);
         assert!(!panel.supports(&Program::Layers(t)));
         Ok(())
     }

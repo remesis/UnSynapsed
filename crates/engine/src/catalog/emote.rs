@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 pub const PID: u16 = 0xf1b;
+// Two independent USB captures show a single HID interface numbered zero.
+// Keep the original middleware's interface 5 only on this display PID.
+pub(crate) const INTERFACE: i32 = 0;
+pub(crate) fn interface(requested: i32, found: i32) -> bool {
+    requested == INTERFACE && matches!(found, INTERFACE | 5)
+}
 pub const KEY: &str = "Lighting\u{1f}Emote\u{1f}Frames";
 pub const MAX: usize = 96;
 pub type Color = [u8; 3];
@@ -84,7 +90,7 @@ impl Display {
             Some(s) => s.link,
             None => Link {
                 pid: PID,
-                io: open_interface(PID, 5, Some((12, 1)))?,
+                io: open_interface(PID, INTERFACE, Some((12, 1)))?,
             },
         };
         self.start(clip, link)

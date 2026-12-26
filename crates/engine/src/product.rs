@@ -10,18 +10,24 @@ use std::{collections::BTreeMap, sync::LazyLock};
 pub mod defaults;
 pub mod function_row;
 mod imported;
+pub(crate) mod legacy;
+mod portable;
+pub use portable::aspect as portable_aspect;
 
-/// The older BlackWidows share the standard full-size / Tournament key
-/// geometry. They have their own USB IDs, lighting and local-only profiles.
+/// Reuse standard key positions and desktop events, never another model's
+/// firmware protocol, profile storage, artwork or lighting.
 pub fn legacy_keyboard_layout(model: u16) -> Option<u16> {
     match model {
         0x011a | 0x011b => Some(0x0203),
-        0x011c => Some(0x0209),
-        _ => None,
+        0x0019 | 0x0023 | 0x002b | 0x011c | 0x021a | 0x021b => Some(0x0209),
+        0x0102 | 0x0105 | 0x0106 | 0x0109 | 0x010b | 0x010d | 0x010e | 0x010f | 0x0110 | 0x0118
+        | 0x0119 | 0x011f | 0x0200 | 0x0202 | 0x0204 | 0x020d | 0x020e | 0x0214 | 0x0217
+        | 0x0219 | 0x021f => Some(0x0216),
+        _ => portable::template(model),
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Input {
     pub id: String,
     pub input: String,
@@ -191,10 +197,18 @@ impl Product {
         if crate::catalog::switchblade::supported(self.model) {
             return &crate::catalog::switchblade::LAYOUT;
         }
+        if let Some(layout) = legacy::layout(self.model) {
+            return layout;
+        }
         let model = legacy_keyboard_layout(self.model).unwrap_or(self.model);
         LAYOUTS.get(&model).unwrap_or(&EMPTY)
     }
     pub fn tabs(&self) -> Vec<&'static str> {
+        // The Emote's original layout describes the whole kit. The volume
+        // controls live on a separate USB Audio adapter (0524).
+        if self.pid == crate::catalog::emote::PID {
+            return vec!["Lighting", "Overview"];
+        }
         // Layouts also document informational pages from the source software.
         // Retain their order, but only expose sections with a working editor.
         let mut tabs = vec![];
@@ -202,7 +216,6 @@ impl Product {
         for t in &self.layout().tabs {
             let usable = (self.pid == crate::pairing::DOCK_PRO && t == "Customize")
                 || (self.pid == 0x301 && t == "Home")
-                || (self.pid == crate::catalog::emote::PID && t == "Lighting")
                 || (crate::catalog::room_lights::supported(self.pid)
                     && (t == "Lighting"
                         || (self.pid == crate::catalog::room_lights::STRIP && t == "Customized")))
@@ -233,6 +246,9 @@ impl Product {
             if !tabs.contains(&c.tab_for(self.pid)) {
                 tabs.push(c.tab_for(self.pid));
             }
+        }
+        if crate::catalog::levels::standalone(self.pid) {
+            tabs.push(crate::catalog::levels::SYSTEM_AUDIO);
         }
         tabs.push("Overview");
         tabs

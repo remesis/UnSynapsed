@@ -44,7 +44,20 @@ impl App {
                     continue;
                 }
                 seen.insert(model, pid);
-                products.insert(pid, self.active_catalog_slot(pid));
+                let arrival = self.hardware.arrival(pid);
+                #[cfg(target_os = "linux")]
+                let arrival = if pid == crate::catalog::display::FAST
+                    && self.hardware.raptors.usb.len() > 1
+                {
+                    self.hardware
+                        .raptors
+                        .lighting_arrival(self.hardware.raptor.as_ref())
+                } else {
+                    arrival
+                };
+                if let Some(unit) = arrival {
+                    products.insert(pid, (unit, self.active_catalog_slot(pid)));
+                }
             }
         }
         Targets {
@@ -101,5 +114,44 @@ impl App {
     }
     pub(in crate::ui) fn brightness_received(&mut self) {
         self.shortcuts.levels.running = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::units::Unit;
+
+    #[test]
+    fn queued_brightness_cannot_follow_a_replugged_receiver() {
+        let mut app = App::workspace(&Context::default());
+        let child = 0x025c;
+        app.hardware.connected.push(child);
+        app.hardware.radios.insert(child, DOCK);
+        assert!(!app.brightness_targets().products.contains_key(&child));
+        let first = Unit::new(DOCK, b"receiver", 1);
+        app.hardware.arrivals.insert(DOCK, first);
+        let before = app.brightness_targets();
+        assert_eq!(before.products[&child].0, first);
+        app.hardware
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"receiver", 2));
+        assert_ne!(app.brightness_targets(), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn queued_brightness_stays_with_the_selected_raptor() {
+        use crate::catalog::display::{FAST, Target};
+        let mut app = App::workspace(&Context::default());
+        let first = Target::from("1-2");
+        let second = Target::from("1-3");
+        app.hardware.connected.push(FAST);
+        app.hardware.raptors.usb = vec![first.clone(), second.clone()];
+        app.hardware.raptor = Some(first);
+        let before = app.brightness_targets();
+        assert!(before.products.contains_key(&FAST));
+        app.hardware.raptor = Some(second);
+        assert_ne!(app.brightness_targets(), before);
     }
 }

@@ -164,12 +164,29 @@ impl Audio {
 fn stand_drops_blocked_stale_or_disconnected_events() {
     let (_stop, _wait) = mpsc::channel();
     let (tx, status) = mpsc::channel();
-    let mut w = Watch {
-        _stop,
-        status,
-        ready: true,
-        error: None,
+    let mut state = State {
+        watcher: Some(Watch {
+            _stop,
+            status,
+            ready: true,
+            error: None,
+        }),
+        ..Default::default()
     };
+    let approval = state.launch_approval();
+    state.queue.push_back(Task {
+        time: Instant::now(),
+        event: StandEvent::Lift,
+        window: None,
+        kind: Kind::Macro,
+        action: Action::Pause,
+    });
+    tx.send(Ok(Some((Instant::now(), StandEvent::Lift))))
+        .unwrap();
+    state.discard_pending();
+    assert!(state.queue.is_empty() && approval.upgrade().is_none());
+    let w = state.watcher.as_mut().unwrap();
+    assert!(w.ready && w.read(false).is_none());
     tx.send(Ok(Some((Instant::now(), StandEvent::Lift))))
         .unwrap();
     assert_eq!(w.read(true), None);

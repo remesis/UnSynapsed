@@ -164,6 +164,7 @@ fn connection(p: &Product) -> Value {
         "wifi": crate::catalog::room_lights::supported(p.pid),
         "hue_bridge": p.pid == 0x301,
         "pairing_receiver": crate::pairing::RECEIVERS.iter().any(|x| x.0 == p.pid),
+        "keyboard_pairing": p.keyboard_pairing(),
         "controls": p.controls.iter().map(|c| c.label()).collect::<Vec<_>>(),
         "reports": p.support(),
         "editable_inputs": inputs.len(),
@@ -177,21 +178,35 @@ fn connection(p: &Product) -> Value {
         } else if crate::game_keys::software_snap_tap(p) {
             Some("software")
         } else { None },
-        "keymap_selection": p.pid == catalog::onboard::joystick::PID,
-        "naga_v2_wheel": crate::wheel::supports_haptics(p.pid),
-        "dedicated_mouse": dedicated.map(|r| r.model.name),
-        "requires_paired_id": dedicated.and_then(|r| r.paired()).map(|id| format!("{id:04X}")),
-        "dedicated_mappings": mappings,
-        "dedicated_lighting_zones": zones,
-        "resizable_dpi_stages": dedicated.is_some() || catalog::can_resize_stages(p.pid),
-        "automatic_polling": fast || dedicated.is_some(),
-        "registered_fields": matched,
-        "profile_fields": local,
-        "panels_without_generic_fields": empty,
-        "tabs_outside_generic_editor": unreachable,
-        "polling_rates": rates,
-        "dpi_limit": limit
+        "keymap_selection": p.pid == catalog::onboard::joystick::PID
     });
+    result["naga_v2_wheel"] = json!(crate::wheel::supports_haptics(p.pid));
+    result["dedicated_mouse"] = json!(dedicated.map(|r| r.model.name));
+    result["requires_paired_id"] = json!(
+        dedicated
+            .and_then(|r| r.paired())
+            .map(|id| format!("{id:04X}"))
+    );
+    result["dedicated_mappings"] = json!(mappings);
+    result["dedicated_lighting_zones"] = json!(zones);
+    result["resizable_dpi_stages"] =
+        json!(dedicated.is_some() || catalog::can_resize_stages(p.pid));
+    result["automatic_polling"] = json!(fast || dedicated.is_some());
+    result["registered_fields"] = json!(matched);
+    result["profile_fields"] = json!(local);
+    result["panels_without_generic_fields"] = json!(empty);
+    result["tabs_outside_generic_editor"] = json!(unreachable);
+    result["polling_rates"] = json!(rates);
+    result["dpi_limit"] = json!(limit);
+    let components = catalog::components::related(p.pid);
+    if !components.is_empty() {
+        result["component_ids"] = json!(
+            components
+                .iter()
+                .map(|id| format!("{id:04X}"))
+                .collect::<Vec<_>>()
+        );
+    }
     result["pipewire_app_audio"] = json!(app_audio);
     result["firmware_profiles"] = catalog::restore::firmware_profiles(p.model).into();
     result["firmware_settings"] = json!(
@@ -216,6 +231,44 @@ fn connection(p: &Product) -> Value {
     result["chroma_game_candidate"] =
         (dedicated.is_some() || catalog::scenes::game_candidate(p.pid)).into();
     result
+}
+
+fn desktop_inputs(p: &Product) -> impl Iterator<Item = &str> {
+    p.layout()
+        .buttons
+        .iter()
+        .filter(|b| crate::game_keys::assignments::available(p, b))
+        .map(|b| b.id.as_str())
+}
+
+// Classic layouts include protected keys and the primary mouse button.
+// Count only assignable inputs on those routes, just as the website does.
+pub fn catalog_input_count(p: &Product) -> usize {
+    if p.variant == "Other" && crate::game_keys::assignments::supported(p) {
+        desktop_inputs(p).count()
+    } else {
+        p.layout().buttons.len()
+    }
+}
+
+// Keep these separate from the vendor dashboard totals and the per-model
+// onboard table, neither of which covers all historical connections.
+fn additional(p: &Product) -> Value {
+    let local = desktop_inputs(p).collect::<Vec<_>>();
+    json!({
+        "pid": format!("{:04X}", p.pid),
+        "name": p.name,
+        "family": p.family,
+        "transport": p.variant,
+        "connection": p.connection_id(),
+        "reports": p.support(),
+        "hardware": p.has_hardware(),
+        "writable": p.can_write(),
+        "has_controls": p.has_controls(),
+        "desktop_inputs": local,
+        "input_test": p.controller_test_only(),
+        "system_audio": catalog::levels::standalone(p.pid),
+    })
 }
 
 pub fn report() -> Value {
@@ -325,6 +378,9 @@ pub fn report() -> Value {
         "without_hardware": rows.len() - devices,
         "shared_ids": shared_ids,
         "legacy_software_snap_tap": legacy_software_snap_tap,
+        "additional_connections": PRODUCTS.values()
+            .filter(|p| matches!(p.variant,"Shared" | "Other"))
+            .map(additional).collect::<Vec<_>>(),
         "scope": concat!(
             "Compiled support only. Check each connection for writable controls, separate commands ",
             "and sessions. Generic field matching excludes dedicated editors and dynamic zones. ",
@@ -381,6 +437,106 @@ mod tests {
         assert_eq!(routes["02D6"], "software");
         assert_eq!(routes["02E3"], "firmware");
         assert_eq!(routes["0113"], "software");
+    }
+
+    #[test]
+    fn dashboard_and_additional_inventory_cover_each_id_once() {
+        let audit = report();
+        let mut ids = std::collections::BTreeSet::new();
+        for model in audit["models"].as_array().unwrap() {
+            for c in model["connections"].as_array().unwrap() {
+                assert!(ids.insert(c["pid"].as_str().unwrap()));
+            }
+        }
+        for c in audit["additional_connections"].as_array().unwrap() {
+            let pid = c["pid"].as_str().unwrap();
+            assert!(ids.insert(pid), "{pid}");
+            let inputs = c["desktop_inputs"].as_array().unwrap().len();
+            if c["transport"] == "Shared" || c["input_test"] == true {
+                assert_eq!(c["has_controls"], false, "{pid}");
+                assert_eq!(inputs, 0);
+            }
+            if inputs > 0 {
+                let p = &PRODUCTS[&u16::from_str_radix(pid, 16).unwrap()];
+                assert_eq!(catalog_input_count(p), inputs, "{pid}");
+            }
+            if inputs > 0 || c["system_audio"] == true {
+                assert_eq!(c["has_controls"], true, "{pid}");
+            }
+        }
+        assert_eq!(ids.len(), PRODUCTS.len());
+        assert_eq!(
+            additional(&PRODUCTS[&0x0111])["desktop_inputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            13
+        );
+        assert_eq!(catalog_input_count(&PRODUCTS[&0x0001]), 4);
+        assert_eq!(catalog_input_count(&PRODUCTS[&0x0111]), 13);
+        assert_eq!(catalog_input_count(&PRODUCTS[&0x0116]), 10);
+        assert_eq!(additional(&PRODUCTS[&0x0900])["input_test"], true);
+        for pid in [0x1010, 0x1011] {
+            let pc = additional(&PRODUCTS[&pid]);
+            assert_eq!(pc["reports"], "Identification only");
+            assert_eq!(pc["input_test"], false);
+            assert_eq!(pc["has_controls"], false);
+            assert_eq!(pc["desktop_inputs"], json!([]));
+        }
+        assert_eq!(additional(&PRODUCTS[&0x000e])["system_audio"], true);
+    }
+
+    #[test]
+    fn receiver_pairing_labels_follow_the_compatible_radio_classes() {
+        for (pid, keyboard) in [
+            (0x00f1, true),
+            (0x00cf, true),
+            (0x00a4, false),
+            (0x00b3, false),
+        ] {
+            let receiver = connection(&PRODUCTS[&pid]);
+            assert_eq!(receiver["pairing_receiver"], true);
+            assert_eq!(receiver["keyboard_pairing"], keyboard);
+            let labels = receiver["reports"].as_str().unwrap();
+            assert_eq!(labels.contains("Keyboard + mouse"), keyboard);
+            assert_eq!(labels.contains("Multi-Device Pairing"), keyboard);
+            assert_eq!(labels.contains("Mouse pairing"), !keyboard);
+        }
+        for pid in [0x00e8, 0x025c] {
+            let child = connection(&PRODUCTS[&pid]);
+            assert_eq!(child["pairing_receiver"], false);
+            assert_eq!(child["keyboard_pairing"], false);
+        }
+    }
+
+    #[test]
+    fn raptor_stands_export_usb_addresses_separately_from_video_inputs() {
+        use crate::i18n::{Language, notice, tr};
+        use catalog::display;
+        let previous = Language::current();
+        for (pid, first) in [(display::STANDARD, 0x1400), (display::FAST, 0x1405)] {
+            let stand = connection(&PRODUCTS[&pid]);
+            assert_eq!(stand["transport"], "Main");
+            let address = format!("1532:{pid:04X}");
+            let label = stand["connection"].as_str().unwrap();
+            assert!(label.contains(&address));
+            if display::supported(pid) {
+                let heading = "Display · DDC/CI and USB lighting";
+                assert_eq!(label, format!("{heading}: {address}"));
+                for &lang in Language::ALL {
+                    lang.activate();
+                    assert_eq!(notice(label), format!("{}: {address}", tr(heading)));
+                }
+                previous.activate();
+            }
+            for input in first..first + 3 {
+                let panel = connection(&PRODUCTS[&input]);
+                assert_eq!(panel["transport"], "Monitor");
+                let code = panel["connection"].as_str().unwrap();
+                assert!(code.starts_with(&format!("RZR{input:04X} · ")));
+                assert!(!code.contains("1532:"));
+            }
+        }
     }
 
     #[test]

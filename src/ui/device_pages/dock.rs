@@ -4,10 +4,14 @@ impl App {
     // Legacy dock profiles use Light rather than catalog Preferences. Keep that
     // storage and transport intact while sharing the current card widgets.
     pub(super) fn dock_lighting_cards(&mut self, ui: &mut Ui) {
-        if self.hardware.connected.contains(&DOCK)
-            && !(self.online && route(self.pid).paired().is_some())
-        {
-            self.standalone_dock_cards(ui);
+        if self.hardware.connected.contains(&DOCK) && !(self.online && self.pid == DOCK) {
+            ui.vertical_centered(|ui| {
+                let width = ui.available_width().min(600.);
+                ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(width);
+                    self.standalone_dock_cards(ui);
+                });
+            });
             return;
         }
         self.dock_light = None;
@@ -215,6 +219,15 @@ impl App {
             self.open_studio(crate::studio::Output::Dock);
         }
     }
+    pub(in crate::ui) fn retain_dock_light(&mut self, scan: &crate::worker::Inventory) {
+        if self.dock_light.is_some_and(|(unit, light, _)| {
+            scan.arrivals.get(&DOCK) != Some(&unit)
+                || !scan.standalone_dock()
+                || !light.matches_inventory(scan.dock_slots())
+        }) {
+            self.dock_light = None;
+        }
+    }
     fn standalone_dock_cards(&mut self, ui: &mut Ui) {
         let Some(unit) = self.hardware.arrival(DOCK) else {
             self.dock_light = None;
@@ -224,11 +237,23 @@ impl App {
         if self.dock_light.is_some_and(|(old, _, _)| old != unit) {
             self.dock_light = None;
         }
+        if !self.hardware.allows_lighting(DOCK) {
+            self.dock_light = None;
+            self.lighting_paused(ui);
+            return;
+        }
         let mut job = None;
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
-            if command(ui, tr("Refresh")).clicked() {
-                job = Some(Job::DockLight(unit, None));
-            }
+            card(ui, |ui| {
+                heading(ui, tr("Dock lighting"));
+                caption(
+                    ui,
+                    tr("Refresh reads the stored lighting. Apply saves changes to the dock only."),
+                );
+                if command(ui, tr("Refresh")).clicked() {
+                    job = Some(Job::DockLight(unit, None));
+                }
+            });
             if let Some((_, before, mut light)) = self.dock_light {
                 card(ui, |ui| {
                     heading(ui, tr("BRIGHTNESS"));
@@ -254,19 +279,20 @@ impl App {
                     if light.brightness() == 0 {
                         caption(ui, tr("Turn up brightness to see this effect."));
                     }
+                    let label = |effect| {
+                        tr(if effect == 3 {
+                            "Spectrum Cycling"
+                        } else {
+                            FX.get(effect as usize).copied().unwrap_or("Select…")
+                        })
+                    };
                     ComboBox::from_id_salt("standalone-dock-effect")
-                        .selected_text(tr(FX
-                            .get(light.effect as usize)
-                            .copied()
-                            .unwrap_or("Select…")))
+                        .width(ui.available_width().min(240.))
+                        .selected_text(label(light.effect))
                         .show_ui(ui, |ui| {
                             for effect in [1u8, 2, 3, 4, 6] {
                                 if ui
-                                    .selectable_value(
-                                        &mut light.effect,
-                                        effect,
-                                        tr(FX[effect as usize]),
-                                    )
+                                    .selectable_value(&mut light.effect, effect, label(effect))
                                     .changed()
                                 {
                                     light.random = false;
@@ -296,14 +322,12 @@ impl App {
                         light.reverse = direction == 1;
                         ui.add(Slider::new(&mut light.speed, 1..=3).text(tr("Speed")));
                     }
-                    if ui
-                        .add_enabled(
-                            !light.matches_device(&before.light)
-                                && matches!(light.effect, 1..=4 | 6),
-                            Button::new(tr("Apply")),
-                        )
-                        .clicked()
-                    {
+                    ui.add_space(8.);
+                    if primary(
+                        ui,
+                        tr("Apply"),
+                        !light.matches_device(&before.light) && matches!(light.effect, 1..=4 | 6),
+                    ) {
                         job = Some(Job::DockLight(unit, Some((before, light))));
                     }
                 });
@@ -314,4 +338,99 @@ impl App {
             self.send(job);
         }
     }
+}
+
+#[test]
+fn standalone_dock_drafts_stay_out_of_profiles_and_follow_one_arrival() -> anyhow::Result<()> {
+    use crate::{catalog::units::Unit, worker::Inventory};
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    let unit = Unit::new(DOCK, b"dock", 1);
+    let mut dock = unsynapsed_engine::simulation::dock([2, 1, 0, 0xe3, 0, 255, 255]);
+    let mut scan = Inventory {
+        usb: vec![DOCK, DONGLE],
+        arrivals: [(DOCK, unit), (DONGLE, Unit::new(DONGLE, b"mouse", 1))].into(),
+        radios: [(0xe3, DOCK)].into(),
+        receiver_slots: [(DOCK, crate::pairing::Inventory::read(&mut dock)?)].into(),
+        ..Default::default()
+    };
+    app.hardware.refresh(Ok(scan.clone()), true);
+    app.page = Screen::DockLighting;
+    app.pid = DONGLE;
+    app.online = true;
+    let mouse = app.p.clone();
+    let saved = app.desk.dock.clone();
+    let old = dock.standalone_dock_light(None, || false)?;
+    let light = Light {
+        effect: 1,
+        ..old.light
+    };
+    let current = dock.standalone_dock_light(Some((old, light)), || true)?;
+    let draft = Light {
+        effect: 6,
+        ..current.light
+    };
+    app.dock_light = Some((unit, current, draft));
+    for &language in Language::ALL {
+        language.activate();
+        configure(&ctx);
+        for width in [480., 1280.] {
+            let bounds = Rect::from_min_size(Pos2::ZERO, vec2(width, 900.));
+            let frame = offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| app.lights(ui),
+            );
+            let mut labels = Vec::new();
+            for shape in &frame.shapes {
+                if let Shape::Text(label) = &shape.shape {
+                    let text = label.galley.text();
+                    if text == tr("Refresh") || text == tr("Apply") {
+                        assert!(!label.galley.elided);
+                        assert!(bounds.contains_rect(label.visual_bounding_rect()));
+                    }
+                    labels.push(text);
+                }
+            }
+            assert!(labels.contains(&tr("Refresh")), "{language:?} {labels:?}");
+            assert!(labels.contains(&tr("Apply")), "{language:?} {labels:?}");
+            assert!(!labels.contains(&tr("SWITCH OFF LIGHTING")));
+        }
+    }
+    Language::English.activate();
+    assert!(app.pending.is_none() && !app.writes.in_progress());
+    assert_eq!(app.p, mouse);
+    assert_eq!(app.desk.dock, saved);
+    app.retain_dock_light(&scan);
+    assert_eq!(app.dock_light, Some((unit, current, draft)));
+    // The Basilisk leaves the dock. A separate active Naga stays on its
+    // own receiver and no longer shares the old dock-lighting review.
+    scan.radios.clear();
+    scan.receiver_slots.insert(
+        DOCK,
+        crate::pairing::Inventory::read(&mut unsynapsed_engine::simulation::dock([
+            2, 0, 255, 255, 0, 255, 255,
+        ]))?,
+    );
+    app.retain_dock_light(&scan);
+    app.hardware.refresh(Ok(scan.clone()), false);
+    assert!(app.dock_light.is_none());
+    assert!(app.online && app.pid == DONGLE);
+    assert_eq!(app.hardware.arrival(DOCK), Some(unit));
+    assert_eq!(
+        app.hardware.arrival(DONGLE),
+        scan.arrivals.get(&DONGLE).copied()
+    );
+    assert!(!app.hardware.connected.contains(&0xe3));
+    app.dock_light = Some((unit, current, draft));
+    scan.receiver_slots
+        .insert(DOCK, crate::pairing::Inventory::read(&mut dock)?);
+    scan.arrivals.insert(DOCK, Unit::new(DOCK, b"dock", 2));
+    app.retain_dock_light(&scan);
+    assert!(app.dock_light.is_none());
+    assert!(app.pending.is_none() && !app.writes.in_progress());
+    Ok(())
 }

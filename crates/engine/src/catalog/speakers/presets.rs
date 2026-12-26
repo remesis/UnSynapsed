@@ -43,8 +43,8 @@ impl Bank {
 pub fn banks(pid: u16) -> &'static [Bank] {
     use Bank::*;
     match pid {
-        super::v2::PRO | 0x570 | 0x5a2 | 0xf66 => &[Game, Movie, Music, Custom],
-        0x5ab | 0x5ad => &[Default, Game, Movie, Music, Custom],
+        0x570 | 0x5a2 | 0xf66 => &[Game, Movie, Music, Custom],
+        super::v2::PRO | 0x5ab | 0x5ad => &[Default, Game, Movie, Music, Custom],
         _ => &[],
     }
 }
@@ -79,13 +79,7 @@ impl Choice {
         match self {
             Self::Up => Some(presets[(current? + presets.len() - 1) % presets.len()]),
             Self::Down => Some(presets[(current? + 1) % presets.len()]),
-            Self::Specific(bank) => {
-                // The Pro can report Default, but has no verified selector
-                // or cycle position for it. An explicit recall can leave it.
-                let known =
-                    current.is_some() || (pid == super::v2::PRO && from == Bank::Default.index());
-                (known && presets.contains(&bank)).then_some(bank)
-            }
+            Self::Specific(bank) => (current.is_some() && presets.contains(&bank)).then_some(bank),
         }
     }
 }
@@ -205,16 +199,19 @@ mod tests {
         }
     }
     #[test]
-    fn pro_default_is_only_a_starting_point_for_explicit_recall() {
+    fn pro_default_can_be_recalled_and_cycled_from_the_pod() {
         let pid = super::super::v2::PRO;
         let from = Bank::Default.index();
         for &bank in banks(pid) {
             assert_eq!(Choice::Specific(bank).next(pid, from), Some(bank));
             assert_eq!(Choice::Specific(bank).next(pid, 255), None);
         }
-        for choice in [Choice::Up, Choice::Down, Choice::Specific(Bank::Default)] {
-            assert_eq!(choice.next(pid, from), None);
-        }
+        assert_eq!(Choice::Up.next(pid, from), Some(Bank::Custom));
+        assert_eq!(Choice::Down.next(pid, from), Some(Bank::Game));
+        assert_eq!(
+            Choice::Specific(Bank::Default).next(pid, 1),
+            Some(Bank::Default)
+        );
         assert_eq!(Choice::Specific(Bank::Music).next(0x570, from), None);
     }
 }

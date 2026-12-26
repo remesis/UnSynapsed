@@ -11,16 +11,18 @@ use crate::{
 };
 
 pub fn board(p: &Product) -> bool {
-    matches!(p.family, "Keyboard" | "Laptop")
-        && (crate::product::legacy_keyboard_layout(p.model).is_some()
-            || onboard::MODELS.get(&p.model).is_some_and(|s| s.slots == 0))
+    (matches!(p.family, "Keyboard" | "Laptop" | "Keypad")
+        && crate::product::legacy_keyboard_layout(p.model).is_some())
+        || (matches!(p.family, "Keyboard" | "Laptop")
+            && onboard::MODELS.get(&p.model).is_some_and(|s| s.slots == 0))
 }
 pub fn mouse(p: &Product) -> bool {
     p.family == "Mouse"
         && !p.dedicated()
         && !p.bluetooth
         && p.pid == p.model
-        && onboard::MODELS.get(&p.model).is_some_and(|s| s.slots == 0)
+        && (crate::product::legacy::mouse(p.model)
+            || onboard::MODELS.get(&p.model).is_some_and(|s| s.slots == 0))
 }
 pub fn supported(p: &Product) -> bool {
     board(p) || mouse(p)

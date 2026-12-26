@@ -285,8 +285,8 @@ struct Rule {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     resume_until: Option<Instant>,
 }
-// These keyboards and mice list brightness regions directly. There is no
-// zone/effect discovery command. Only extended 0F/84 and 0F/04 accept the
+// These keyboards and mice list brightness regions directly. This can work
+// without zone discovery. Only extended 0F/84 and 0F/04 accept the
 // volatile selector used here. Never fall back to a stored or legacy write.
 fn fixed(pid: u16) -> impl Iterator<Item = Control> {
     PRODUCTS
@@ -298,7 +298,7 @@ fn fixed(pid: u16) -> impl Iterator<Item = Control> {
                 && p.interface.is_some()
                 && p.variant != "Shared"
                 && matches!(p.family, "Keyboard" | "Mouse")
-                && !super::candidate(p.pid)
+                && (!super::candidate(p.pid) || crate::catalog::keyboard_backlight(p.pid).is_some())
         })
         .flat_map(|p| p.controls.iter().copied())
         .filter(|c| {
@@ -313,9 +313,11 @@ fn fixed(pid: u16) -> impl Iterator<Item = Control> {
         })
 }
 pub fn candidate(pid: u16) -> bool {
-    // The Nommo has stored brightness only. Never change it for an
-    // idle/display rule that requires the live selector.
-    !super::nommo::supported(pid) && (super::candidate(pid) || fixed(pid).next().is_some())
+    // The Nommo and Kraken hub expose stored brightness. Never change it
+    // for an idle/display rule that requires the live selector.
+    !super::nommo::supported(pid)
+        && pid != super::kraken::HUB
+        && (super::candidate(pid) || fixed(pid).next().is_some())
 }
 /// Desktop power rules require both a live lighting route and a working listener.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -364,6 +366,17 @@ fn controls(l: &mut Link) -> Result<Vec<Control>> {
         };
         ensure!(used.insert(zone), "Duplicate brightness address");
         result.push(c);
+    }
+    if !result.is_empty() {
+        // Keep the existing fixed brightness route if firmware has no
+        // usable region list. A verified zone shares its level with Studio.
+        if let Some((tx, _)) = crate::catalog::keyboard_backlight(l.pid) {
+            ensure!(l.io.paired_receiver().is_none(), "Unknown lighting zone");
+            if let Ok(zones) = regions(l, tx) {
+                return Ok(zones);
+            }
+        }
+        return Ok(result);
     }
     for tx in addresses(l.pid) {
         for c in regions(l, tx)? {
@@ -501,6 +514,10 @@ impl Rule {
                 "The active lighting scene belongs to a different profile"
             );
             s.scale = percent;
+            if percent == 0 {
+                // Wake can arrive before the next regular lighting frame.
+                s.ambient.interrupt();
+            }
             // Deliver the dark frame immediately, even if Display Off
             // wins the race with a pending shutdown. A zero scale alone
             // does not mean Studio has written the frame yet.
@@ -1455,10 +1472,21 @@ mod tests {
     }
     #[test]
     fn fixed_channels_use_only_the_live_selector_and_restore_each_level() -> Result<()> {
-        for (pid, count) in [(0x6e, 2), (0x21e, 1), (0x250, 1)] {
-            assert!(candidate(pid) && !super::super::candidate(pid));
+        for (pid, count) in [
+            (0x6e, 2),
+            (0x21e, 1),
+            (0x250, 1),
+            (0x25d, 1),
+            (0x25e, 1),
+            (0x2e3, 1),
+        ] {
+            assert!(candidate(pid));
+            assert_eq!(
+                super::super::candidate(pid),
+                matches!(pid, 0x21e | 0x25d | 0x25e | 0x2e3)
+            );
             let mut r = Rule::start(
-                fake(pid),
+                crate::catalog::tests::without_region_list(pid),
                 Settings {
                     profile: "Test".into(),
                     slot: None,
@@ -1500,8 +1528,22 @@ mod tests {
         }
         let mut models = BTreeSet::new();
         for p in PRODUCTS.values().filter(|p| fixed(p.pid).next().is_some()) {
-            assert!(!super::super::candidate(p.pid) && !p.dedicated());
-            assert!(p.controls.iter().all(|c| !matches!(c, Control::Chroma(_))));
+            assert!(!p.dedicated());
+            let fallback = matches!(p.pid, 0x21e | 0x25d | 0x25e | 0x2e3);
+            assert_eq!(super::super::candidate(p.pid), fallback);
+            assert_eq!(
+                p.controls.iter().any(|c| matches!(c, Control::Chroma(_))),
+                fallback
+            );
+            if fallback {
+                // While the live backlight is readable, Studio and dimming
+                // must share a single selector and restore the same level.
+                let tx = if p.pid == 0x21e { 0x3f } else { 0x1f };
+                assert_eq!(
+                    controls(&mut fake(p.pid)).unwrap(),
+                    [Control::Zone { tx, zone: 5 }]
+                );
+            }
             models.insert(p.model);
         }
         assert!(models.len() >= 15);
@@ -1607,6 +1649,29 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn wake_before_the_next_frame_cannot_restart_pending_capture() -> Result<()> {
+        use crate::studio::quick::{Area, Live};
+        let mut dimmer = rule()?;
+        let (_, panel, mut player) = super::super::tests::fixture()?;
+        let Program::Layers(t) = &mut player.program else {
+            unreachable!()
+        };
+        t.layers[0].quick = Some(Live {
+            screen: Some(Area([0, 0, 100, 100])),
+            random: false,
+        });
+        let mut scenes = Bank::default();
+        scenes.0.insert(Output::Product(panel.pid), player);
+        dimmer.apply(&mut scenes, 0)?;
+        dimmer.apply(&mut scenes, 100)?;
+        assert_eq!(
+            scenes.tick().unwrap_err().root_cause().to_string(),
+            "Ambient screen capture failed. The desktop closed the session."
+        );
+        assert!(scenes.0.is_empty());
+        Ok(())
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn sleep_rule_flushes_studio_if_display_off_arrives_just_before_shutdown() -> Result<()> {

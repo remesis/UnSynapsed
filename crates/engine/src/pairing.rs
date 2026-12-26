@@ -99,11 +99,15 @@ impl Kind {
             Self::Keyboard => "keyboard",
         }
     }
-    // Synapse 241/6120 sets the keyboard category bit and clears the mouse
-    // bit for scan (46) and bind (41) only. Unpair (42) uses the normal ID.
+    // Synapse 241/6120 and 207/6259 select the opposite dual-link class
+    // for a category request, then reverse its high bit for scan (00/46)
+    // and bind (00/41) only. 179/6120 explicitly includes UMA for mouse
+    // requests. The original Dock Pro stays on the linker (BASE).
+    // OpenRazer also uses 1F for both UMA steps and FF for unpair:
+    // https://github.com/openrazer/openrazer/blob/master/driver/razermouse_driver.c#L5665-L5715
     fn pairing_tx(self, receiver: u16) -> u8 {
         let tx = self.tx(receiver);
-        if receiver == DOCK { tx ^ 0x80 } else { tx }
+        if tx == BASE { BASE } else { tx ^ 0x80 }
     }
     fn tx(self, receiver: u16) -> u8 {
         // UMA has a single slot, but its category-specific mouse scan and
@@ -447,9 +451,22 @@ impl Pairing {
     }
 
     pub fn poll(&mut self) -> Result<Option<u16>> {
+        self.poll_before_bind(|_| Ok(()))
+    }
+
+    /// A second occupant changes the dock's polling limits. Release owned
+    /// temporary settings only after confirmation, while the first occupant
+    /// can still answer on its original connection.
+    pub fn poll_before_bind(
+        &mut self,
+        release: impl FnOnce(Inventory) -> Result<()>,
+    ) -> Result<Option<u16>> {
         // Inspect all direct connections, including a twin managed by another
         // editor. Receiver operations stay confined to the reviewed handle.
-        self.advance(|| crate::catalog::units::Scope::Unfiltered.run(connected))
+        self.advance_with(
+            || crate::catalog::units::Scope::Unfiltered.run(connected),
+            release,
+        )
     }
 
     fn check_time(&self) -> Result<()> {
@@ -460,7 +477,16 @@ impl Pairing {
         Ok(())
     }
 
-    fn advance(&mut self, inventory: impl FnOnce() -> Result<Vec<u16>>) -> Result<Option<u16>> {
+    #[cfg(test)]
+    fn advance(&mut self, inventory: impl FnMut() -> Result<Vec<u16>>) -> Result<Option<u16>> {
+        self.advance_with(inventory, |_| Ok(()))
+    }
+
+    fn advance_with(
+        &mut self,
+        mut inventory: impl FnMut() -> Result<Vec<u16>>,
+        release: impl FnOnce(Inventory) -> Result<()>,
+    ) -> Result<Option<u16>> {
         let phase = std::mem::replace(&mut self.phase, Phase::Stopped);
         self.check_time()?;
         match phase {
@@ -519,14 +545,25 @@ impl Pairing {
                 return Ok(None);
             }
             Phase::Confirmed(pid) => {
-                check_connections(self.dock.pid, pid, &inventory()?)?;
-                self.before.unchanged(&Inventory::read(&mut self.dock)?)?;
-                self.before.require_free(pid)?;
-                ensure!(
-                    self.events.drain()?.is_empty(),
-                    "Receiver state changed during the scan"
-                );
-                self.check_time()?;
+                let mut check = || -> Result<Inventory> {
+                    check_connections(self.dock.pid, pid, &inventory()?)?;
+                    let current = Inventory::read(&mut self.dock)?;
+                    self.before.unchanged(&current)?;
+                    current.require_free(pid)?;
+                    ensure!(
+                        self.events.drain()?.is_empty(),
+                        "Receiver state changed during the scan"
+                    );
+                    self.check_time()?;
+                    Ok(current)
+                };
+                let current = check()?;
+                if current.receiver == DOCK && current.devices().next().is_some() {
+                    release(current)?;
+                    // Restoration can take time. A competing scan, replug,
+                    // cable or change in occupancy cancels the pending bind.
+                    check()?;
+                }
                 let [hi, lo] = pid.to_be_bytes();
                 let ack = self
                     .dock
@@ -863,12 +900,14 @@ mod tests {
             assert_eq!(Kind::of(device).tx(HYPERFLUX), expected);
         }
         assert_eq!(Kind::Mouse.tx(DOCK_PRO), 0xff);
-        assert_eq!(Kind::Mouse.pairing_tx(DOCK), 0x1f);
-        assert_eq!(Kind::Keyboard.pairing_tx(DOCK), 0x9f);
-        for receiver in [DOCK_PRO, HYPERFLUX, HYPERPOLLING] {
-            for kind in [Kind::Mouse, Kind::Keyboard] {
-                assert_eq!(kind.pairing_tx(receiver), kind.tx(receiver));
-            }
+        for receiver in [DOCK, HYPERFLUX] {
+            assert_eq!(Kind::Mouse.pairing_tx(receiver), 0x1f);
+            assert_eq!(Kind::Keyboard.pairing_tx(receiver), 0x9f);
+        }
+        assert_eq!(Kind::Mouse.pairing_tx(HYPERPOLLING), 0x1f);
+        assert_eq!(Kind::Mouse.pairing_tx(DOCK_PRO), BASE);
+        for receiver in [DOCK_PRO, HYPERPOLLING] {
+            assert_eq!(Kind::Keyboard.pairing_tx(receiver), BASE);
         }
         Ok(())
     }
@@ -911,6 +950,86 @@ mod tests {
         assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
         Ok(())
     }
+    #[test]
+    fn dock_releases_once_after_confirmation_then_rechecks_the_bind() -> Result<()> {
+        for fault in 0..6 {
+            let rig = Rig::new();
+            rig.slots.set(ACTIVE);
+            let mut pairing = rig.start_for(DOCK, Kind::Keyboard)?;
+            rig.notify(&[5, 0x37, 2, 1, 2, 92, 0, 0]);
+            let calls = Cell::new(0);
+            let usb = || {
+                Ok(if fault == 4 && calls.get() != 0 {
+                    vec![DOCK, 0x25c]
+                } else {
+                    vec![DOCK]
+                })
+            };
+            let release = |list: Inventory| {
+                assert_eq!(list.status(DONGLE), Status::Awake);
+                assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+                calls.set(calls.get() + 1);
+                match fault {
+                    1 => bail!("Failed to restore a preview"),
+                    2 => rig.slots.set(EMPTY),
+                    3 => rig.notify(&FOUND),
+                    _ => (),
+                }
+                Ok(())
+            };
+            pairing.advance_with(usb, release)?;
+            pairing.advance_with(usb, release)?;
+            assert_eq!(calls.get(), 0);
+            pairing.confirm(DOCK, 0x25c)?;
+            if fault == 5 {
+                rig.slots.set(EMPTY);
+            }
+            let bind = pairing.advance_with(usb, release);
+            if fault == 0 {
+                bind?;
+                rig.slots.set(BOTH);
+                assert_eq!(pairing.advance_with(usb, release)?, Some(0x25c));
+                assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, 2, 92]]);
+            } else {
+                assert!(bind.is_err());
+                assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+            }
+            assert!(pairing.advance_with(usb, release).is_err());
+            assert_eq!(calls.get(), i32::from(fault != 5));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dock_unpair_never_releases_on_stale_review_or_commits_after_a_failed_release() -> Result<()>
+    {
+        for fault in 0..4 {
+            let rig = Rig::new();
+            rig.slots.set(BOTH);
+            let review = reviewed(&rig)?;
+            if fault == 1 {
+                rig.slots.set(ACTIVE);
+            }
+            let mut released = false;
+            rig.after_removal.set(Some(ACTIVE));
+            let result = review.remove_after(DOCK, 0x25c, |slots| {
+                assert!(rig.writes.borrow().is_empty());
+                released = true;
+                assert_eq!(slots, Inventory::parse(DOCK, &BOTH)?);
+                match fault {
+                    2 => bail!("Lost acknowledgement"),
+                    3 => rig.slots.set(EMPTY),
+                    _ => (),
+                }
+                Ok(())
+            });
+            assert_eq!(released, fault != 1);
+            assert_eq!(result.is_ok(), fault == 0);
+            assert_eq!(rig.writes.borrow().len(), usize::from(fault == 0));
+        }
+        Ok(())
+    }
+
     #[test]
     fn unpair_never_repeats_a_write_and_requires_the_other_slot_to_survive() -> Result<()> {
         for ack_lost in [true, false] {
@@ -962,41 +1081,51 @@ mod tests {
     }
 
     #[test]
-    fn honor_per_receiver_targets_and_high_pid_byte() -> Result<()> {
-        for (receiver, mouse, expected_tx) in [
-            (DOCK_PRO, 0xa8u16, BASE),
-            (HYPERPOLLING, 0xb005, 0x9f),
-            (HYPERFLUX, 0xb007, 0x9f),
+    fn scan_bind_and_unpair_use_the_confirmed_receiver_and_category() -> Result<()> {
+        for (receiver, pid, pairing_tx, unpair_tx) in [
+            (DOCK, 0x00e3u16, 0x1f, 0x9f),
+            (DOCK, 0x0290, 0x9f, 0x1f),
+            (HYPERFLUX, 0xb007, 0x1f, 0x9f),
+            (HYPERFLUX, 0x0290, 0x9f, 0x1f),
+            (HYPERPOLLING, 0xb005, 0x1f, 0xff),
+            (DOCK_PRO, 0x00a8, 0xff, 0xff),
         ] {
             let rig = Rig::new();
-            let [hi, lo] = mouse.to_be_bytes();
-            let single = receiver != HYPERFLUX;
+            let [hi, lo] = pid.to_be_bytes();
+            let single = matches!(receiver, DOCK_PRO | HYPERPOLLING);
             if single {
                 rig.slots.set([1, 0, 255, 255, 0, 0, 0]);
             }
-            let mut session = rig.start_for(receiver, Kind::Mouse)?;
+            let empty = rig.slots.get();
+            let mut session = rig.start_for(receiver, Kind::of(pid))?;
             rig.notify(&[5, 0x37, 2, 1, hi, lo, 0, 0]);
-            assert!(!poll(&mut session)?);
+            assert_eq!(session.advance(|| Ok(vec![receiver]))?, None);
+            assert_eq!(session.found(), Some(&[pid][..]));
+            assert!(session.confirm(receiver, DONGLE).is_err());
+            assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+            session.confirm(receiver, pid)?;
+            assert_eq!(session.advance(|| Ok(vec![receiver]))?, None);
             rig.slots.set(if single {
                 [1, 1, hi, lo, 0, 0, 0]
             } else {
                 [2, 0, 255, 255, 1, hi, lo]
             });
-            assert!(poll(&mut session)?);
+            assert_eq!(session.advance(|| Ok(vec![receiver]))?, Some(pid));
             assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, hi, lo]]);
-            assert_eq!(*rig.endpoints.borrow(), [expected_tx, expected_tx]);
-
-            if receiver == HYPERPOLLING {
-                let review = Review::from_link(Link {
-                    pid: receiver,
-                    io: Box::new(Feature(rig.clone(), [0; 90])),
-                })?;
-                rig.after_removal.set(Some([1, 0, 255, 255, 0, 0, 0]));
-                review.remove(receiver, mouse)?;
-                assert_eq!(*rig.endpoints.borrow(), [0x9f, 0x9f, BASE]);
-            }
+            assert_eq!(*rig.endpoints.borrow(), [pairing_tx, pairing_tx]);
+            drop(session);
+            let review = Review::from_link(Link {
+                pid: receiver,
+                io: Box::new(Feature(rig.clone(), [0; 90])),
+            })?;
+            rig.after_removal.set(Some(empty));
+            let after = review.remove(receiver, pid)?;
+            assert_eq!(after.status(pid), Status::Empty);
+            assert_eq!(rig.writes.borrow()[2], [0x42, hi, lo]);
+            assert_eq!(*rig.endpoints.borrow(), [pairing_tx, pairing_tx, unpair_tx]);
         }
         let rig = Rig::new();
+        assert!(rig.start_for(DOCK_PRO, Kind::Keyboard).is_err());
         assert!(rig.start_for(HYPERPOLLING, Kind::Keyboard).is_err());
         assert!(rig.start_for(0x7e, Kind::Mouse).is_err());
         assert!(rig.writes.borrow().is_empty());
@@ -1107,7 +1236,7 @@ mod tests {
                 3 => rig.notify(&FOUND),
                 _ => attached.clear(),
             }
-            assert!(session.advance(|| Ok(attached)).is_err());
+            assert!(session.advance(|| Ok(attached.clone())).is_err());
             assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
         }
         Ok(())
@@ -1194,7 +1323,7 @@ mod tests {
                 2 => session.started -= TIMEOUT,
                 _ => rig.notify(&FOUND),
             }
-            assert!(session.advance(|| Ok(devices)).is_err());
+            assert!(session.advance(|| Ok(devices.clone())).is_err());
             assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
         }
         Ok(())

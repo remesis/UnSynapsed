@@ -1,7 +1,11 @@
 //! Pure frame geometry, buffer validation and mean-color sampling for screen
 //! capture. Tests use synthetic pixels and require no PipeWire installation.
 
-use crate::studio::{Rgb, quick::Area};
+use crate::studio::{
+    Rgb,
+    ambient::{Grid, HEIGHT, TILES, WIDTH},
+    quick::Area,
+};
 use anyhow::{Result, bail, ensure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +164,44 @@ impl<'a> FrameView<'a> {
     }
 
     pub fn mean_rect(&self, rect: Rect) -> Result<Rgb> {
+        self.sample(rect, 32)
+    }
+
+    /// Average up to four samples per tile, regardless of monitor size.
+    /// Use logical coordinates so rotation, mirroring and stride stay
+    /// identical to the original single-color sampling path.
+    pub(super) fn grid(&self, rect: Rect) -> Result<Grid> {
+        let [w, h] = self.logical_size();
+        ensure!(
+            rect.w > 0
+                && rect.h > 0
+                && rect.x.saturating_add(rect.w) <= w
+                && rect.y.saturating_add(rect.h) <= h,
+            "Could not read the selected screen region."
+        );
+        let mut grid = Grid([[0; 3]; TILES]);
+        let span = |i: usize, n: usize, size: u32| {
+            let start = i as u64 * u64::from(size) / n as u64;
+            let end = ((i as u64 + 1) * u64::from(size)).div_ceil(n as u64);
+            (start as u32, (end - start) as u32)
+        };
+        for (i, tile) in grid.0.iter_mut().enumerate() {
+            let (x, w) = span(i % WIDTH, WIDTH, rect.w);
+            let (y, h) = span(i / WIDTH, HEIGHT, rect.h);
+            *tile = self.sample(
+                Rect {
+                    x: rect.x + x,
+                    y: rect.y + y,
+                    w,
+                    h,
+                },
+                2,
+            )?;
+        }
+        Ok(grid)
+    }
+
+    fn sample(&self, rect: Rect, limit: u32) -> Result<Rgb> {
         let [lw, lh] = self.logical_size();
         let Some(r) = rect.intersect(Rect {
             x: 0,
@@ -169,8 +211,8 @@ impl<'a> FrameView<'a> {
         }) else {
             bail!("Could not read the selected screen region.");
         };
-        let cols = r.w.min(32);
-        let rows = r.h.min(32);
+        let cols = r.w.min(limit);
+        let rows = r.h.min(limit);
         let mut sums = [0u64; 3];
         for iy in 0..rows {
             let ly =
@@ -205,6 +247,42 @@ mod tests {
             PixelFormat::Bgrx => [rgb[2], rgb[1], rgb[0], 0xff],
             PixelFormat::Rgbx => [rgb[0], rgb[1], rgb[2], 0xff],
         }
+    }
+
+    #[test]
+    fn spatial_tiles_stay_inside_rotated_cropped_and_tiny_areas() -> Result<()> {
+        for format in [PixelFormat::Bgrx, PixelFormat::Rgbx] {
+            let mut buf = [0u8; 28];
+            for (i, color) in [[1, 2, 3], [20, 30, 40], [51, 52, 53], [60, 70, 80]]
+                .into_iter()
+                .enumerate()
+            {
+                let offset = i / 2 * 16 + i % 2 * 4;
+                buf[offset..offset + 4].copy_from_slice(&encode_pixel(format, color));
+            }
+            for raw in 0..=7 {
+                let frame = FrameView::new(&buf, 2, 2, 16, format, Transform::from_spa(raw))?;
+                let grid = frame.grid(area_rect(Area([0, 0, 100, 100]), 2, 2)?)?;
+                for (index, tile) in grid.0.iter().enumerate() {
+                    let x = 2 * (index % WIDTH) / WIDTH;
+                    let y = 2 * (index / WIDTH) / HEIGHT;
+                    assert_eq!(*tile, frame.rgb_at(x as u32, y as u32).unwrap());
+                }
+                let grid = frame.grid(area_rect(Area([50, 50, 100, 100]), 2, 2)?)?;
+                assert!(grid.0.iter().all(|&c| Some(c) == frame.rgb_at(1, 1)));
+                assert!(
+                    frame
+                        .grid(Rect {
+                            x: 1,
+                            y: 0,
+                            w: 2,
+                            h: 1
+                        })
+                        .is_err()
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

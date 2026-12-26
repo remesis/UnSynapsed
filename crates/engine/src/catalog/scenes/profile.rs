@@ -129,6 +129,7 @@ impl ProfileLighting {
     pub(super) fn supported(&self, panel: &Panel) -> bool {
         self.pid == panel.pid
             && self.pid != hanbo::PID
+            && self.pid != kraken::HUB
             && !nommo::supported(self.pid)
             && !self.zones.is_empty()
             && (self.battery.is_none()

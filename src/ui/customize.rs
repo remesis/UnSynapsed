@@ -165,6 +165,7 @@ impl App {
                 output,
                 category: category.to_string(),
                 custom,
+                inactive: false,
             });
         };
         for &(id, title) in model.buttons {

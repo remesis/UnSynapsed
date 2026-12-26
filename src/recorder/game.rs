@@ -19,6 +19,7 @@ pub(crate) struct Take {
     previous: Option<State>,
     previous_cursor: Option<[i32; 2]>,
     start: Instant,
+    trigger_at: Option<Instant>,
     delay: Duration,
     done: bool,
 }
@@ -55,20 +56,29 @@ impl Take {
             previous: None,
             previous_cursor: None,
             start: Instant::now(),
+            trigger_at: None,
             delay: Duration::from_secs(u64::from(seconds.min(5))),
             done: false,
         })
     }
-    pub fn trigger(&mut self, active: Option<Target>) {
+    pub fn stop_trigger(&self) -> Option<(Chord, Instant)> {
+        self.trigger_at.map(|at| (self.key, at))
+    }
+
+    pub fn trigger(&mut self, active: Option<(Target, Instant)>) {
         if self.window.is_some() {
             self.done = true;
-        } else if let Some(target) = active
+        } else if let Some((target, at)) = active
+            && at >= self.start
             && target.app.eq_ignore_ascii_case(&self.app)
             && self
                 .program
                 .as_deref()
                 .is_none_or(|p| target.matches_program(p))
         {
+            // Start the countdown now. Match a later stop to the original
+            // press even when both taps were waiting in the native queue.
+            self.trigger_at = Some(at);
             self.window = Some(target);
             self.start = Instant::now();
         }
@@ -219,14 +229,32 @@ mod tests {
         Take::arm("arena".into(), vec![26], Chord { usage: 67, mods: 0 }, 0).unwrap()
     }
     #[test]
+    fn stop_is_armed_by_the_original_game_press_even_during_countdown() {
+        let mut t = take();
+        t.delay = Duration::from_secs(3);
+        let armed = t.start;
+        t.trigger(Some((target(1), armed - Duration::from_millis(1))));
+        assert!(!t.active());
+        t.trigger(None);
+        assert!(t.stop_trigger().is_none());
+        t.trigger(Some((target(1), armed)));
+        assert_eq!(t.stop_trigger(), Some((t.key, armed)));
+        t.trigger(None);
+        assert!(!t.ready(Some(&target(1)), Instant::now()));
+    }
+
+    #[test]
     fn the_trigger_requires_the_selected_game_and_tracks_its_window() {
         let mut t = take();
-        t.trigger(Some(Target {
-            app: "Other".into(),
-            window: 2,
-        }));
+        t.trigger(Some((
+            Target {
+                app: "Other".into(),
+                window: 2,
+            },
+            Instant::now(),
+        )));
         assert!(!t.active());
-        t.trigger(Some(target(1)));
+        t.trigger(Some((target(1), Instant::now())));
         assert!(t.ready(Some(&target(1)), Instant::now()));
         assert!(!t.ready(Some(&target(2)), Instant::now()));
         assert!(!t.ready(None, Instant::now()));

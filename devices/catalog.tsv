@@ -1,20 +1,48 @@
 # PID	Model	Variant	Family	Interface	MaxDPI	Control	Polling	Battery	Chroma	Options	Name
+0001	0001	Other	Mouse	-	0	-	-	-	-	-	Diamondback (1600 DPI)
+0002	0002	Other	Mouse	-	0	-	-	-	-	-	Diamondback Optical Mouse
+0003	0003	Other	Mouse	-	0	-	-	-	-	-	Krait
+0005	0005	Other	Mouse	-	0	-	-	-	-	-	Boomslang Collector’s Edition
+0007	0007	Other	Mouse	-	0	-	-	-	-	-	DeathAdder (original)
+0009	0009	Other	Mouse	-	0	-	-	-	-	-	Habu
+000A	000A	Other	Mouse	-	0	-	-	-	-	-	Mamba (original, wired)
+000C	000C	Other	Mouse	-	0	-	-	-	-	-	Lachesis (4000 DPI)
+000D	000D	Other	Mouse	-	0	-	-	-	-	-	Diamondback 3G
+000E	000E	Other	Audio	-	0	-	-	-	-	-	Megalodon
+000F	000F	Other	Receiver	-	0	-	-	-	-	-	Mamba Charging Dock (original)
+0012	0012	Other	Mouse	-	0	-	-	-	-	-	Salmosa
 0013	0013	Other	Mouse	-	0	-	-	-	-	-	Orochi 2011
 0015	0015	Other	Mouse	0	0	-	FF	-	-	-	Naga
 0016	0016	Other	Mouse	-	0	-	-	-	-	-	DeathAdder 3.5G
+0017	0017	Other	Mouse	-	0	-	-	-	-	-	Imperator (5600 DPI)
+0019	0019	Other	Keyboard	-	0	-	-	-	-	-	Marauder
+001A	001A	Other	Mouse	-	0	-	-	-	-	-	Spectre
+001B	001B	Other	Audio	-	0	-	-	-	-	microphone	Banshee
+001C	001C	Other	Mouse	-	0	-	-	-	-	-	Abyssus 3500
+001E	001E	Other	Mouse	-	0	-	-	-	-	-	Lachesis (5600 DPI)
 001F	001F	Other	Mouse	0	0	-	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Naga Epic
 0020	0020	Other	Mouse	0	0	-	FF	-	-	-	Abyssus 1800
+0021	0021	Other	Receiver	-	0	-	-	-	-	-	Naga Epic Gaming Dock
+0022	0022	Other	Mouse	-	0	-	-	-	-	-	TRON Gaming Mouse
+0023	0023	Other	Keyboard	-	0	-	-	-	-	-	TRON Gaming Keyboard
 0024	0024	Other	Mouse	0	6400	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Mamba 2012 (Wired)
 0025	0025	Other	Mouse	0	6400	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Mamba 2012 (Wireless)
 0029	0029	Other	Mouse	-	0	-	-	-	-	-	DeathAdder 3.5G Black
+002A	002A	Other	Mouse	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Mouse
+002B	002B	Other	Keyboard	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Keyboard
+002C	002C	Other	Audio	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Headset
 002E	002E	Other	Mouse	0	0	-	FF	-	-	-	Naga 2012
 002F	002F	Other	Mouse	0	0	-	FF	-	-	-	Imperator 2012
+0031	0031	Other	Receiver	-	0	-	-	-	-	-	Star Wars: The Old Republic Gaming Mouse Dock
 0032	0032	Other	Mouse	0	8200	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01	Ouroboros
+0033	0033	Other	Receiver	-	0	-	-	-	-	-	Ouroboros Gaming Dock
 0034	0034	Other	Mouse	0	8200	FF	FF	-	-	-	Taipan
+0035	0035	Other	Mouse	-	0	-	-	-	-	-	Krait 2013
 0036	0036	Other	Mouse	0	0	-	FF	-	-	-	Naga Hex (Red)
 0037	0037	Other	Mouse	0	0	-	FF	-	-	-	DeathAdder 2013
 0038	0038	Other	Mouse	0	0	-	FF	-	-	-	DeathAdder 1800
 0039	0039	Other	Mouse	0	0	-	FF	-	-	-	Orochi 2013
+003C	003C	Other	Mouse	-	0	-	-	-	-	-	Abyssus 1800
 003E	003E	Other	Mouse	0	8200	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01,led=SFF05	Naga Epic Chroma
 003F	003F	Other	Mouse	0	8200	FF	FF	FF	-	sleep=FF,threshold=FF,led=SFF01,led=SFF05	Naga Epic Chroma Dock
 0040	0040	Other	Mouse	0	8200	FF	FF	-	-	-	Naga 2014
@@ -25,8 +53,12 @@
 0045	0045	Other	Mouse	0	16000	FF	-	FF	-	sleep=FF,threshold=FF	Mamba (Wireless)
 0046	0046	Main	Mouse	0	16000	FF	00	-	-	led=SFF05	Mamba TE
 0048	0048	Other	Mouse	0	8200	FF	FF	-	-	sleep=FF,threshold=FF,led=SFF01	Orochi (Wired)
+004A	004A	Other	Receiver	-	0	-	-	-	-	-	Turret Dock
+004B	004B	Other	Mouse	-	0	-	-	-	-	-	DeathAdder TP
 004C	004C	Other	Mouse	0	16000	FF	-	-	-	led=SFF05	Diamondback Chroma
-004F	004F	Other	Mouse	0	2000	FF	FF	-	-	led=SFF04,led=SFF01	Deathadder 2000
+004D	004D	Other	Mouse	-	0	-	-	-	-	-	DeathAdder Pro (Cynosa Pro Bundle)
+004E	004E	Other	Mouse	-	0	-	-	-	-	-	Taipan 3500
+004F	004F	Other	Mouse	0	2000	FF	FF	-	-	led=SFF04,led=SFF01	DeathAdder 2000 (alternate)
 0050	0050	Main	Mouse	0	16000	3F	3F	-	-	led=S3F04,led=S3F01,led=S3F05	Naga Hex V2
 0053	0053	Main	Mouse	0	16000	FF	FF	-	-	led=SFF04,led=SFF01,led=SFF05	Naga Chroma
 0054	0054	Other	Mouse	0	3500	FF	FF	-	-	led=SFF04,led=SFF01	DeathAdder 3500
@@ -55,7 +87,7 @@
 0072	0073	Receiver	Mouse	0	16000	3F	P3F	3F	1F	sleep=FF,threshold=FF,led=E3F04,led=E3F01,stages=00	Mamba Wireless
 0073	0073	Main	Mouse	0	16000	3F	P3F	3F	1F	sleep=FF,threshold=FF,led=E3F04,led=E3F01,stages=00	Mamba Wireless
 0074	0074	Main	Mouse	0	6400	00	00	-	1F	-	Abyssus Lite
-0075	0075	Main	Mouse	0	16000	00	P00	-	1F	stages=00,timers=00,threshold=00	Turret Mouse Xbox One Edition
+0075	0075	Main	Mouse	0	16000	00	P00	00	1F	stages=00,timers=00,threshold=00	Turret Mouse Xbox One Edition
 0076	0080	BLE	Mouse	-	0	-	-	-	-	-	Pro Click
 0077	0080	Receiver	Mouse	0	16000	1F	1F	1F	-	stages=1F,sleep=FF,threshold=FF	Pro Click
 0078	0078	Main	Mouse	0	16000	FF	FF	-	1F	stages=FF,led=E3F04,hand=FF	Viper
@@ -161,34 +193,52 @@
 00EF	00EF	Main	Mouse	3	50000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 Pro Carbon Fiber Edition
 00F0	00EF	Receiver	Mouse	3	50000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 Pro Carbon Fiber Edition
 00F1	00F1	Main	Accessory	-	0	-	-	-	-	-	Mouse Dock V2 Pro
+00FD	00FD	Shared	Receiver	-	0	-	-	-	-	-	Unify Dongle
+0101	0101	Other	Mouse	-	0	-	-	-	-	-	Copperhead
+0102	0102	Other	Keyboard	-	0	-	-	-	-	-	Tarantula
+0105	0105	Other	Keyboard	-	0	-	-	-	-	-	ProType (iPod dock)
+0106	0106	Other	Keyboard	-	0	-	-	-	-	-	ProType (iPod dock)
+0109	0109	Other	Keyboard	-	0	-	-	-	-	-	Lycosa
+010B	010B	Other	Keyboard	-	0	-	-	-	-	-	Arctosa
 010D	010D	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Ultimate 2012
 010E	010E	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Stealth Edition
 010F	010F	Other	Keyboard	2	0	SFF05	-	-	-	game	Anansi
-0111	0111	Other	Keyboard	1	0	SFF05	-	-	-	profile-leds	Nostromo
+0110	0110	Other	Keyboard	-	0	-	-	-	-	-	Cyclosa
+0111	0111	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Nostromo
 0113	0113	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Orbweaver
 0114	0114	Other	Keyboard	-	0	-	-	-	-	-	DeathStalker Ultimate (Switchblade)
 0116	0116	Other	Laptop	-	0	-	-	-	-	-	Blade Pro (2014) Switchblade
-0118	0118	Other	Keyboard	1	0	SFF05	-	-	-	game	Deathstalker (Essential)
+0118	0118	Other	Keyboard	1	0	SFF05	-	-	-	game	DeathStalker
+0119	0119	Other	Keyboard	-	0	-	-	-	-	-	DeathStalker Essential
 011A	011A	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Ultimate 2013 / 2014
 011B	011B	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Stealth 2014 / Classic
 011C	011C	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Tournament Edition 2014
+011D	011D	Other	Laptop	-	0	-	-	-	-	-	Blade 14 (2013)
+011E	011E	Other	Keyboard	-	0	-	-	-	-	-	Edge Keyboard Dock
+011F	011F	Other	Keyboard	-	0	-	-	-	-	-	DeathStalker Essential 2014 (Lite)
+0200	0200	Other	Keyboard	-	0	-	-	-	-	-	Reclusa
 0201	0201	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Tartarus
-0202	0202	Other	Keyboard	1	0	SFF05	-	-	-	game	Deathstalker Expert
+0202	0202	Other	Keyboard	1	0	SFF05	-	-	-	game	DeathStalker Expert
 0203	0203	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma
 0204	0204	Other	Keyboard	1	0	SFF05	-	-	-	game	DeathStalker Chroma
 0205	0205	Other	Laptop	1	0	-	-	-	-	blade,logo	Blade Stealth
 0207	0207	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Orbweaver Chroma
 0208	0208	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Tartarus Chroma
 0209	0209	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow TE Chroma
-020F	020F	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Stealth (QHD)
+020D	020D	Other	Keyboard	-	0	-	-	-	-	-	Cynosa Pro (bundle)
+020E	020E	Other	Keyboard	-	0	-	-	-	-	-	Cynosa
+020F	020F	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade (QHD)
 0210	0210	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Pro (Late 2016)
 0211	0211	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma Overwatch
 0214	0214	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow Ultimate 2016
 0215	0215	Other	Accessory	0	0	SFF05	-	-	-	-	Core
 0216	0216	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow X Chroma
 0217	0217	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Ultimate
+0218	0218	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X Ultimate SE
+0219	0219	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X
 021A	021A	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Chroma Tournament Edition
-021E	021E	Main	Keyboard	1	0	E3F05	-	-	-	game	Ornata Chroma
+021B	021B	Other	Keyboard	-	0	-	-	-	-	-	BlackWidow X Tournament Edition
+021E	021E	Main	Keyboard	1/2	0	E3F05	-	-	3F	game	Ornata Chroma
 021F	021F	Other	Keyboard	1	0	E3F05	-	-	-	game	Ornata
 0220	0220	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Stealth (Late 2016)
 0221	0221	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma V2
@@ -205,12 +255,12 @@
 0232	0232	Other	Laptop	1	0	-	-	-	-	blade,logo	Blade Stealth (Late 2017)
 0233	0233	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 15 Advanced Model
 0234	0234	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade Pro 17
-0235	0235	Main	Keyboard	1	0	E3F05	-	-	-	game	BlackWidow Lite
-0237	0237	Main	Keyboard	1	0	E3F05	-	-	-	game	BlackWidow Essential
+0235	0235	Main	Keyboard	1/2	0	E3F05	-	-	-	game	BlackWidow Lite
+0237	0237	Main	Keyboard	1/2	0	E3F05	-	-	-	game	BlackWidow Essential
 0239	0239	Main	Laptop	1/2	0	-	-	-	-	blade	Blade Stealth 13 Base Model
 023A	023A	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 15 Advanced Model
 023B	023B	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Base Model
-023E	023E	Main	Keyboard	2	0	-	-	-	1F	timers=1F	Turret Keyboard Xbox One Edition
+023E	023E	Main	Keyboard	2	0	-	-	00	1F	timers=1F	Turret Keyboard Xbox One Edition
 023F	023F	Main	Keyboard	1/2	0	E3F05	-	-	1F	game	Cynosa Lite
 0240	0240	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Mercury White
 0241	0241	Main	Keyboard	1/2	0	E3F05	-	-	1F	game	BlackWidow
@@ -238,8 +288,8 @@
 025A	025A	Main	Keyboard	2	0	E3F05	-	3F	1F	game,threshold=FF,timers=1F	BlackWidow V3 Pro
 025B	025A	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V3 Pro
 025C	025A	Receiver	Keyboard	2	0	E9F05	-	9F	9F	game,threshold=FF,timers=9F	BlackWidow V3 Pro
-025D	025D	Main	Keyboard	2	0	E1F05	-	-	-	game	Ornata V2
-025E	025E	Main	Keyboard	1	0	E1F05	-	-	-	game	Cynosa V2
+025D	025D	Main	Keyboard	2	0	E1F05	-	-	1F	game	Ornata V2
+025E	025E	Main	Keyboard	1/2	0	E1F05	-	-	1F	game	Cynosa V2
 0266	0266	Main	Keyboard	3	0	-	-	-	1F	game	Huntsman V2 Analog
 0268	0268	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Base Model
 0269	0269	Main	Keyboard	2	0	E3F05	-	-	1F	game	Huntsman Mini
@@ -303,9 +353,9 @@
 02C5	02C5	Main	Laptop	1/2	0	-	-	-	1F	blade,logo,fn-state	Blade 14
 02C6	02C6	Main	Laptop	1/2	0	-	-	-	1F	blade,logo,fn-state,blade-game	Blade 16
 02C7	02C7	Main	Laptop	1/2	0	-	-	-	1F	blade,logo,fn-state,blade-game	Blade 18
-02C9	02CC	Receiver	Keyboard	2	0	-	9F/4000	-	9F	switches,timers=9F	BlackWidow V4 Low-profile HyperSpeed
+02C9	02CC	Receiver	Keyboard	2	0	-	9F/4000	80	9F	switches,timers=9F	BlackWidow V4 Low-profile HyperSpeed
 02CA	02CC	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V4 Low-profile HyperSpeed
-02CC	02CC	Main	Keyboard	3	0	-	1F/1000	-	1F	switches,timers=1F	BlackWidow V4 Low-profile HyperSpeed
+02CC	02CC	Main	Keyboard	3	0	-	1F/1000	00	1F	switches,timers=1F	BlackWidow V4 Low-profile HyperSpeed
 02CD	02CD	Main	Keyboard	3	0	E1F05	-	1F	1F	game,fn-swap,timers=1F	Joro
 02CE	02CD	BLE	Keyboard	-	0	-	-	-	-	-	Joro
 02CF	02CF	Main	Keyboard	3	0	-	1F/8000	-	1F	game	Huntsman V3 Pro 8KHz
@@ -318,19 +368,20 @@
 02D6	02D7	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V4 Tenkeyless Hyperspeed
 02D7	02D7	Main	Keyboard	3	0	E1F05	1F/1000	1F	1F	game,switches,timers=1F	BlackWidow V4 Tenkeyless Hyperspeed
 02D8	02D8	Main	Keyboard	3	0	-	1F/8000	-	1F	-	Huntsman Signature Edition
-02DA	02CD	Receiver	Keyboard	2	0	-	-	-	9F	fn-swap,timers=9F	Joro
+02DA	02CD	Receiver	Keyboard	2	0	-	-	80	9F	fn-swap,timers=9F	Joro
 02E0	02E0	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 16
 02E1	02E1	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 18
-02E3	02E3	Main	Keyboard	2	0	E1F05	1F/1000	-	-	game,switches	Reclusa X Mini 65%
+02E3	02E3	Main	Keyboard	2	0	E1F05	1F/1000	-	1F	game,switches	Reclusa X Mini 65%
 02E4	02E4	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 HE Magnetic Mini 65% 8KHz
 02E5	02E5	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 Tenkeyless 8KHZ
 02E6	02E6	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 Pro Low-Profile Tenkeyless 8KHz
-02EA	02EA	Main	Keyboard	3	0	-	1F/8000	-	-	game	Huntsman V3 HE Magnetic Tenkeyless 8KHz
+02EA	02EA	Main	Keyboard	3	0	-	1F/8000	-	1F	game	Huntsman V3 HE Magnetic Tenkeyless 8KHz
 02EB	02EB	Main	Keypad	3	0	E1F00	1F/8000	-	1F	-	Tartarus V2 Pro
 02F0	02F0	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	BlackWidow V4 75% XBOX 25 Anniversary Edition
 02F4	02F4	Main	Keyboard	3	0	E1F00	1F/8000	1F	1F	game-live,timers=1F	Reclusa Mini 65%
 02F5	02F4	Receiver	Keyboard	3	0	E9F00	9F/1000	9F	9F	timers=9F	Reclusa Mini 65%
 02F6	02F4	BLE	Keyboard	-	0	-	-	-	-	-	Reclusa Mini 65%
+0300	0300	Other	Gamepad	-	0	-	-	-	-	-	Hydra
 0301	0301	Main	Hue	-	0	-	-	-	-	-	Philips Hue
 0309	0309	Main	Audio	-	0	-	-	-	-	kitty-ble	Kraken BT Sanrio Limited Edition
 030A	030A	Main	Mainboard	-	0	-	-	-	-	asrock	ASRock B550 Taichi Razer Edition
@@ -341,39 +392,64 @@
 0310	0310	Main	Iot strip	-	0	-	-	-	-	-	Aether Light Strip
 0316	0316	Main	Iot strip	-	0	-	-	-	-	-	Aether Monitor Light Bar
 0317	0317	Main	Iot strip	-	0	-	-	-	-	-	Aether Standing Light Bars
+0401	0401	Other	Arcade controller	-	0	-	-	-	-	-	Panthera (PS4)
+0402	0402	Other	Arcade controller	-	0	-	-	-	-	-	Panthera (PS3)
 0501	0501	Other	Audio	3	0	-	-	-	-	kraken	Kraken Classic
+0502	0502	Other	Audio	-	0	-	-	-	-	microphone	Kraken USB
+0503	0503	Other	Microphone	-	0	-	-	-	-	microphone	Seiren
 0504	0504	Other	Audio	3	0	-	-	-	-	kraken	Kraken 7.1 Chroma
 0506	0506	Other	Audio	3	0	-	-	-	-	kraken	Kraken 7.1
+0507	0507	Other	Audio	-	0	-	-	-	-	-	Kraken USB Crossfire
+0508	0508	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Pro
+050D	050D	Other	Audio	-	0	-	-	-	-	-	Kraken 7.1 Special Edition
+050F	050F	Other	Audio	-	0	-	-	-	-	microphone	ManO'War 7.1
 0510	0510	Other	Audio	3	0	-	-	-	-	kraken	Kraken 7.1 V2
+0511	0511	Other	Microphone	-	0	-	-	-	-	microphone	Seiren X
+0512	0512	Other	Audio	-	0	-	-	-	-	microphone	USB Audio Enhancer
+0514	0514	Other	Audio	-	0	-	-	-	-	microphone	Electra V2 USB
+0516	0516	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Elite
 0517	0517	Main	Speaker	1	0	-	-	-	1F	-	Nommo Chroma
 0518	0518	Main	Speaker	1	0	-	-	-	1F	-	Nommo Pro
+0519	0519	Other	Audio	-	0	-	-	-	-	-	Kraken ANC V2
 051A	051A	Main	Audio	5	0	-	-	-	-	sound	Nari Ultimate
+051B	051B	Other	Audio	-	0	-	-	-	-	-	Nari Ultimate (USB cable)
 051C	051C	Main	Audio	5	0	-	-	-	-	sound	Nari
+051D	051D	Other	Audio	-	0	-	-	-	-	-	Nari (USB cable)
 051E	051E	Main	Audio	3	0	-	-	-	-	sound	Nari Essential
+051F	051F	Other	Audio	-	0	-	-	-	-	-	Nari Essential (USB cable)
 0520	0520	Main	Audio	5	0	-	-	-	-	kraken	Kraken Tournament Edition 2019 (USB Audio Controller)
 0521	0521	Main	Audio	3	0	-	-	-	-	sound	Kraken Kitty Edition
+0522	0522	Other	Audio earphones	-	0	-	-	-	-	-	Hammerhead USB-C ANC
+0524	0524	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Emote (USB Audio)
 0526	0526	Main	Audio	3	0	-	-	-	-	sound	Kraken X USB
 0527	0527	Main	Audio	3	0	-	-	-	-	kraken	Kraken Ultimate
 0528	0528	Main	Audio	3	0	-	-	-	-	sound	BlackShark V2 Pro
 0529	0529	Main	Audio	-	0	-	-	-	-	microphone	USB Sound Card
 052C	052D	Receiver	Audio	-	0	-	-	-	-	nxp	Kraken V3 Pro
 052D	052D	Main	Audio	-	0	-	-	-	-	nxp	Kraken V3 Pro
+052E	052E	Other	Audio	-	0	-	-	-	-	-	BlackShark V2 Pro (USB cable)
 0530	0530	Main	Audio	-	0	-	-	-	-	kitty-ble	Kraken BT Kitty Edition
+0531	0531	Other	Microphone	-	0	-	-	-	-	microphone	Seiren Mini
 0532	0532	Main	Speaker	2	0	E1F00	-	-	1F	-	Leviathan V2
 0533	0533	Main	Audio	3	0	-	-	-	-	sound	Kraken V3 HyperSense
 0534	0534	Main	Audio	-	0	-	-	-	-	kitty-ble	Kraken BT - Hello Kitty and Friends Edition
+0536	0536	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X
 0537	0537	Main	Audio	3	0	-	-	-	-	sound	Kraken V3 X
 0539	0539	Main	Audio	3	0	-	-	-	-	sound	Barracuda Pro
-053A	0539	Receiver	Audio	-	0	-	-	-	-	-	Barracuda Pro
+053A	0539	Receiver	Audio	3	0	-	-	-	-	sound	Barracuda Pro
 053B	053B	Main	Audio	3	0	-	-	-	-	sound	Barracuda
-053C	053B	Receiver	Audio	-	0	-	-	-	-	-	Barracuda
+053C	053B	Receiver	Audio	3	0	-	-	-	-	sound	Barracuda
+053D	053D	Other	Audio	-	0	-	-	-	-	microphone	USB Audio
 053E	053E	Main	Mixer	6	0	-	-	-	-	mixer	Audio Mixer
 0542	0542	Main	Microphone	-	0	-	-	-	-	microphone	Seiren V2 Pro
 0543	0543	Main	Microphone	-	0	-	-	-	-	microphone	Seiren V2 X
+0544	0544	Other	Audio	-	0	-	-	-	-	microphone	Kaira Pro 2.4
 0548	0548	Main	Speaker	4	0	-	-	-	1F	-	Leviathan V2 Pro
 0549	0549	Main	Audio	3	0	-	-	-	-	sound	Kraken V3
 054A	054A	Main	Speaker	0	0	-	-	-	1F	-	Leviathan V2 X
 054C	0532	BLE	Speaker	-	0	-	-	-	-	-	Leviathan V2
+054E	054E	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X
+0552	0552	Other	Audio	-	0	-	-	-	-	microphone	Barracuda X 2.4
 0554	0554	Main	Audio	3	0	-	-	-	-	sound	Kraken Kitty V2 Pro
 0555	0555	Main	Audio	3	0	-	-	-	-	sound	BlackShark V2 Pro
 0558	0548	BLE	Speaker	-	0	-	-	-	-	-	Leviathan V2 Pro
@@ -430,11 +506,21 @@
 05B3	05B3	Main	Audio	0	0	-	-	1F	-	valkyrie	Barracuda V2 X
 05B6	05B6	Main	Audio	0	0	E1F00	-	-	-	-	Kraken Kitty V3
 05B9	05B9	Main	Audio earphones	3	0	E1F00	-	-	-	-	Hammerhead V3 Chroma
+0705	0705	Other	Gamepad	-	0	-	-	-	-	-	Raiju Mobile (USB)
+0900	0900	Other	Gamepad	-	0	-	-	-	-	-	Serval
 0904	0904	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
+0A00	0A00	Other	Arcade controller	-	0	-	-	-	-	-	Atrox Arcade Stick for Xbox One
+0A02	0A02	Other	Audio	-	0	-	-	-	-	microphone	ManO'War
+0A03	0A03	Other	Gamepad	-	0	-	-	-	-	-	Wildcat
+0A14	0A14	Other	Gamepad	-	0	-	-	-	-	-	Wolverine Ultimate
+0A15	0A15	Other	Gamepad	-	0	-	-	-	-	-	Wolverine Tournament Edition
 0A21	0A21	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
-0A22	0A22	Main	Mouse	0	16000	00	00	-	1F	stages=00,timers=00,threshold=00	Turret Mouse Gears Of War 5 Edition
-0A23	0A23	Main	Keyboard	2	0	-	-	-	1F	timers=1F	Turret Keyboard Gears Of War 5 Edition
+0A22	0A22	Main	Mouse	0	16000	00	00	00	1F	stages=00,timers=00,threshold=00	Turret Mouse Gears Of War 5 Edition
+0A23	0A23	Main	Keyboard	2	0	-	-	00	1F	timers=1F	Turret Keyboard Gears Of War 5 Edition
 0A24	0A24	Main	Keyboard	2	0	E3F05	-	-	1F	game	BlackWidow V3 Tenkeyless
+0A29	0A29	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2
+0A2E	0A2E	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Chroma
+0A3A	0A3A	Other	Earbuds	-	0	-	-	-	-	microphone	Hammerhead HyperSpeed 2.4
 0A3F	0A4C	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Pro Xbox
 0A43	0A45	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Tournament Edition Xbox
 0A45	0A45	Main	Gamepad	1	0	-	-	-	-	gamepad	Wolverine V3 Tournament Edition Xbox
@@ -473,6 +559,7 @@
 0A7D	0A7C	USB	Gamepad	1	0	-	-	-	-	gamepad	Wolverine V4 Tournament Edition
 0A81	0A81	Main	Earbuds	0	0	-	-	-	-	earbuds	Hammerhead V3 X Hyperspeed Kuromi Edition
 0A82	0A81	BLE	Earbuds	-	0	-	-	-	-	-	Hammerhead V3 X Hyperspeed Kuromi Edition
+0B00	0B00	Other	Accessory	-	0	-	-	-	-	-	OSVR HDK
 0C00	0C00	Main	Mouse mat	0	0	SFF05	-	-	-	-	Firefly Hard Edition
 0C01	0C01	Main	Mouse mat	0	0	-	-	-	1F	-	Goliathus Chroma
 0C02	0C02	Main	Mouse mat	0	0	-	-	-	1F	-	Goliathus Extended Chroma
@@ -480,9 +567,11 @@
 0C05	0C05	Main	Mouse mat	0	0	-	-	-	1F	-	Strider Chroma
 0C06	0C06	Main	Mouse mat	0	0	-	-	-	1F	-	Goliathus Chroma 3XL
 0C08	0C08	Main	Mouse mat	0	0	-	-	-	1F	-	Firefly V2 Pro
+0D00	0D00	Other	Game capture card	-	0	-	-	-	-	-	Ripsaw
 0D03	0D03	Main	Game capture card	-	0	-	-	-	-	sound	Ripsaw HD
 0D06	0D06	Main	Stream controller	-	0	-	-	-	-	stream	Stream Controller
 0D09	0D09	Main	Stream controller	-	0	-	-	-	-	stream	Stream Controller X
+0E01	0E01	Other	Camera	-	0	-	-	-	-	microphone	Stargazer (Microphone)
 0E03	0E03	Main	Camera	-	0	-	-	-	-	camera	Kiyo
 0E05	0E05	Main	Camera	-	0	-	-	-	-	camera	Kiyo Pro
 0E06	0E06	Main	Camera	-	0	-	-	-	-	camera	Kiyo X
@@ -490,16 +579,21 @@
 0E0A	0E0A	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2 Pro
 0E0B	0E0B	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2
 0E0C	0E0C	Main	Camera	-	0	-	-	-	-	camera	Kiyo V2 X
+0F00	0F00	Other	Desktop	-	0	-	-	-	-	-	Lenovo ideacentre Y900 RE
+0F01	0F01	Other	Monitor	-	0	-	-	-	-	-	Lenovo Y27g RE
+0F03	0F03	Other	Audio	-	0	-	-	-	-	-	Tiamat 7.1 V2
 0F07	0F07	Other	Accessory	0	0	SFF05	-	-	-	-	Chroma Mug Holder
 0F08	0F08	Main	Accessory	0	0	-	-	-	1F	-	Base Station Chroma
 0F09	0F09	Main	Accessory	2	0	-	-	-	1F	-	Chroma HDK
+0F0C	0F0C	Other	Case	-	0	-	-	-	-	-	NZXT S340 Elite
 0F0D	0F0D	Main	Accessory	0	0	-	-	-	1F	-	Laptop Stand Chroma
+0F0E	0F0E	Other	Case	2	0	-	-	-	3F	-	Chroma PC Case Lighting Kit
 0F12	0F12	Main	Monitor	0	0	-	-	-	1F	-	Raptor 27
 0F13	0F13	Main	Case	2	0	-	-	-	1F	-	Lian Li O11 Dynamic
 0F17	0F17	Main	Case	2	0	-	-	-	1F	-	Tomahawk Chassis
-0F19	0F19	Other	Accessory	-	0	-	-	-	-	-	Kraken Kitty Edition
+0F19	0F19	Other	Accessory	1	0	-	-	-	1F	-	Kraken Kitty Edition (Chroma Control)
 0F1A	0F1A	Main	eGPU	2	0	-	-	-	1F	-	Core X Chroma
-0F1B	0F1B	Main	Microphone	-	0	-	-	-	-	microphone	Seiren Emote
+0F1B	0F1B	Main	Microphone	-	0	-	-	-	-	-	Seiren Emote (Display)
 0F1D	0F1D	Main	Accessory	0	0	-	-	-	1F	-	Bungee V3 Chroma
 0F1F	0F1F	Main	Argb controller	0	0	-	-	-	3F	argb	Chroma Addressable RGB Controller
 0F20	0F20	Main	Accessory	0	0	-	-	-	1F	-	Base Station V2 Chroma
@@ -525,6 +619,14 @@
 0F6A	0F6A	Main	Accessory	2	0	-	-	-	1F	-	Base Station V3 Chroma
 0F6D	0F6D	Main	Chair	0	0	-	-	-	-	haptics	Soma Sensa HD Haptics
 0F6E	0F6D	BLE	Chair	-	0	-	-	-	-	-	Soma Sensa HD Haptics
+1000	1000	Other	Gamepad	-	0	-	-	-	-	-	Raiju
+1004	1004	Other	Gamepad	-	0	-	-	-	-	-	Raiju Ultimate (USB)
+1007	1007	Other	Gamepad	-	0	-	-	-	-	-	Raiju Tournament Edition (USB)
+1008	1008	Other	Arcade controller	-	0	-	-	-	-	-	Panthera Evo
+100B	100B	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Wired)
+100C	100C	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Receiver)
+1010	100B	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Wired, PC mode)
+1011	100C	Other	Gamepad	-	0	-	-	-	-	-	Wolverine V2 Pro (Receiver, PC mode)
 1012	1013	PS	Arcade controller	-	0	-	-	-	-	-	Kitsune
 1013	1013	Main	Arcade controller	2	0	-	-	-	-	gamepad	Kitsune
 101B	101C	Receiver	Audio	5	0	-	-	-	-	headset	BlackShark V3 Pro For Playstation
@@ -545,10 +647,14 @@
 1031	1030	PS	Gamepad	-	0	-	-	-	-	-	Raiju V3 Pro  Signature Edition
 1032	1030	Receiver	Gamepad	1	0	-	-	-	-	gamepad	Raiju V3 Pro  Signature Edition
 1033	1030	BLE	Gamepad	-	0	-	-	-	-	-	Raiju V3 Pro  Signature Edition
+1100	1100	Other	Gamepad	-	0	-	-	-	-	-	Raion Fightpad for PS4
+1400	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
+1401	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
 1402	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
 1405	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
 1406	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
 1407	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
+1507	1507	Other	Earbuds	-	0	-	-	-	-	microphone	Hammerhead Pro HyperSpeed 2.4
 B005	B005	Main	Mouse	3	33000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	Viper V4 HyperSpeed
 B006	B005	BLE	Mouse	-	0	-	-	-	-	-	Viper V4 HyperSpeed
 B007	B007	Main	Mouse	3	33000	1F	1F/8000/1F	1F	-	stages=1F,sleep=1F,threshold=1F	DeathAdder V4 HyperSpeed

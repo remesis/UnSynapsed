@@ -99,7 +99,7 @@ fn command(port: &mut (impl Read + Write), transaction: u8, command: Command) ->
     bail!("Missing matching controller response")
 }
 
-fn identify(port: &mut (impl Read + Write), first: u8) -> Result<Identity> {
+fn read_version(port: &mut (impl Read + Write), first: u8) -> Result<[u8; 9]> {
     let response = command(port, first, Command::Version)?;
     let version: [u8; 9] = response
         .as_slice()
@@ -109,6 +109,21 @@ fn identify(port: &mut (impl Read + Write), first: u8) -> Result<Identity> {
         version[..3] != [0; 3] && version[..3] != [255; 3],
         "Missing controller firmware"
     );
+    Ok(version)
+}
+
+// The firmware card needs only the version. Keep serial-number queries
+// and the brightness setter confined to the Stream Controller editor.
+pub(super) fn firmware(port: &mut (impl Read + Write), first: u8) -> Result<[u8; 3]> {
+    ensure!((2..=28).contains(&first), "Invalid controller transaction");
+    handshake(port)?;
+    let result = read_version(port, first).map(|v| [v[0], v[1], v[2]]);
+    let _ = port.write_all(&CLOSE);
+    result
+}
+
+fn identify(port: &mut (impl Read + Write), first: u8) -> Result<Identity> {
+    let version = read_version(port, first)?;
     let response = command(port, first + 1, Command::Serial)?;
     let serial: [u8; 28] = response
         .as_slice()

@@ -337,9 +337,35 @@ impl Temporary {
     }
 }
 
+enum ModeReply {
+    Standard,
+    Buttons { short: bool },
+    Changed,
+}
+
+impl ModeReply {
+    fn read(&mut self, link: &mut Link, tx: u8) -> Result<bool> {
+        match self {
+            Self::Standard => return onboard::driver_mode(link, tx),
+            Self::Buttons { short } => {
+                let (driver, current) = onboard::button_mode(link, tx)?;
+                if *short == current {
+                    return Ok(driver);
+                }
+                // Confirmation may retry a read. A changed reply shape
+                // invalidates this lease even if the next reply matches.
+                *self = Self::Changed;
+            }
+            Self::Changed => {}
+        }
+        bail!("Device mode changed")
+    }
+}
+
 struct Driver {
     link: Link,
     tx: u8,
+    reply: ModeReply,
     restore_driver: bool,
     cleanup_reported: bool,
     hybrid_slot: Option<Option<u8>>,
@@ -402,14 +428,17 @@ impl Driver {
                 "Unsupported thumbstick interface"
             ),
         }
-        let driver = if matches!(mode, Mode::Hybrid { .. }) {
+        let (driver, reply) = if matches!(mode, Mode::Hybrid { .. }) {
             // A receiver can still report the previous mode immediately
             // after a profile transition. Wait for native mode without
             // writing anything or adopting an unknown software-mode owner.
             await_hybrid_native(&mut link, tx, deadline)?;
-            false
+            (false, ModeReply::Standard)
+        } else if matches!(mode, Mode::Buttons { .. }) {
+            let (driver, short) = onboard::button_mode(&mut link, tx)?;
+            (driver, ModeReply::Buttons { short })
         } else {
-            onboard::driver_mode(&mut link, tx)?
+            (onboard::driver_mode(&mut link, tx)?, ModeReply::Standard)
         };
         // Hybrid must acquire its own transition from confirmed native
         // mode, on wired and receiver routes alike. Borrowing an existing
@@ -436,6 +465,7 @@ impl Driver {
             travel,
             link,
             tx,
+            reply,
             restore_driver: false,
             cleanup_reported: false,
             hybrid_slot: match mode {
@@ -493,21 +523,19 @@ impl Driver {
         {
             // A timed-out restoration can still have succeeded. Read the
             // original link once without sending a second mode change.
-            if !driver && matches!(onboard::driver_mode(&mut self.link, tx), Ok(false)) {
+            if !driver && matches!(self.reply.read(&mut self.link, tx), Ok(false)) {
                 return Ok(());
             }
             return Err(e);
         }
-        self.link.confirm(
-            |l| Ok(onboard::driver_mode(l, tx)? == driver),
-            "Device mode",
-        )
+        self.link
+            .confirm(|l| Ok(self.reply.read(l, tx)? == driver), "Device mode")
     }
     fn verify(&mut self) -> Result<()> {
         if let Some(slot) = self.hybrid_slot {
             onboard::guard(&mut self.link, slot)?;
         }
-        if !onboard::driver_mode(&mut self.link, self.tx)? {
+        if !self.reply.read(&mut self.link, self.tx)? {
             // A later return to software mode belongs to another controller.
             // A missing reply still requires a fresh read at cleanup.
             self.restore_driver = false;
@@ -554,10 +582,10 @@ impl Driver {
             // Retry only the read on the original owned Hybrid transport.
             // A transient missing reply must not strand our Driver Mode.
             // Never retry a mode-changing command or borrow an unknown owner.
-            let mut mode = onboard::driver_mode(&mut self.link, self.tx);
+            let mut mode = self.reply.read(&mut self.link, self.tx);
             if self.hybrid_slot.is_some() && mode.is_err() {
                 std::thread::sleep(Duration::from_millis(40));
-                mode = onboard::driver_mode(&mut self.link, self.tx);
+                mode = self.reply.read(&mut self.link, self.tx);
             }
             if mode? {
                 self.set(false)?;

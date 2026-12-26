@@ -1,6 +1,7 @@
 //! One window and tray. Each duplicate USB device gets its own editor,
 //! worker queue, readback cache and local playback state. There is no mutable
 //! process-wide "currently selected" hardware target.
+use super::game_keys::DesktopAccess;
 use super::*;
 use crate::catalog::{
     PRODUCTS,
@@ -45,19 +46,34 @@ impl Card {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LightingPreference {
+    Management,
+    Games,
+}
+impl LightingPreference {
+    pub fn failure(self) -> &'static str {
+        match self {
+            Self::Management => "Could not save the device lighting preference.",
+            Self::Games => "Could not save the game lighting preference.",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Navigation {
     pub current: Option<(Unit, usize)>,
+    pub(super) desktop_unavailable: bool,
     pub primary: Vec<u16>,
     #[cfg(target_os = "macos")]
     pub menu_temperatures: bool,
     #[cfg(target_os = "macos")]
     pub menu_temperatures_request: Option<bool>,
     pub cards: Vec<Card>,
-    pub lighting_request: Option<bool>,
+    pub lighting_request: Option<(LightingPreference, bool)>,
+    pub lighting_retry: Option<LightingPreference>,
     pub language_request: Option<Language>,
     pub game_lighting: bool,
-    pub game_request: Option<bool>,
     pub api_status: &'static str,
     #[cfg(windows)]
     pub presentation: Presentation,
@@ -104,6 +120,8 @@ impl App {
             return;
         }
         if self.game_keys.blocks.is_some()
+            || self.recorder.is_some()
+            || self.editor.game_take.is_some()
             || self.routing_audio()
             || self.freyja.active()
             || self.mixer.session.is_some()
@@ -133,7 +151,7 @@ impl App {
         if !self.save_profile_edits() {
             return;
         }
-        self.product.stop_video();
+        self.product.stop_previews();
         self.devices.next = Some(dest);
     }
 
@@ -153,6 +171,7 @@ impl App {
 
     fn secondary(ctx: &Context, artwork: art::Artwork, unit: Unit, number: usize) -> Box<Self> {
         let mut a = Box::new(Self::with_art(ctx, artwork));
+        a.game_keys = game_keys::State::hidden();
         a.devices.current = Some((unit, number));
         a.set_library(Library::load(route(a.pid).model));
         a.desk.dock = a.live_profile(Target::Dock);
@@ -187,6 +206,9 @@ pub(crate) struct Window {
     peers: BTreeMap<Unit, Box<App>>,
     numbers: BTreeMap<Unit, usize>,
     active: Option<Unit>,
+    // A numbered library may be the only input device at startup. Never
+    // pick a winner among twins or override an explicit workspace choice.
+    allow_retained: bool,
 }
 
 impl Window {
@@ -206,6 +228,7 @@ impl Window {
             peers: Default::default(),
             numbers: Default::default(),
             active: None,
+            allow_retained: true,
         }
     }
     fn foreground<T>(&mut self, f: impl FnOnce(&mut App) -> T) -> T {
@@ -213,6 +236,40 @@ impl Window {
             Scope::Device(u).run(|| f(self.peers.get_mut(&u).unwrap()))
         } else {
             self.primary.run(|| f(&mut self.main))
+        }
+    }
+    fn change_lighting(&mut self, preference: LightingPreference, enabled: bool) {
+        use LightingPreference::{Games, Management};
+        if preference == Games && self.main.hardware.lighting_disabled {
+            return;
+        }
+        // Revoke capture and game access before any disk I/O. A locked or
+        // stale desktop file must not keep a live session running.
+        if !enabled {
+            for app in std::iter::once(&mut self.main).chain(self.peers.values_mut()) {
+                if preference == Management {
+                    app.set_lighting_management(false);
+                }
+                app.devices.game_lighting = false;
+            }
+            self.chroma.set(false);
+        }
+        let saved = self.primary.run(|| match preference {
+            Management => self.main.save_lighting_management(enabled),
+            Games => self.main.save_game_lighting(enabled),
+        });
+        for app in std::iter::once(&mut self.main).chain(self.peers.values_mut()) {
+            if saved {
+                app.devices.lighting_retry = None;
+                if preference == Management && enabled {
+                    app.set_lighting_management(true);
+                }
+            } else if !enabled {
+                app.devices.lighting_retry = Some(preference);
+            }
+        }
+        if !saved && self.active.is_some() {
+            self.foreground(|app| app.info(preference.failure()));
         }
     }
     fn synchronize(&mut self, ctx: &Context) {
@@ -267,6 +324,7 @@ impl Window {
             });
             app.set_lighting_management(!self.main.hardware.lighting_disabled);
             app.devices.game_lighting = game_lighting;
+            app.devices.lighting_retry = self.main.devices.lighting_retry;
             if Some(unit) != active {
                 Scope::Device(unit).run(|| app.background(ctx));
             }
@@ -305,7 +363,9 @@ impl Window {
             }
             Destination::Primary(pid) => (None, pid),
         };
-        self.focus_workspace(next);
+        if !self.focus_workspace(next) {
+            return;
+        }
         self.foreground(|app| {
             if let Some(pid) = pid {
                 app.open_product(pid)
@@ -314,17 +374,104 @@ impl Window {
             }
         });
     }
-    fn focus_workspace(&mut self, next: Option<Unit>) {
-        if next != self.active {
-            self.foreground(|app| app.shortcuts.suspend());
-            if let Some(old) = self.active {
-                self.main.swap_window(self.peers.get_mut(&old).unwrap());
-            }
-            if let Some(unit) = next {
-                self.main.swap_window(self.peers.get_mut(&unit).unwrap());
-            }
-            self.active = next;
+    fn sync_desktop_access(&mut self) -> bool {
+        self.sync_desktop_access_with(App::set_desktop_access)
+    }
+    fn sync_desktop_access_with(
+        &mut self,
+        set: impl Fn(&mut App, DesktopAccess) -> anyhow::Result<()>,
+    ) -> bool {
+        if self.active.is_some() {
+            return true;
         }
+        let retained = match self.main.hardware.units.as_slice() {
+            [u] if self.allow_retained
+                && !self.main.devices.desktop_unavailable
+                && !self.main.hardware.inventory_failed()
+                && !u.bluetooth
+                && self.peers.get(u).is_some_and(|app| {
+                    app.hardware.connected.contains(&u.pid)
+                        && app.hardware.arrivals.get(&u.pid) == Some(u)
+                })
+                && self.main.can_delegate_keys() =>
+            {
+                Some(*u)
+            }
+            _ => None,
+        };
+        let mut error = None;
+        // Release the old owner before authorizing any other workspace,
+        // including when a replacement USB arrival uses the same port.
+        for (&unit, app) in &mut self.peers {
+            if Some(unit) != retained
+                && let Err(e) = Scope::Device(unit).run(|| set(app, DesktopAccess::Hidden))
+            {
+                error.get_or_insert(e);
+            }
+        }
+        if let Some(unit) = retained.filter(|_| error.is_none()) {
+            let reserved = self.main.enabled_shortcut_keys();
+            let result = self
+                .primary
+                .run(|| set(&mut self.main, DesktopAccess::Hidden))
+                .and_then(|()| {
+                    Scope::Device(unit).run(|| {
+                        set(
+                            self.peers.get_mut(&unit).unwrap(),
+                            DesktopAccess::Retained(reserved),
+                        )
+                    })
+                });
+            error = result.err();
+        }
+        if let Some(e) = error {
+            self.allow_retained = false;
+            // Drop queued actions from before the failed release. Do not
+            // select another owner or let the tray start work this tick.
+            self.main.shortcuts.suspend();
+            self.main
+                .shortcuts
+                .playback_failed(format!("Local key playback stopped. {e:#}"));
+            self.main.halt_on_failure();
+            return false;
+        }
+        if retained.is_none() {
+            self.main.game_keys.select_workspace();
+        }
+        true
+    }
+    fn focus_workspace(&mut self, next: Option<Unit>) -> bool {
+        if next == self.active {
+            return true;
+        }
+        self.allow_retained = false;
+        if !self.sync_desktop_access() {
+            return false;
+        }
+        let released = self.foreground(|app| {
+            let result = app.set_desktop_access(DesktopAccess::Hidden);
+            app.shortcuts.suspend();
+            let failed = app.halt_on_failure();
+            if let Err(e) = result {
+                app.info(format!("Local key playback stopped. {e:#}"));
+            } else if !failed {
+                return true;
+            }
+            app.game_keys.select_workspace();
+            false
+        });
+        if !released {
+            return false;
+        }
+        if let Some(old) = self.active {
+            self.main.swap_window(self.peers.get_mut(&old).unwrap());
+        }
+        if let Some(unit) = next {
+            self.main.swap_window(self.peers.get_mut(&unit).unwrap());
+        }
+        self.active = next;
+        self.foreground(|app| app.game_keys.select_workspace());
+        true
     }
     fn tray_choice(&mut self, item: crate::tray::Item) {
         if item.unit.is_some_and(|unit| {
@@ -345,7 +492,9 @@ impl Window {
             }) {
                 return;
             }
-            self.focus_workspace(item.unit);
+            if !self.focus_workspace(item.unit) {
+                return;
+            }
         }
         self.foreground(|app| app.choose_tray_item(item));
     }
@@ -548,6 +697,12 @@ impl Window {
 
     // The Wayland tray can own this session without a native window or GL frame.
     pub(crate) fn tick(&mut self, ctx: &Context) -> bool {
+        // Revoke a retained mapping before recording or dispatching any
+        // newly enabled shortcuts. Recheck after inventory before peers run.
+        if !self.sync_desktop_access() {
+            ctx.request_repaint();
+            return self.main.closing;
+        }
         let (closing, waiting) = self.foreground(|a| {
             a.tick(ctx);
             (a.closing, a.exit_after_io)
@@ -555,6 +710,10 @@ impl Window {
         if !closing && !waiting {
             if self.active.is_some() {
                 self.primary.run(|| self.main.background(ctx));
+            }
+            if !self.sync_desktop_access() {
+                ctx.request_repaint();
+                return closing;
             }
             self.synchronize(ctx);
             self.synchronize_api(ctx);
@@ -574,7 +733,7 @@ impl eframe::App for Window {
     fn ui(&mut self, root: &mut Ui, frame: &mut eframe::Frame) {
         #[cfg(windows)]
         let preferred = self.main.desktop_composition();
-        let (next, lighting, games, tabs, language) = self.foreground(|a| {
+        let (next, lighting, tabs, language) = self.foreground(|a| {
             #[cfg(windows)]
             {
                 a.devices.presentation.preferred = preferred;
@@ -588,7 +747,6 @@ impl eframe::App for Window {
             (
                 a.devices.next.take(),
                 a.devices.lighting_request.take(),
-                a.devices.game_request.take(),
                 a.desk.tabs.take_changes(),
                 a.devices.language_request.take(),
             )
@@ -628,25 +786,8 @@ impl eframe::App for Window {
             }
             root.ctx().request_repaint();
         }
-        if let Some(enabled) = lighting {
-            if self
-                .primary
-                .run(|| self.main.save_lighting_management(enabled))
-            {
-                self.main.set_lighting_management(enabled);
-                for app in self.peers.values_mut() {
-                    app.set_lighting_management(enabled);
-                }
-            } else if self.active.is_some() {
-                self.foreground(|app| app.info("Could not save the device lighting preference."));
-            }
-            root.ctx().request_repaint();
-        }
-        if let Some(enabled) = games {
-            if !self.primary.run(|| self.main.save_game_lighting(enabled)) && self.active.is_some()
-            {
-                self.foreground(|app| app.info("Could not save the game lighting preference."));
-            }
+        if let Some((preference, enabled)) = lighting {
+            self.change_lighting(preference, enabled);
             root.ctx().request_repaint();
         }
         #[cfg(target_os = "macos")]
@@ -671,6 +812,95 @@ impl eframe::App for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod desktop_inputs;
+
+    #[test]
+    fn a_locked_desktop_cannot_keep_lighting_running_and_save_can_be_retried() {
+        use LightingPreference::{Games, Management};
+        for preference in [Management, Games] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("desktop.json");
+            let ctx = Context::default();
+            let mut window = Window::create(|| App::workspace(&ctx));
+            window.main.test_desktop(&dir);
+            let unit = Unit::new(0xc4, b"peer", 1);
+            let mut peer = Box::new(App::with_art(&ctx, window.main.artwork.clone()));
+            peer.devices.current = Some((unit, 1));
+            window.peers.insert(unit, peer);
+            window.main.hardware.units.push(unit);
+            window.active = Some(unit);
+            window.change_lighting(Games, true);
+            window.synchronize(&ctx);
+            assert!(window.peers[&unit].devices.game_lighting);
+            let previous = std::fs::read(&file).unwrap();
+            let lock = crate::storage::lock(&file).unwrap();
+            window.change_lighting(preference, false);
+            assert_eq!(
+                window.peers[&unit].desk.message.as_deref(),
+                Some(preference.failure())
+            );
+            for _ in 0..2 {
+                for app in [&window.main, &window.peers[&unit]] {
+                    assert_eq!(app.hardware.lighting_disabled, preference == Management);
+                    assert!(!app.devices.game_lighting);
+                    assert_eq!(app.devices.lighting_retry, Some(preference));
+                }
+                assert!(!window.main.game_lighting_enabled());
+                window.synchronize(&ctx);
+            }
+            // Even when the cache still says "on", a failed save cannot
+            // authorize another listener or undo the runtime opt-out.
+            window.change_lighting(preference, true);
+            assert!(!window.main.game_lighting_enabled());
+            assert_eq!(window.main.devices.lighting_retry, Some(preference));
+            assert_eq!(std::fs::read(&file).unwrap(), previous);
+            drop(lock);
+            // The retry repeats the opt-out. No permission is re-enabled.
+            let retry = window.peers[&unit].devices.lighting_retry.unwrap();
+            window.change_lighting(retry, false);
+            window.synchronize(&ctx);
+            for app in [&window.main, &window.peers[&unit]] {
+                assert_eq!(app.hardware.lighting_disabled, preference == Management);
+                assert!(!app.devices.game_lighting && app.devices.lighting_retry.is_none());
+            }
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(data["manage_lighting"], preference != Management);
+            assert_eq!(data["game_lighting"], false);
+            // Enabling, unlike disabling, needs a successful save first.
+            let lock = crate::storage::lock(&file).unwrap();
+            window.change_lighting(preference, true);
+            assert_eq!(
+                window.main.hardware.lighting_disabled,
+                preference == Management
+            );
+            assert!(!window.main.game_lighting_enabled());
+            drop(lock);
+            window.change_lighting(preference, true);
+            assert!(!window.main.hardware.lighting_disabled);
+            assert_eq!(window.main.game_lighting_enabled(), preference == Games);
+        }
+    }
+
+    #[test]
+    fn re_enabling_device_lighting_does_not_restore_a_failed_game_opt_out() {
+        use LightingPreference::{Games, Management};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut window = Window::create(|| App::workspace(&ctx));
+        window.main.test_desktop(&dir);
+        window.change_lighting(Games, true);
+        assert!(window.main.game_lighting_enabled());
+        let lock = crate::storage::lock(&dir.path().join("desktop.json")).unwrap();
+        window.change_lighting(Management, false);
+        window.change_lighting(Games, true);
+        assert!(!window.main.game_lighting_enabled());
+        drop(lock);
+        window.change_lighting(Management, true);
+        assert!(!window.main.hardware.lighting_disabled);
+        assert!(window.main.devices.lighting_retry.is_none());
+        assert!(!window.main.game_lighting_enabled());
+    }
 
     #[cfg(windows)]
     #[test]

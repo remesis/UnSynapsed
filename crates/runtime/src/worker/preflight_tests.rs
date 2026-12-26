@@ -1435,6 +1435,462 @@ fn header_activates_existing_slot_once_and_rejects_changed_occupants() {
 }
 
 #[test]
+fn standalone_dock_light_requires_the_same_unowned_usb_arrival() -> Result<()> {
+    use crate::catalog::units::Unit;
+    use std::sync::atomic::AtomicBool;
+    let first = Unit::new(DOCK, b"dock", 1);
+    let next = Unit::new(DOCK, b"dock", 2);
+    let mut session = Session::default();
+    session.arrivals.insert(DOCK, first);
+    let blocked = AtomicBool::new(false);
+    let untouched = || -> Result<Link> { panic!("opened an unauthorized dock") };
+    let usb = || Ok(crate::simulation::dock([2, 1, 0, 0xe3, 0, 255, 255]));
+    let mut request = Request {
+        id: RequestId(1),
+        job: Job::DockLight(first, None),
+        arrival: None,
+    };
+    assert!(!request.job.writes_lighting());
+    assert!(!session.current_request(&request));
+    request.arrival = Some(first);
+    assert!(session.current_request(&request));
+    let before = session.dock_light(first, None, &blocked, usb)?;
+    let edit = Some((
+        before,
+        Light {
+            effect: 1,
+            ..before.light
+        },
+    ));
+    request.job = Job::DockLight(first, edit);
+    assert!(request.job.writes_lighting());
+    assert!(session.current_request(&request));
+    session.arrivals.insert(DOCK, next);
+    assert!(!session.current_request(&request));
+    request.arrival = Some(next);
+    assert!(!session.current_request(&request));
+    assert!(
+        session
+            .dock_light(first, edit, &blocked, untouched)
+            .is_err()
+    );
+    session.arrivals.insert(DOCK, first);
+    session.link = Some(crate::simulation::mock(false));
+    assert!(
+        session
+            .dock_light(first, edit, &blocked, untouched)
+            .is_err()
+    );
+    session.link.as_mut().unwrap().pid = DONGLE;
+    assert!(
+        session
+            .dock_light(first, edit, &AtomicBool::new(true), untouched)
+            .is_err()
+    );
+    session.lighting_disabled = true;
+    assert!(
+        session
+            .dock_light(first, edit, &blocked, untouched)
+            .is_err()
+    );
+    session.lighting_disabled = false;
+    let after = session.dock_light(first, edit, &blocked, usb)?;
+    assert_eq!(after.light.effect, 1);
+    assert_eq!(session.link.as_ref().unwrap().pid, DONGLE);
+    assert!(matches!(
+        reject_for_pairing(request.job),
+        Reply::DockLight(unit, true, Err(_)) if unit == first
+    ));
+    Ok(())
+}
+
+const SOLO_NAGA: [u8; 7] = [2, 1, 0, 0xe8, 0, 255, 255];
+const SHARED_NAGA: [u8; 7] = [2, 1, 0, 0xe8, 1, 2, 0x90];
+
+fn dock_preview(slots: [u8; 7]) -> Result<(Session, Writes)> {
+    let (mut session, writes) = recording_session(crate::simulation::dock(slots));
+    session.usb.push(DOCK);
+    session
+        .arrivals
+        .insert(DOCK, crate::catalog::units::Unit::new(DOCK, b"dock", 1));
+    if slots == SHARED_NAGA {
+        session.radios.insert(0x290, DOCK);
+    }
+    session.live.preview(
+        session.link.as_mut().unwrap(),
+        crate::studio::Request {
+            pid: DOCK,
+            slot: 1,
+            token: 7,
+            start: Instant::now(),
+            replacing: BTreeMap::new(),
+            targets: [(
+                Target::Dock,
+                crate::studio::Program::Preset(Light {
+                    effect: 1,
+                    level: 0,
+                    ..Default::default()
+                }),
+            )]
+            .into(),
+        },
+        None,
+    )?;
+    assert_eq!(session.scene_tokens()[&Output::Dock], 7);
+    assert_eq!(
+        session
+            .link
+            .as_mut()
+            .unwrap()
+            .read_light_raw(DOCK_ZONE, 0)?
+            .1,
+        0
+    );
+    writes.borrow_mut().clear();
+    Ok((session, writes))
+}
+
+#[test]
+fn dock_population_change_returns_live_lights_and_polling_before_sharing_changes() -> Result<()> {
+    for (slots, remove) in [(SOLO_NAGA, None), (SHARED_NAGA, Some(0x290))] {
+        let (mut session, writes) = dock_preview(slots)?;
+        let link = session.link.as_mut().unwrap();
+        let inventory = crate::pairing::Inventory::read(link)?;
+        let baseline = link.read_light_raw(DOCK_ZONE, 1)?;
+        session.policy = Some(Profile {
+            hz: 1000,
+            smart: true,
+            ..Default::default()
+        });
+        session.rate = Some(link.set_rate(session.rate.unwrap(), 500)?);
+        writes.borrow_mut().clear();
+        session.release_receiver(
+            session.arrival(DOCK).unwrap(),
+            inventory,
+            remove,
+            &AtomicBool::new(false),
+            &input_mode::Modes::default(),
+            &|_| {},
+        )?;
+        assert_eq!(*writes.borrow(), [[15, 2], [15, 4], [0, 0x40]]);
+        assert!(session.policy.is_none() && session.rate.is_none());
+        assert!(session.scene_tokens().is_empty() && session.radios.is_empty());
+        let link = session.link.as_mut().unwrap();
+        assert_eq!(link.read_light_raw(DOCK_ZONE, 0)?, baseline);
+        assert_eq!(link.read_light_raw(DOCK_ZONE, 1)?, baseline);
+        assert_eq!(link.polling()?.hz, 1000);
+        writes.borrow_mut().clear();
+        session.restore()?;
+        assert!(writes.borrow().is_empty());
+        // Until the changed slot list is confirmed this is still the
+        // original profile. Returning a SlotChanged here would replay it.
+        assert!(matches!(session.tick(), Some(Reply::Tick(_, _, _, _))));
+        assert!(writes.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn dock_population_change_rejects_other_units_and_unreviewed_origins() -> Result<()> {
+    let (mut session, writes) = dock_preview(SHARED_NAGA)?;
+    let unit = session.arrival(DOCK).unwrap();
+    let replacement = crate::catalog::units::Unit::new(DOCK, b"dock", 2);
+    let inventory = crate::pairing::Inventory::read(session.link.as_mut().unwrap())?;
+    let blocked = AtomicBool::new(false);
+    for job in [
+        Job::InspectDock(DOCK),
+        Job::Pair(DOCK, crate::pairing::Kind::Keyboard),
+        Job::Unpair(DOCK, 0x290),
+    ] {
+        let mut request = Request {
+            id: RequestId(1),
+            job,
+            arrival: Some(unit),
+        };
+        assert_eq!(request.job.profile_pid(), Some(DOCK));
+        assert!(session.current_request(&request));
+        request.arrival = Some(replacement);
+        assert!(!session.current_request(&request));
+        request.arrival = None;
+        assert!(!session.current_request(&request));
+    }
+    assert!(
+        session
+            .release_receiver(
+                replacement,
+                inventory,
+                Some(0x290),
+                &blocked,
+                &input_mode::Modes::default(),
+                &|_| {},
+            )
+            .is_err()
+    );
+    let ambiguous =
+        crate::pairing::Inventory::read(&mut crate::simulation::dock([2, 1, 0, 0xe8, 1, 0, 0xe3]))?;
+    assert!(
+        session
+            .release_receiver(
+                unit,
+                ambiguous,
+                None,
+                &blocked,
+                &input_mode::Modes::default(),
+                &|_| {},
+            )
+            .is_err()
+    );
+    assert_eq!(session.scene_tokens()[&Output::Dock], 7);
+    let other = crate::pairing::Inventory::read(&mut crate::simulation::dock(SOLO_NAGA))?;
+    assert!(
+        session
+            .release_receiver(
+                unit,
+                other,
+                None,
+                &blocked,
+                &input_mode::Modes::default(),
+                &|_| {},
+            )
+            .is_err()
+    );
+    assert!(writes.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn dock_population_change_leaves_a_foreign_color_alone_and_never_retries_a_failed_release()
+-> Result<()> {
+    struct LostAck(Box<dyn Transport>);
+    impl Transport for LostAck {
+        fn send(&mut self, d: &[u8; 90]) -> Result<()> {
+            self.0.send(d)?;
+            if d[6..8] == [15, 2] {
+                anyhow::bail!("Lost lighting acknowledgement");
+            }
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            self.0.recv()
+        }
+    }
+    for lost_ack in [false, true] {
+        let (mut session, writes) = dock_preview(SOLO_NAGA)?;
+        let mut link = session.link.take().unwrap();
+        let inventory = crate::pairing::Inventory::read(&mut link)?;
+        if lost_ack {
+            link.io = Box::new(LostAck(link.io));
+        } else {
+            link.request(BASE, 15, 2, 9, &[0, DOCK_ZONE, 1, 0, 0, 1, 25, 56, 8])?;
+        }
+        session.link = Some(link);
+        writes.borrow_mut().clear();
+        let events = std::cell::RefCell::new(Vec::new());
+        let unit = session.arrival(DOCK).unwrap();
+        assert!(
+            session
+                .release_receiver(
+                    unit,
+                    inventory,
+                    None,
+                    &AtomicBool::new(false),
+                    &input_mode::Modes::default(),
+                    &|reply| events.borrow_mut().push(reply),
+                )
+                .is_err()
+        );
+        assert!(
+            matches!(events.borrow().as_slice(), [Reply::ReleasedRadio(u, DOCK)] if *u == unit)
+        );
+        session.restore()?;
+        assert!(matches!(session.tick(), Some(Reply::Tick(_, _, _, _))));
+        assert_eq!(writes.borrow().len(), usize::from(lost_ack));
+        let (actual, level) = session
+            .link
+            .as_mut()
+            .unwrap()
+            .read_light_raw(DOCK_ZONE, 0)?;
+        assert_eq!(level, 0);
+        if lost_ack {
+            assert_eq!(actual.effect, 0);
+        } else {
+            assert_eq!(actual.rgb, [25, 56, 8]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dock_population_change_never_restores_on_opt_out_sleep_or_an_unrelated_connection() -> Result<()>
+{
+    for fault in 0..3 {
+        let (mut session, writes) = dock_preview(SOLO_NAGA)?;
+        let mut slots = SOLO_NAGA;
+        if fault == 1 {
+            slots[1] = 0;
+        } else if fault == 2 {
+            // The pairing handle now reports a different mouse. Never
+            // restore the old Naga settings onto it.
+            slots[3] = 0xe3;
+        }
+        let inventory = crate::pairing::Inventory::read(&mut crate::simulation::dock(slots))?;
+        session.release_receiver(
+            session.arrival(DOCK).unwrap(),
+            inventory,
+            None,
+            &AtomicBool::new(fault == 0),
+            &input_mode::Modes::default(),
+            &|_| {},
+        )?;
+        assert_eq!(session.scene_tokens().is_empty(), fault != 2);
+        assert!(writes.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn dock_population_change_does_not_release_a_naga_on_its_own_receiver() -> Result<()> {
+    let mut mouse = crate::simulation::mock(false);
+    mouse.pid = DONGLE;
+    let (mut session, writes) = recording_session(mouse);
+    session.usb = vec![DOCK, DONGLE];
+    let dock = crate::catalog::units::Unit::new(DOCK, b"dock", 1);
+    session.arrivals.insert(DOCK, dock);
+    session.policy = Some(Profile {
+        smart: true,
+        hz: 500,
+        ..Default::default()
+    });
+    let inventory = crate::pairing::Inventory::read(&mut crate::simulation::dock(SHARED_NAGA))?;
+    session.release_receiver(
+        dock,
+        inventory,
+        Some(DONGLE),
+        &AtomicBool::new(false),
+        &input_mode::Modes::default(),
+        &|_| {},
+    )?;
+    assert_eq!(session.link.as_ref().unwrap().pid, DONGLE);
+    assert!(session.policy.is_some_and(|p| p.smart));
+    assert!(writes.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn standalone_dock_retires_only_a_confirmed_missing_dedicated_mouse() -> Result<()> {
+    let (mut session, writes) = recording_session(crate::simulation::mock(false));
+    session.power = (Some(90), false);
+    session.policy = Some(Profile {
+        smart: true,
+        ..Profile::default()
+    });
+    let mut scan = Inventory {
+        usb: vec![DOCK],
+        ..Default::default()
+    };
+    for slots in [
+        None,
+        Some([2, 0, 0, 0xe8, 0, 255, 255]),
+        Some([2, 1, 0, 0xe8, 1, 2, 0x90]),
+        Some([2, 1, 0, 0xe3, 1, 0, 0xa8]),
+        Some([2, 1, 0, 0xe3, 1, 2, 0xff]),
+    ] {
+        scan.receiver_slots.clear();
+        if let Some(slots) = slots {
+            scan.receiver_slots.insert(
+                DOCK,
+                crate::pairing::Inventory::read(&mut crate::simulation::dock(slots))?,
+            );
+        }
+        session.retire_missing_dock_mouse(&scan);
+        assert!(session.link.is_some() && session.policy.is_some());
+    }
+    scan.receiver_slots.insert(
+        DOCK,
+        crate::pairing::Inventory::read(&mut crate::simulation::dock([2, 1, 0, 0xe3, 1, 2, 0x90]))?,
+    );
+    scan.paired_routes.insert(DOCK);
+    session.retire_missing_dock_mouse(&scan);
+    assert!(session.link.is_some());
+    scan.paired_routes.clear();
+    session.retire_missing_dock_mouse(&scan);
+    assert!(session.link.is_none() && session.policy.is_none());
+    assert!(session.observed_slot.is_none() && session.rate.is_none());
+    assert_eq!(session.power, (None, false));
+    assert!(writes.borrow().is_empty());
+
+    let mut direct = crate::simulation::mock(false);
+    direct.pid = DONGLE;
+    session.link = Some(direct);
+    session.retire_missing_dock_mouse(&scan);
+    assert_eq!(session.link.unwrap().pid, DONGLE);
+    Ok(())
+}
+
+#[test]
+fn shared_dock_profile_keeps_other_controls_and_never_arms_a_read_only_rate() -> Result<()> {
+    struct Shared(Box<dyn Transport>);
+    impl Transport for Shared {
+        fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+            self.0.send(packet)
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            let mut reply = self.0.recv()?;
+            match reply[6..8] {
+                [0, 0xbf] => {
+                    reply[5] = 7;
+                    reply[8..15].copy_from_slice(&[2, 1, 0, 0xe8, 1, 2, 0x90]);
+                }
+                [0, 0xc0] => reply[0] = 5,
+                [0, 0x8e] => reply[9] = 1,
+                _ => return Ok(reply),
+            }
+            reply[88] = reply[2..88].iter().fold(0, |a, b| a ^ b);
+            Ok(reply)
+        }
+    }
+    let (mut session, writes) =
+        recording_session(two_slot_mouse(Rc::new(std::cell::Cell::new(1)), false));
+    let mut link = session.link.take().unwrap();
+    link.io = Box::new(Shared(link.io));
+    session.link = Some(link);
+    let key = Slot::named(1, "Default");
+    for (hz, smart, warn) in [
+        (1000, false, false),
+        (1000, true, true),
+        (8000, false, true),
+    ] {
+        let rule = Profile {
+            hz,
+            game_hz: 1000,
+            smart,
+            ..Default::default()
+        };
+        session.policy = Some(rule.clone());
+        let result = session.switch_profile(profiles::Switch {
+            pid: DOCK,
+            target: key.clone(),
+            from: Some(key.clone()),
+            mouse: true,
+            resume_only: true,
+            rule: Some(Box::new(rule)),
+        })?;
+        assert_eq!(result.warning.is_some(), warn);
+        assert!(
+            matches!(result.active, profiles::Active::Mouse(s) if s.shared_hz == Some(1000) && !s.profile.smart)
+        );
+        assert!(session.policy.is_none() && session.rate.is_none());
+        session.last_power = None;
+        assert!(matches!(
+            session.tick(),
+            Some(Reply::Tick(_, _, Some(PollingReading::SharedDock(1000)), _))
+        ));
+    }
+    assert!(writes.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
 fn returning_to_a_linked_slot_rearms_its_rule_without_applying_the_saved_profile() {
     let active = Rc::new(std::cell::Cell::new(1));
     let (mut session, writes) = recording_session(two_slot_mouse(active.clone(), false));

@@ -15,7 +15,7 @@ pub(super) struct Session {
     identity: protocol::Identity,
 }
 
-fn connect(pid: u16, edit: Option<(&protocol::Identity, u8)>) -> Result<protocol::Identity> {
+fn with_port<T>(pid: u16, run: impl FnOnce(&mut std::fs::File, u8) -> Result<T>) -> Result<T> {
     use anyhow::Context;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
@@ -28,9 +28,17 @@ fn connect(pid: u16, edit: Option<(&protocol::Identity, u8)>) -> Result<protocol
         thread::sleep(Duration::from_millis(100));
         // Each exchange uses up to three consecutive transaction IDs in 2..=30.
         let first = 2 + (NEXT.fetch_add(1, Ordering::Relaxed) % 27) as u8;
-        protocol::exchange(port, first, edit)
+        run(port, first)
     })
     .context("Cannot access the Stream Controller. Close Loupedeck and check permissions")
+}
+
+pub(super) fn firmware(pid: u16) -> Result<[u8; 3]> {
+    with_port(pid, protocol::firmware)
+}
+
+fn connect(pid: u16, edit: Option<(&protocol::Identity, u8)>) -> Result<protocol::Identity> {
+    with_port(pid, |port, first| protocol::exchange(port, first, edit))
 }
 
 pub(super) fn open(pid: u16) -> Result<(Session, Readings)> {

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod scope;
+pub mod wireless;
 pub use scope::{
     audio_setting, device_setting, eligible, firmware_profiles, firmware_setting, headset,
     multi_slot, supported,
@@ -59,9 +60,18 @@ pub struct Saved {
     pub polling: Option<polling::Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<adaptive::Options>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dock_battery: bool,
 }
 
 impl Saved {
+    pub fn follows_static_color(&self) -> bool {
+        !self.paused
+            && self.values.iter().any(|(k, v)| {
+                k.starts_with("effect-") && matches!(v, Target::Setting(Value::Effect(1, _)))
+            })
+    }
+
     /// Use the same filter for the review panel and the worker. Older
     /// preferences can contain controls now known to come from firmware.
     /// Dynamic Chroma zones are checked separately against a fresh reading.
@@ -291,6 +301,9 @@ impl Edit {
             };
             saved
         };
+        if matches!(control, Control::Effect { .. }) {
+            saved.dock_battery = false;
+        }
         if matches!(control, Control::Camera(super::camera::Property::Picture)) {
             use super::camera::Property::*;
             for component in [Brightness, Contrast, Saturation, Balance, Sharpness, Gain] {
@@ -399,6 +412,7 @@ fn confirmed_polling(
 }
 
 pub struct Request {
+    wake_color: bool,
     pub unit: Unit,
     pub rules: Rules,
     fields: Vec<(Control, Target)>,
@@ -442,6 +456,20 @@ impl Request {
             ..Rules::default()
         };
         self.rules.lighting.is_some().then_some(self)
+    }
+
+    /// A radio wake is not a new USB arrival. Never let it replay assignments,
+    /// rates, stored slots or other settings. Check the approved setting again
+    /// against the current profile and the slot pinned at the original edit.
+    pub fn wake_color(mut self) -> Option<Self> {
+        self.fields.clear();
+        self.buttons = None;
+        self.rules = Rules::default();
+        self.zones.retain(|key, target| {
+            key.starts_with("effect-") && matches!(target, Target::Setting(Value::Effect(1, _)))
+        });
+        self.wake_color = true;
+        (wireless::supported(self.unit.pid) && !self.zones.is_empty()).then_some(self)
     }
 
     /// Polling is already handled by the dedicated profile activation.
@@ -516,6 +544,7 @@ impl Request {
             rules.polling = confirmed_polling(unit.pid, saved, set);
         }
         Some(Self {
+            wake_color: false,
             unit,
             rules,
             fields: Vec::new(),
@@ -563,6 +592,7 @@ impl Request {
             }
         }
         let mut result = Self::new(unit, saved, Some(&fields)).unwrap_or_else(|| Self {
+            wake_color: false,
             unit,
             buttons: None,
             fields: Vec::new(),
@@ -670,6 +700,7 @@ impl Request {
             _ => true,
         });
         (rules.any() || !fields.is_empty() || !zones.is_empty()).then_some(Self {
+            wake_color: false,
             unit,
             buttons: None,
             fields,
@@ -760,7 +791,9 @@ impl Request {
                 matches!(c, Control::Effect { .. } | Control::Zone { .. }) && setting_key(*c) == key
             });
             match zones.next().filter(|_| zones.next().is_none()) {
-                Some(c) if !busy(c) => fields.push((c, value)),
+                // Dynamic zones can be live-only on a particular connection.
+                // Apply the same rule to receipts imported from older profiles.
+                Some(c) if eligible(pid, c) && !busy(c) => fields.push((c, value)),
                 Some(_) => (),
                 None => unreadable.push(key),
             }
@@ -793,6 +826,16 @@ impl Request {
                 continue;
             };
             let target = target.resolve(control, previous)?;
+            // Repair only the observed firmware reset, never another color,
+            // an off state, a custom stream or a newly discovered region.
+            if self.wake_color
+                && !matches!(
+                    previous,
+                    Value::Effect(3, _) | Value::Preset(super::presets::Preset::Spectrum(_))
+                )
+            {
+                continue;
+            }
             if matches!(previous, Value::Effect(8, _))
                 || matches!(
                     target,

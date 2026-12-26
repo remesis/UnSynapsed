@@ -331,7 +331,7 @@ impl App {
             self.hardware.readings.iter().any(|(c, v, _)| {
                 matches!(c, Control::Zone { .. } | Control::Chroma(_)) && v.is_err()
             });
-        let keyboard = pid == static_frame::PID
+        let standalone = pid == static_frame::PID
             || (matrix::supported(pid)
                 && !self
                     .hardware
@@ -342,8 +342,8 @@ impl App {
             .readings
             .iter()
             // A partial discovery must never enable a subset of a linked
-            // zone edit. The separate keyboard endpoint needs no Chroma data.
-            .filter(|(c, _, _)| !incomplete || (keyboard && *c == Control::BladeBrightness))
+            // zone edit. The separate matrix endpoint needs no Chroma data.
+            .filter(|(c, _, _)| !incomplete || (standalone && *c == Control::BladeBrightness))
             .filter_map(|(c, v, _)| v.as_ref().ok().map(|v| (*c, *v)))
             .collect()
     }
@@ -642,7 +642,7 @@ impl App {
             primary(ui, tr("Play effect"), ready)
         };
         if start {
-            self.run_port_lighting(target, program);
+            self.start_dock_battery(pid, program);
         }
     }
     // Hydrate the main cards before drawing them, even though the profile
@@ -666,9 +666,11 @@ impl App {
         available.effects &= effects;
         let mut edited = SavedLighting::default();
         edited.include(&form.draft);
+        let battery_running = self.playing_dock_battery(pid)
+            && battery_effect(pid, form.saved.get(&self::effects("Quick Effect")));
         let source = &mut self.product.saved_lighting;
         source.brightness &= available.brightness;
-        source.effects &= available.effects;
+        source.effects = available.effects && (source.effects || battery_running);
         form.show_device(
             &live,
             SavedLighting {
@@ -1014,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_keyboards_offer_one_reviewed_preset_without_changing_anything_on_open() {
+    fn standard_matrices_offer_one_reviewed_preset_without_changing_anything_on_open() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         for p in crate::catalog::PRODUCTS
@@ -1025,23 +1027,22 @@ mod tests {
             app.hardware.connected = vec![];
             app.open_product(pid);
             app.hardware.connected = vec![pid];
-            let control = p
+            let readings = p
                 .controls
                 .iter()
                 .copied()
-                .find(|c| {
+                .filter(|c| {
                     matches!(
                         c,
                         Control::Brightness {
-                            zone: 5,
                             extended: false,
                             ..
                         } | Control::BladeBrightness
                     )
                 })
-                .unwrap();
-            app.hardware
-                .received(pid, Ok(vec![(control, Ok(Value::Brightness(90)))]));
+                .map(|c| (c, Ok(Value::Brightness(90))))
+                .collect();
+            app.hardware.received(pid, Ok(readings));
             let cards = groups(&app, p, "Lighting");
             let mut matches = cards.iter().filter(|g| g.name == "Effects");
             let group = matches.next().unwrap();
@@ -1067,6 +1068,50 @@ mod tests {
             assert_eq!(before, app.library);
         }
     }
+    #[test]
+    fn deathadder_elite_shows_only_live_effects_after_detection_and_saves_nothing_on_open() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let pid = 0x005c;
+        let p = &crate::catalog::PRODUCTS[&pid];
+        app.open_product(pid);
+        let cards = groups(&app, p, "Lighting");
+        let local = cards.iter().find(|g| g.name == "Effects").unwrap();
+        assert!(local.hardware.is_none());
+        assert!(local.fields.iter().any(|f| f.label == "Quick Effect"));
+        app.hardware.connected = vec![pid];
+        let rows = [1, 4]
+            .into_iter()
+            .map(|zone| {
+                (
+                    Control::Effect {
+                        tx: 0x3f,
+                        zone,
+                        mask: 0x2e,
+                    },
+                    Ok(Value::Effect(1, [4, 12, 25])),
+                )
+            })
+            .collect();
+        app.hardware.received(pid, Ok(rows));
+        let cards = groups(&app, p, "Lighting");
+        let mut fx = cards.iter().filter(|g| g.name == "Effects");
+        let card = fx.next().unwrap();
+        assert!(fx.next().is_none());
+        assert_eq!(card.hardware, Some("Effects"));
+        assert!(card.fields.is_empty());
+        let before = app.library.clone();
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(390.);
+            app.render_group(ui, p, "Lighting", card, &mut Form::default(), true);
+        });
+        for name in ["Wheel effect", "Logo effect"] {
+            assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().eq_ignore_ascii_case(name))), "{name}");
+        }
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        assert_eq!(before, app.library);
+    }
+
     #[test]
     fn fixed_leds_share_one_card_and_never_start_a_write_on_open() {
         let ctx = Context::default();

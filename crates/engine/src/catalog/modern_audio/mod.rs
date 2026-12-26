@@ -13,6 +13,7 @@ use std::{
 };
 
 mod haptics;
+mod lighting;
 #[cfg(test)]
 mod tests;
 
@@ -78,7 +79,7 @@ pub(in crate::catalog) fn earbuds(pid: u16) -> bool {
 // other protocolAudio headsets below use FF14:1 for report 02.
 // USB descriptors in openrazer/openrazer#2960, #2961, #2298, #2974,
 // #2699, #2567, #2733 and #2953.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub(super) fn output_usage(pid: u16) -> Option<(u16, u16)> {
     use Kind::*;
     match model(pid)?.kind {
@@ -209,6 +210,8 @@ enum Request {
     Assign(Setting),
     Display(oled::Setting),
     Connected,
+    EarbudMask,
+    EarbudLevels,
     Battery,
     Charging,
     Dnd,
@@ -222,6 +225,9 @@ enum Request {
     Indicator,
     Brightness,
     ChromaEnabled,
+    ForceChroma,
+    ChromaMode,
+    ChromaEffect,
     Silence,
     Timeout,
 }
@@ -334,6 +340,7 @@ impl Model {
             {
                 (Prompt(i), (op == 0x10).then_some(u16::from(on)))
             }
+            [2, 7, 0x80, 0, 0, 0] if matches!(k, Earbuds | Kuromi) => (EarbudLevels, None),
             [2, 7, 0x80, 0, 0, 0] if self.has_battery() => (Battery, None),
             [2, 7, 0x84, 0, 0, 0] if self.has_battery() => (Charging, None),
             [2, 24, op @ (5 | 0x85), 1, b @ 0..=1, 0]
@@ -347,6 +354,21 @@ impl Model {
                     && (op == 4 || b == 0) =>
             {
                 (Brightness, (op == 4).then_some(b.into()))
+            }
+            [1, 15, op @ (0x10 | 0x90), b @ 0..=1, 0, 0]
+                if cfg!(any(windows, test))
+                    && matches!(self.pid, 0x567 | 0x568 | 0x59f)
+                    && (op == 0x10 || b == 0) =>
+            {
+                (ForceChroma, (op == 0x10).then_some(b.into()))
+            }
+            [1, 0, 0x84, 0, 0, 0] if self.pid == oled::RECEIVER => (ChromaMode, None),
+            [1, 0, 4, mode @ (0 | 3), 0, 0] if self.pid == oled::RECEIVER => {
+                (ChromaMode, Some(mode.into()))
+            }
+            [1, 15, 0x82, 0, 0, 0] if self.pid == oled::RECEIVER => (ChromaEffect, None),
+            [1, 15, 2, id @ (0..=3 | 8 | 12), 0, 0] if self.pid == oled::RECEIVER => {
+                (ChromaEffect, Some(id.into()))
             }
             [1, 7, 0x90, 0, 0, 0] if k == Valkyrie => (Indicator, None),
             [1, 7, 16, b @ 1..=3, 0, 0] if k == Valkyrie => (Indicator, Some((b - 1).into())),
@@ -400,9 +422,9 @@ impl Model {
             wire[2] = match self.kind {
                 Kind::Airoha if cmd == Connected => 224,
                 Kind::Airoha => 96,
-                // The original rzDevice40 helper targets device type 0
-                // for the receiver status. Kuromi's newer helper uses 3.
-                Kind::Earbuds if cmd == Connected => seq,
+                // The original rzDevice40 status and battery helpers
+                // explicitly pass type 0. Kuromi defaults to type 3.
+                Kind::Earbuds if matches!(cmd, Connected | EarbudMask | EarbudLevels) => seq,
                 Kind::Earbuds | Kind::Kuromi | Kind::Jolie => 96 | seq,
                 _ => seq,
             };
@@ -416,8 +438,8 @@ impl Model {
                     s.trigger().expect("validated multi-function press"),
                     lo,
                 ],
-                Connected => [1, 24, 154, u8::from(self.kind != Kind::Airoha), 0, 0],
-                Battery => [0, 7, 128, 0, 0, 0],
+                Connected | EarbudMask => [1, 24, 154, u8::from(self.kind != Kind::Airoha), 0, 0],
+                Battery | EarbudLevels => [0, 7, 128, 0, 0, 0],
                 Charging => [2, 7, 132, 0, 0, 0],
                 Silence if set => [2, 7, 8, 1, lo, 0],
                 Silence => [1, 7, 136, 1, 0, 0],
@@ -463,10 +485,27 @@ impl Model {
                 Dnd if set => [2, 24, 5, 1, lo, 0],
                 Dnd => [1, 24, 133, 1, 0, 0],
                 Brightness => [3, 15, if set { 4 } else { 132 }, 1, 0, lo],
-                Indicator | Display(_) | Balance | ChromaEnabled => unreachable!(),
+                ForceChroma => [1, 15, if set { 0x10 } else { 0x90 }, lo, 0, 0],
+                Indicator | Display(_) | Balance | ChromaEnabled | ChromaMode | ChromaEffect => {
+                    unreachable!()
+                }
             };
             wire[6..12].copy_from_slice(&args);
             wire[62] = xor(&wire[3..62]);
+        } else if matches!(cmd, ChromaMode | ForceChroma) {
+            // AudioBillieT1 uses the local call for hub mode and the
+            // forwarded class command for the headset's WDL owner.
+            wire[2] = 96;
+            wire[6] = 1 + u8::from(set);
+            if cmd == ForceChroma {
+                wire[7] = 15;
+                wire[8] = if set { 0x10 } else { 0x90 };
+                wire[9] = if self.receiver { 128 } else { 0 };
+            } else {
+                wire[8] = if set { 4 } else { 0x84 };
+            }
+            wire[10] = raw as u8;
+            wire[62] = xor(&wire[..62]);
         } else if let Display(field) = cmd {
             wire[2] = 96;
             wire[7] = 23;
@@ -549,8 +588,12 @@ impl Model {
                 Indicator => 102,
                 Brightness => 65,
                 ChromaEnabled => 67,
+                ChromaEffect => 64,
                 Timeout => 44,
-                Silence | MicrophoneJack | Display(_) => unreachable!(),
+                Silence | MicrophoneJack | Display(_) | ChromaMode | ForceChroma | EarbudMask
+                | EarbudLevels => {
+                    unreachable!()
+                }
             };
             if cmd == Cancellation && set {
                 wire[6] = 6;
@@ -626,6 +669,9 @@ impl Model {
             wire[..3] == [self.report_id(), 2, sent[2]],
             "Unexpected headset report, status or transaction"
         );
+        if cmd == ChromaMode || (cmd == ForceChroma && self.kind == Kind::BilliePro) {
+            return lighting::class_reply(sent, wire);
+        }
         if let Assign(s @ (Setting::Dial | Setting::Cycle)) = cmd {
             return decode_oled(s, sent, wire);
         }
@@ -662,10 +708,25 @@ impl Model {
                 (Connected, [n @ 0..=1, 0..=1]) if self.kind == Kind::Airoha => {
                     return Ok((*n).into());
                 }
-                (Connected, [1, n @ 0..=3, 0..=3])
+                (Connected | EarbudMask, [1, n @ 0..=3, 0..=3])
                     if matches!(self.kind, Kind::Earbuds | Kind::Kuromi) =>
                 {
-                    return Ok(u16::from(*n != 0));
+                    return Ok(if cmd == EarbudMask {
+                        u16::from(*n)
+                    } else {
+                        u16::from(*n != 0)
+                    });
+                }
+                // getBatteryLevel returns left and right percentages.
+                // 0xff means unavailable. Neither byte is a selector.
+                (EarbudLevels, [left, right])
+                    if matches!(self.kind, Kind::Earbuds | Kind::Kuromi) =>
+                {
+                    ensure!(
+                        data.iter().all(|&n| n <= 100 || n == 255),
+                        "Invalid headset battery percentage"
+                    );
+                    return Ok(u16::from_be_bytes([*left, *right]));
                 }
                 (Battery | Charging, [0, _]) | (Dnd | Silence, [1, _]) => &data[1..],
                 (Timeout, [hi, lo]) => {
@@ -686,6 +747,7 @@ impl Model {
                 (SideSwitch | SideLevel, [1, 3, _]) => &data[2..],
                 (Prompt(i), [1, index, _]) if *index == i => &data[2..],
                 (Brightness, [1, 0, _]) => &data[2..],
+                (ForceChroma, [flag @ 0..=1]) => return Ok(u16::from(*flag)),
                 _ => bail!("Invalid audio selector or length"),
             }
         } else if cmd == Cancellation {
@@ -750,6 +812,7 @@ impl Model {
             Balance if b <= 20 => Ok(b.into()),
             SideLevel if b <= 15 => Ok(b.into()),
             Brightness => Ok(b.into()),
+            ChromaEffect if matches!(b, 0..=3 | 8 | 12) => Ok(b.into()),
             Indicator if b <= 2 => Ok(u16::from(b) + 1),
             Timeout if power::valid_silence_timeout(self.pid, u16::from(b) * 60) => {
                 Ok(u16::from(b) * 60)
@@ -811,7 +874,11 @@ impl Model {
             if wire[2] != sent[2] {
                 continue;
             }
-            if self.v4() || sent[7] == 23 {
+            if self.v4()
+                || sent[7] == 23
+                || self.pid == oled::RECEIVER && matches!(sent[7..9], [0, 4 | 0x84])
+                || self.kind == Kind::BilliePro && matches!(sent[7..9], [15, 0x10 | 0x90])
+            {
                 if wire[7..9] != sent[7..9] {
                     continue;
                 }
@@ -983,13 +1050,31 @@ impl Model {
                     | Request::Battery
                     | Request::Charging
             );
-        if self.receiver && !independent {
+        let earbuds = cmd == Request::EarbudLevels;
+        if self.receiver && !independent && !earbuds {
             ensure!(
                 exchange(Request::Connected, None)? == 1,
                 "Headset not connected"
             );
         }
-        let result = if self.kind == Kind::BilliePro && cmd == Request::Brightness {
+        let result = if earbuds {
+            let active = exchange(Request::EarbudMask, None)?;
+            ensure!((1..=3).contains(&active), "Headset not connected");
+            let mut levels = exchange(Request::EarbudLevels, None)?.to_be_bytes();
+            ensure!(
+                exchange(Request::EarbudMask, None)? == active,
+                "Receiver changed. Refresh the device."
+            );
+            // Reject cached values for an absent side. Do not combine
+            // levels or use the independent Bluetooth connection mask.
+            for (side, level) in levels.iter_mut().enumerate() {
+                if active & (1 << side) == 0 {
+                    *level = 255;
+                }
+            }
+            ensure!(levels != [255; 2], "Battery temporarily unavailable");
+            u16::from_be_bytes(levels)
+        } else if self.kind == Kind::BilliePro && cmd == Request::Brightness {
             kraken_brightness(value, exchange)?
         } else {
             exchange(cmd, value)?
@@ -1012,7 +1097,10 @@ impl Model {
             } else if let Request::Assign(s) = cmd {
                 ensure!(s.accepts(result), "Unexpected headset function");
                 reply[9..11].copy_from_slice(&result.to_be_bytes());
-            } else if cmd == Request::Timeout || matches!(cmd, Request::Display(_)) && p[5] == 2 {
+            } else if earbuds
+                || cmd == Request::Timeout
+                || matches!(cmd, Request::Display(_)) && p[5] == 2
+            {
                 reply[8..10].copy_from_slice(&result.to_be_bytes());
             } else {
                 reply[7 + usize::from(p[5])] = result as u8;
@@ -1238,6 +1326,9 @@ impl Model {
 impl Transport for Headset {
     fn send(&mut self, p: &[u8; 90]) -> Result<()> {
         ensure!(self.reply.is_none(), "Pending audio response");
+        if p[6..8] == [15, 3] {
+            return self.send_row(p);
+        }
         if matches!(p[6..8], [0, 0x87 | 0x93]) {
             self.reply = Some(if self.model.receiver_listing() {
                 let mut seq = self.seq;

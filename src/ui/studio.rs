@@ -1,5 +1,8 @@
 //! Live scene ownership for the room, device pages and linked games.
 use super::*;
+mod ambient;
+mod battery;
+pub(super) use ambient::{ambient_notice, screen_region};
 mod selection;
 use crate::catalog::{
     PRODUCTS,
@@ -12,6 +15,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
+pub(super) struct StudioMap {
+    pub id: Option<u8>,
+    pub frames: Result<(), scenes::FrameIssue>,
+    pub ports: Option<crate::studio::layout::Layout>,
+}
+
 pub(super) fn output_name(output: Output) -> &'static str {
     match output {
         Output::Mouse | Output::Dock => tr(output.name()),
@@ -58,6 +67,8 @@ enum Pending {
 }
 #[derive(Default)]
 pub(super) struct State {
+    ambient: ambient::Controls,
+    battery: battery::Resume,
     panels: BTreeMap<u16, Result<Panel, String>>,
     probing: Option<(u16, Unit)>,
     token: u64,
@@ -90,6 +101,9 @@ impl State {
             if run.game {
                 if let Some((_, old)) = self.running(t)
                     && !old.game
+                    // Capture always requires an explicit Start Ambient.
+                    && !matches!(&old.targets[&t], Program::Layers(timeline)
+                        if timeline.layers.iter().any(|l| l.quick.is_some_and(|q| q.screen.is_some())))
                 {
                     self.paused.insert(t, old.single(t));
                 }
@@ -119,6 +133,7 @@ impl State {
         }
     }
     pub(super) fn disconnected(&mut self, pid: u16) {
+        self.battery.disconnected(pid);
         self.panels.remove(&pid);
         if let Some(p) = PRODUCTS.get(&pid) {
             self.forget(Output::Product(p.model), pid);
@@ -141,8 +156,40 @@ impl State {
     pub(super) fn refresh_panel(&mut self, pid: u16) {
         self.panels.remove(&pid);
     }
+    pub(super) fn show_panel_error(&mut self, ui: &mut Ui, pid: u16) -> bool {
+        let Some(Err(reason)) = self.panels.get(&pid) else {
+            return false;
+        };
+        caption(ui, notice(reason));
+        if command(ui, tr("Check lighting again")).clicked() {
+            self.refresh_panel(pid);
+        }
+        true
+    }
     pub(super) fn retry(&mut self) {
         self.panels.retain(|_, p| p.is_ok());
+    }
+    // A manual preview can replace an unreadable startup effect. Clear
+    // only its failed probe. A fresh read still has to verify every zone.
+    pub(super) fn preview_succeeded(&mut self, pid: u16) {
+        if self.panels.get(&pid).is_some_and(Result::is_err) {
+            self.panels.remove(&pid);
+        }
+    }
+    pub(super) fn panel_status(&mut self, ui: &mut Ui) {
+        self.panels.retain(|pid, panel| {
+            if let Err(reason) = panel
+                && let Some(p) = PRODUCTS.get(pid)
+            {
+                return !ui
+                    .horizontal_wrapped(|ui| {
+                        caption(ui, format!("{} · {}", p.name, notice(&*reason)));
+                        command(ui, tr("Check lighting again")).clicked()
+                    })
+                    .inner;
+            }
+            true
+        });
     }
     pub(super) fn has_game_links(&self) -> bool {
         !self.requested.is_empty() || self.current.values().any(|s| s.game)
@@ -192,10 +239,15 @@ impl App {
             Screen::GamerRoom | Screen::Shortcuts | Screen::Games | Screen::LinkedDevices
         ) || self.desk.games_open;
         for &pid in &self.hardware.connected {
-            if self.studio.panels.contains_key(&pid)
-                || !scenes::candidate(pid)
-                || !self.hardware.allows_lighting(pid)
-            {
+            let resume = self.battery_due(pid);
+            if self.studio.panels.contains_key(&pid) {
+                if let Some((unit, name)) = resume {
+                    self.resume_battery(unit, name);
+                    return;
+                }
+                continue;
+            }
+            if !scenes::candidate(pid) || !self.hardware.allows_lighting(pid) {
                 continue;
             }
             let output = Output::Product(PRODUCTS[&pid].model);
@@ -204,6 +256,7 @@ impl App {
                 && (crate::studio::quick::handles(pid) || scenes::dock::supported(pid));
             if !editing
                 && !accessory
+                && resume.is_none()
                 && !self.game_links().values().any(|r| {
                     !r.removed
                         && (r.scenes.contains_key(&output)
@@ -249,17 +302,21 @@ impl App {
             .and_then(|s| s.preferences.get(&s.selected));
         Some(self.panel(model)?.clone().with_cables(prefs))
     }
-    pub(super) fn studio_map(
-        &self,
-        t: Output,
-    ) -> Option<(u8, bool, Option<crate::studio::layout::Layout>)> {
+    pub(super) fn studio_map(&self, t: Output) -> Option<StudioMap> {
         match t {
             Output::Product(model) => {
                 let panel = self.prepared_panel(model)?;
-                let (id, live) = panel.lighting_map()?;
-                Some((id, live, panel.port_map()))
+                Some(StudioMap {
+                    id: panel.lighting_map().map(|(id, _)| id),
+                    frames: panel.frame_check(),
+                    ports: panel.port_map(),
+                })
             }
-            Output::Mouse | Output::Dock => Some((0, false, None)),
+            Output::Mouse | Output::Dock => Some(StudioMap {
+                id: Some(0),
+                frames: Err(scenes::FrameIssue::ZonesOnly),
+                ports: None,
+            }),
         }
     }
     fn panel(&self, model: u16) -> Option<&Panel> {
@@ -287,22 +344,6 @@ impl App {
             }
         }
         zones
-    }
-    pub(super) fn panel_status(&mut self, ui: &mut Ui) {
-        let mut retry = false;
-        for (&pid, r) in &self.studio.panels {
-            if let Err(reason) = r
-                && let Some(p) = PRODUCTS.get(&pid)
-            {
-                ui.horizontal_wrapped(|ui| {
-                    caption(ui, format!("{} · {}", p.name, notice(reason)));
-                    retry |= command(ui, tr("Check lighting again")).clicked();
-                });
-            }
-        }
-        if retry {
-            self.studio.retry();
-        }
     }
     pub(super) fn scene_outputs(&self) -> BTreeSet<Output> {
         let mut list = BTreeSet::from([Output::Mouse, Output::Dock]);
@@ -379,6 +420,13 @@ impl App {
             start: Instant::now(),
         });
     }
+    fn scene_route(&self, target: Output) -> Option<(u16, Unit)> {
+        let pid = match target {
+            Output::Product(model) => self.panel(model)?.pid,
+            Output::Mouse | Output::Dock => route(self.pid).pid,
+        };
+        Some((pid, self.hardware.arrival(pid)?))
+    }
     fn play_scene(&mut self, mut run: Run) {
         if !self.scene_ready() || run.targets.is_empty() {
             return;
@@ -388,21 +436,17 @@ impl App {
             if !self.can_play_target(target) || !self.scene_supported(p, target) {
                 return;
             }
-            let pid = if let Output::Product(model) = target {
+            if let Output::Product(model) = target {
                 let Some(panel) = self.prepared_panel(model) else {
                     return;
                 };
-                let pid = panel.pid;
                 panels.insert(model, panel);
-                pid
-            } else {
-                route(self.pid).pid
-            };
-            let Some(unit) = self.hardware.arrival(pid) else {
+            }
+            let Some(route) = self.scene_route(target) else {
                 self.info("Refresh the device before starting a scene.");
                 return;
             };
-            if *run.routes.entry(target).or_insert((pid, unit)) != (pid, unit) {
+            if *run.routes.entry(target).or_insert(route) != route {
                 return;
             }
         }
@@ -431,6 +475,7 @@ impl App {
         if self.pending.is_some() || self.studio.pending.is_some() {
             return;
         }
+        self.stop_battery_resume(id, only);
         self.send(Job::StopScene(id, only));
         if self.pending.is_some() {
             self.studio.pending = Some(Pending::Stop(id, only));
@@ -440,13 +485,16 @@ impl App {
         let Some(op) = self.studio.pending.take() else {
             return;
         };
+        self.battery_result(matches!(&op, Pending::Start(..)) && result.is_ok());
         match op {
             Pending::Start(token, run) if result.is_ok() => {
                 self.notify_scene(&run.title);
                 self.msg = format!("Playing “{}”", run.title);
                 self.studio.started(token, run);
             }
-            Pending::Stop(token, only) => {
+            // A failed preflight can leave the player running. Keep Stop
+            // available until success or a confirmed change of worker tokens.
+            Pending::Stop(token, only) if result.is_ok() => {
                 self.studio.stopped(token, only);
                 self.msg = "Stopped live lighting.".into();
             }
@@ -467,7 +515,9 @@ impl App {
                 continue;
             };
             for (&target, name) in rule.profile_lighting.iter().chain(&rule.scenes) {
-                if !self.can_play_target(target) {
+                // A target still waiting for its connection must not block
+                // the other links or be marked requested before it can play.
+                if !self.can_play_target(target) || self.scene_route(target).is_none() {
                     continue;
                 }
                 let program = if rule.profile_lighting.contains_key(&target) {
@@ -692,11 +742,143 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn kraken_lighting_retry_is_scoped_to_the_hub() {
+        let ctx = Context::default();
+        let mut state = State::default();
+        let hub = crate::catalog::oled::RECEIVER;
+        state
+            .panels
+            .insert(hub, Err("Headset not connected".into()));
+        state
+            .panels
+            .insert(0x55a, Err("The lighting target changed".into()));
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(300.);
+            assert!(!state.show_panel_error(ui, 0x567));
+            assert!(state.show_panel_error(ui, hub));
+        });
+        for label in ["Headset not connected", "Check lighting again"] {
+            assert!(
+                frame
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t)
+                if t.galley.text() == tr(label)))
+            );
+        }
+        state.refresh_panel(hub);
+        assert!(!state.panels.contains_key(&hub));
+        assert!(state.panels.contains_key(&0x55a));
+    }
+
+    #[test]
+    fn linked_keyboard_recovers_after_a_manual_preview_without_disturbing_mouse_or_dock() {
+        use crate::games::{Game, Games, effective};
+        use crate::product::{Preference, preference_key};
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let keyboard = 0x28d;
+        let targets = [(keyboard, 5), (0xa7, 5), (0xa4, 10)];
+        let mut links = Games::new();
+        for (pid, zone) in targets {
+            app.hardware.connected.push(pid);
+            app.hardware
+                .arrivals
+                .insert(pid, Unit::new(pid, b"test", 1));
+            app.studio
+                .panels
+                .insert(pid, Ok(Panel::static_sample(pid, zone)));
+        }
+        for (id, name, rgb) in [
+            ("a.exe", "Files", [10, 20, 30]),
+            ("b.exe", "Video", [70, 80, 90]),
+        ] {
+            let mut game = Game {
+                program: Some(std::env::temp_dir().join(id)),
+                ..Game::new_link()
+            };
+            for (pid, _) in targets {
+                let model = PRODUCTS[&pid].model;
+                let set = app.library.products.entry(model).or_default();
+                set.entries.insert(name.into(), Default::default());
+                set.preferences.insert(
+                    name.into(),
+                    [
+                        (
+                            preference_key("Lighting", "Effects", "Quick Effect"),
+                            Preference::Choice("Static".into()),
+                        ),
+                        (
+                            preference_key("Lighting", "Effects", "Color"),
+                            Preference::Color(rgb),
+                        ),
+                    ]
+                    .into(),
+                );
+                game.profile_lighting
+                    .insert(Output::Product(model), name.into());
+            }
+            links.insert(id.into(), game);
+        }
+        let resolve = |app: &App, id: &str| {
+            let path = std::env::temp_dir().join(id);
+            app.game_lighting(&links, &effective(&links, &[], Some(&path)))
+        };
+        let key = Output::Product(keyboard);
+        app.studio
+            .panels
+            .insert(keyboard, Err("Unavailable".into()));
+        let active = resolve(&app, "a.exe");
+        assert_eq!(active.len(), 2);
+        assert!(!active.contains_key(&key));
+        let frame =
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.studio.panel_status(ui));
+        assert!(frame.shapes.iter().any(
+            |s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == tr("Check lighting again"))
+        ));
+        app.studio.preview_succeeded(0xa7);
+        assert_eq!(app.studio.panels.len(), 3);
+        app.studio.preview_succeeded(keyboard);
+        assert!(!app.studio.panels.contains_key(&keyboard));
+        assert!(resolve(&app, "a.exe") == active);
+        let unit = app.hardware.arrivals[&keyboard];
+        app.studio.probing = Some((keyboard, unit));
+        app.panel_result(keyboard, Ok(Panel::static_sample(keyboard, 5)));
+        let first = resolve(&app, "a.exe");
+        let second = resolve(&app, "b.exe");
+        assert_eq!(first.len(), 3);
+        assert_eq!(second.len(), 3);
+        assert!(resolve(&app, "a.exe") == first);
+        for (target, link) in &first {
+            assert_eq!(link.name, "Files");
+            assert_eq!(second[target].name, "Video");
+            assert!(link.program != second[target].program);
+        }
+        app.hardware.arrivals.remove(&keyboard);
+        assert!(resolve(&app, "a.exe") == active);
+        app.hardware.arrivals.insert(keyboard, unit);
+        assert!(resolve(&app, "a.exe") == first);
+        #[cfg(windows)]
+        {
+            app.hardware
+                .owners
+                .insert(keyboard, crate::catalog::dynamic_lighting::Owner::Windows);
+            assert!(resolve(&app, "a.exe") == active);
+        }
+        assert!(resolve(&app, "other.exe").is_empty());
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
     fn focus_changes_use_saved_dock_light_independently_of_unsupported_mouse_effects() {
         use crate::games::{Game, Games, effective};
         let mut app = App::workspace(&Context::default());
         app.online = true;
         app.pid = DOCK;
+        let pid = route(DOCK).pid;
+        app.hardware
+            .arrivals
+            .insert(pid, Unit::new(pid, b"dock", 1));
         app.snap.slot = 1;
         let mut links = Games::new();
         for (id, name, level) in [("a.exe", "Video", 10), ("b.exe", "Browser", 70)] {

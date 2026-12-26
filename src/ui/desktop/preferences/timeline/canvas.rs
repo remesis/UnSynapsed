@@ -1,9 +1,11 @@
 //! Editing is local to the draft. The device canvas never opens a transport.
 use super::*;
+use crate::catalog::scenes::FrameIssue;
 use crate::studio::layout::{self, Cell, GROUPS, Layout, Selection};
+use crate::ui::studio::StudioMap;
 use std::collections::BTreeSet;
 
-pub(super) type Maps = BTreeMap<Output, (u8, bool, Option<Layout>)>;
+pub(super) type Maps = BTreeMap<Output, StudioMap>;
 type Set = BTreeSet<u16>;
 
 #[cfg(test)]
@@ -72,8 +74,27 @@ pub(super) struct Canvas {
     clipboard: Vec<Layer>,
     pub(super) save: bool,
     pub(super) retry_lighting: Option<u16>,
+    offline_keys: Option<Output>,
     notice: String,
 }
+
+fn frame_issue(issue: FrameIssue) -> String {
+    match issue {
+        FrameIssue::UnknownLayout => format!("00/86 · {}", tr("Unknown keyboard layout")),
+        FrameIssue::ZonesOnly => tr("Zones").to_owned(),
+        FrameIssue::NoCustomFrame => {
+            format!("0F/81 · {} · {}", tr("Custom frame"), tr("Unavailable"))
+        }
+        FrameIssue::OtherRegions => format!("0F/80 · {}", tr("Other lighting regions are present")),
+        FrameIssue::NotRgb => format!("0F/80 · {}", tr("RGB region inventory changed")),
+        FrameIssue::Dimensions([x, y]) => format!(
+            "0F/80 · {} · {x} × {y}",
+            tr("Unexpected lighting dimensions")
+        ),
+        FrameIssue::Unverified => tr("Check the lighting layout and live frame support").to_owned(),
+    }
+}
+
 fn model(t: Output) -> u16 {
     match t {
         Output::Product(id) => id,
@@ -511,14 +532,28 @@ fn chip(cell: &Cell, r: Rect, scale: f32) -> Rect {
 }
 
 impl Canvas {
-    fn arrange(&mut self, ui: &mut Ui, t: &mut Timeline, zones: &Zones) {
+    pub(super) fn origins(&self, t: &Timeline, zones: &Zones) -> BTreeMap<Output, [i16; 2]> {
         let mut ids = zones
             .keys()
             .copied()
             .chain(t.layers.iter().filter_map(|l| l.target))
             .collect::<BTreeSet<_>>();
         ids.extend(self.current);
-        let n = ids.len();
+        crate::studio::ambient::origins(&ids, &t.positions)
+    }
+    fn arrangement_map<'a>(&self, target: Output, maps: &'a Maps) -> Option<&'a Layout> {
+        let pid = model(target);
+        if let Some(live) = maps.get(&target) {
+            return live.ports.as_ref().or_else(|| layout::find(pid, live.id?));
+        }
+        self.variants
+            .get(&target)
+            .and_then(|&id| layout::find(pid, id))
+            .or_else(|| layout::variants(pid).next().map(|(_, map)| map))
+    }
+    fn arrange(&mut self, ui: &mut Ui, t: &mut Timeline, zones: &Zones, maps: &Maps) {
+        let origins = self.origins(t, zones);
+        let n = origins.len();
         if n == 0 {
             return;
         }
@@ -534,7 +569,6 @@ impl Canvas {
         });
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 285.), Sense::hover());
         ui.painter().rect_filled(r, 5, Color32::from_gray(11));
-        let mut origins = BTreeMap::new();
         let cols = n.min(4);
         let rows = n.div_ceil(cols);
         let half = vec2(
@@ -543,17 +577,6 @@ impl Canvas {
         );
         let area = r.shrink2(half + vec2(6., 6.));
         let unit = area.size().max(Vec2::splat(1.)) / 2000.;
-        for (rank, id) in ids.into_iter().enumerate() {
-            let axis =
-                |i: usize, count: usize| (((i as f32 + 0.5) / count as f32 - 0.5) * 2000.) as i16;
-            origins.insert(
-                id,
-                t.positions
-                    .get(&id)
-                    .copied()
-                    .unwrap_or([axis(rank % cols, cols), axis(rank / cols, rows)]),
-            );
-        }
         for (&id, &xy) in &origins {
             let at = area.center() + vec2(xy[0] as f32, xy[1] as f32) * unit;
             let rect = Rect::from_center_size(at, half * 2.);
@@ -582,7 +605,7 @@ impl Canvas {
                 StrokeKind::Inside,
             );
             let painter = ui.painter_at(rect);
-            if let Some((_, layout)) = layout::variants(model(id)).next() {
+            if let Some(layout) = self.arrangement_map(id, maps) {
                 let size = vec2(layout.size[0] as f32, layout.size[1] as f32);
                 let k = ((rect.height() - if self.no_names { 10. } else { 27. }) / size.y)
                     .min((rect.width() - 10.) / size.x)
@@ -992,7 +1015,7 @@ impl Editor {
             return;
         }
         if c.tool == Tool::Move {
-            c.arrange(ui, &mut self.draft, zones);
+            c.arrange(ui, &mut self.draft, zones, maps);
             return;
         }
         let Some(target) = target else { return };
@@ -1004,7 +1027,8 @@ impl Editor {
             .iter()
             .find(|l| l.target == Some(target) && l.pixels.is_some())
             .and_then(|l| l.pixels.as_ref().map(|p| p.layout));
-        let live = maps.get(&target).map(|(id, live, _)| (*id, *live));
+        let connected = maps.get(&target);
+        let live = connected.and_then(|m| m.id.map(|id| (id, m.frames.is_ok())));
         let available = layout::variants(pid)
             .filter(|(_, m)| m.frames)
             .map(|p| p.0)
@@ -1036,16 +1060,39 @@ impl Editor {
                 }
             });
         }
-        let Some(map) = maps
-            .get(&target)
-            .and_then(|(layout_id, _, m)| m.as_ref().filter(|_| id == *layout_id))
+        let Some(map) = connected
+            .and_then(|m| m.ports.as_ref().filter(|_| m.id == Some(id)))
             .or_else(|| layout::find(pid, id))
         else {
             return;
         };
         let playable =
             live.is_none_or(|(edition, frames)| frames && layout::same_frame_map(pid, id, edition));
-        let pixels = map.frames && !dedicated && (playable || saved.is_some());
+        let per_led = map.frames && !dedicated;
+        if per_led && let Some(issue) = connected.and_then(|m| m.frames.err()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(frame_issue(issue));
+                if small(ui, tr("Check lighting again")).clicked() {
+                    c.retry_lighting = Some(pid);
+                }
+                // An unverified connected keyboard can still be edited locally.
+                // Keep whole-zone selection until the user chooses preview.
+                if saved.is_none() && live.is_some() {
+                    let mut offline = c.offline_keys == Some(target);
+                    if ui.checkbox(&mut offline, tr("Offline preview")).changed() {
+                        c.offline_keys = offline.then_some(target);
+                        c.reset_view();
+                    }
+                }
+            });
+            if saved.is_some() || c.offline_keys == Some(target) {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    tr("Preview only. Could not verify individual LED control."),
+                );
+            }
+        }
+        let pixels = per_led && (playable || saved.is_some() || c.offline_keys == Some(target));
         let items = zones
             .get(&target)
             .map(|x| x.as_slice())
@@ -1059,21 +1106,14 @@ impl Editor {
         }
         if saved.is_some()
             && !playable
-            && let Some((edition, frames)) = live
+            && let Some((edition, true)) = live
         {
-            let message = if frames {
-                trf!(
-                    "Preview only. This effect uses layout {0}. The device reports {1}.",
-                    layout_name(id),
-                    layout_name(edition)
-                )
-            } else {
-                tr("Preview only. Could not verify individual LED control.").to_owned()
-            };
+            let message = trf!(
+                "Preview only. This effect uses layout {0}. The device reports {1}.",
+                layout_name(id),
+                layout_name(edition)
+            );
             ui.colored_label(Color32::LIGHT_RED, message);
-            if !frames && !dedicated && small(ui, tr("Check lighting again")).clicked() {
-                c.retry_lighting = Some(pid);
-            }
         }
         if !pixels
             && items.len() > 1

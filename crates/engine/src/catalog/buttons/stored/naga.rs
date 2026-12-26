@@ -1,0 +1,138 @@
+//! Fixed-selector replies on the modular Naga mice. Use the requested
+//! address to decode the action only after verifying both selectors.
+//! A saved slot never vouches for the live bank (or conversely).
+use super::{Link, PRODUCTS, Record, Route, physical, spec};
+use crate::bindings::{ActionKind, Binding};
+use anyhow::{Context, Result, bail, ensure};
+
+pub(super) fn v2(link: &Link) -> bool {
+    match link.io.paired_receiver() {
+        None => matches!(link.pid, 0x00a7 | 0x00a8),
+        Some((receiver, _)) => link.pid == 0x00a8 && crate::pairing::supports(receiver, link.pid),
+    }
+}
+
+pub(super) fn paired(link: &Link) -> bool {
+    v2(link) || (matches!(link.pid, 0x008f | 0x0090) && link.io.paired_receiver().is_none())
+}
+
+// A length byte or leftover padding is not independent evidence. A
+// recognized but unresolved macro opcode can distinguish two selectors,
+// never authorize allocating or replacing a macro.
+pub(super) fn different(a: [u8; 7], b: [u8; 7]) -> bool {
+    if a[0] != b[0] {
+        return [a, b].iter().all(|v| ActionKind::from_report(v).is_some());
+    }
+    matches!((Binding::from_report(&a), Binding::from_report(&b)), (Some(x), Some(y)) if x != y)
+}
+
+// Only reuse evidence during a single read-only inventory pass. Every SET
+// needs its own fresh check, including intermediate states and restoration.
+#[derive(Default)]
+pub(super) struct BankCheck(Option<(u16, u8, u8)>);
+
+impl BankCheck {
+    pub(super) fn read(
+        &mut self,
+        route: Route,
+        link: &mut Link,
+        slot: u8,
+        id: u8,
+    ) -> Result<Vec<Record>> {
+        let pair = route.observe_layers(link, slot, id, |_, _, _| Ok(()))?;
+        if let [a, b] = pair.as_slice()
+            && v2(link)
+            && a.reported == b.reported
+        {
+            let key = (link.pid, slot, a.reported);
+            if self.0 != Some(key) && !different(a.action, b.action) {
+                witness(route, link, slot, id, a.reported, &[])?;
+                ensure!(
+                    route.observe_layers(link, slot, id, |_, _, _| Ok(()))? == pair,
+                    "The mouse button changed"
+                );
+            }
+            self.0 = Some(key);
+        }
+        Ok(pair)
+    }
+}
+
+// In two wired V2 captures, all 180 GETs returned mode zero even for
+// HyperShift. Most pairs had the same result. Check a different physical
+// address in this bank, on this same transport. Try the 12-button plate
+// first. Never issue a trial SET or use an address outside the inventory.
+fn witness(
+    route: Route,
+    link: &mut Link,
+    slot: u8,
+    id: u8,
+    mode: u8,
+    exclude: &[u8],
+) -> Result<()> {
+    let ids = route.inventory(link)?;
+    ensure!(ids.contains(&id), "Input {id} disappeared");
+    let p = &PRODUCTS[&link.pid];
+    let s = *spec(link.pid).context("No profile storage")?;
+    let mut candidates: Vec<_> = p
+        .layout()
+        .buttons
+        .iter()
+        .filter_map(|b| physical(p, s, b))
+        .filter(|&other| other != id && ids.contains(&other) && !exclude.contains(&other))
+        .collect();
+    candidates.sort_unstable_by_key(|n| (!matches!(*n, 64..=75), *n));
+    candidates.dedup();
+    for other in candidates {
+        // A quick comparison can rule a candidate out. Only a complete
+        // repeated pair with a matching reverse pass can establish it.
+        let (_, a) = route.sample(link, [slot, other, 0])?;
+        let (_, b) = route.sample(link, [slot, other, 1])?;
+        if !different(a.action, b.action) {
+            continue;
+        }
+        ensure!(
+            a.reported == mode
+                && b.reported == mode
+                && route.observe_layers(link, slot, other, |_, _, _| Ok(()))? == [a, b]
+                && route.inventory(link)? == ids,
+            "Unstable layer replies for input {other} in slot {slot}"
+        );
+        return Ok(());
+    }
+    bail!("Cannot distinguish Standard and HyperShift on input {id} with a fixed layer echo")
+}
+
+pub(super) fn projected(
+    route: Route,
+    link: &mut Link,
+    slot: u8,
+    id: u8,
+    old: &[Record],
+    actions: [[u8; 7]; 2],
+    exclude: &[u8],
+) -> Result<()> {
+    if !v2(link) {
+        return super::distinct(id, actions[0], actions[1]);
+    }
+    let [a, b] = old else {
+        bail!("Missing mouse layer")
+    };
+    if different(actions[0], actions[1]) || !different(a.action, b.action) {
+        return Ok(());
+    }
+    // The target might be the last distinguishable pair. Verify another
+    // one before collapsing it, so subsequent reads are still verifiable.
+    let active = (slot == 0)
+        .then(|| crate::catalog::onboard::active(link))
+        .transpose()?;
+    witness(route, link, slot, id, a.reported, exclude)?;
+    ensure!(
+        route.observe_layers(link, slot, id, |_, _, _| Ok(()))? == old,
+        "The mouse button changed"
+    );
+    if let Some(slot) = active {
+        crate::catalog::onboard::guard(link, Some(slot))?;
+    }
+    Ok(())
+}

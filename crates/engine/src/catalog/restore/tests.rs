@@ -26,6 +26,44 @@ fn edit() -> Edit {
     .unwrap()
 }
 #[test]
+fn deathadder_elite_effects_cannot_arm_or_replay_a_profile_receipt() -> Result<()> {
+    let pid = 0x005c;
+    let unit = Unit::new(pid, b"mouse", 1);
+    let control = Control::Effect {
+        tx: 0x3f,
+        zone: 4,
+        mask: 0x2e,
+    };
+    let previous = Value::Effect(3, [0; 3]);
+    let next = Value::Effect(1, [20, 30, 40]);
+    let change = Change {
+        pid,
+        control,
+        previous,
+        next,
+    };
+    assert!(!compatible(pid, next, previous, control));
+    assert!(Edit::new(unit, "Home".into(), change).is_none());
+    // A prior local profile or imported receipt cannot opt into a new,
+    // live-only effect, even when it matches a real current control.
+    let key = setting_key(control);
+    let mut saved = Saved::default();
+    saved.values.insert(key.clone(), Target::Setting(next));
+    let fields = BTreeMap::from([(key, next)]);
+    let request = Request::new(unit, &saved, Some(&fields)).unwrap();
+    assert_eq!(
+        request.run(
+            |_| false,
+            |edit| {
+                assert!(edit.is_none());
+                Ok(vec![(control, Ok(previous))])
+            }
+        )?,
+        0
+    );
+    Ok(())
+}
+#[test]
 fn profile_activation_requires_matching_approved_profile_and_slot() {
     use crate::product::{Preference, Profiles};
     let pid = 0x2b4;
@@ -175,6 +213,7 @@ fn receiver_confirmation_checks_both_rates_and_never_retries_a_partial_save() ->
     };
     let before = fast(1, 1000);
     let request = || Request {
+        wake_color: false,
         buttons: None,
         unit,
         rules: Rules::default(),
@@ -1126,4 +1165,88 @@ fn hybrid_restore_guard_detects_manual_and_automatic_gaming_settings() {
     )
     .unwrap();
     assert!(!request.touches_gaming_mode());
+}
+
+#[test]
+fn wireless_wake_repairs_only_a_confirmed_static_zone_reset_to_spectrum() -> Result<()> {
+    use crate::product::Profiles;
+    let pid = 0xab;
+    let unit = Unit::new(pid, b"basilisk receiver", 5);
+    let mut profiles = Profiles::default();
+    let name = profiles.selected.clone();
+    let effect = Control::Effect {
+        tx: 31,
+        zone: 4,
+        mask: 0x10f,
+    };
+    let rgb = Value::Effect(1, [2, 3, 4]);
+    let values = BTreeMap::from([
+        ("effect-4".into(), rgb),
+        ("zone-4".into(), Value::Brightness(51)),
+        ("effect-1".into(), Value::Effect(0, [0; 3])),
+        ("DPI".into(), Value::Dpi(1000, 1000)),
+    ]);
+    profiles
+        .settings
+        .entry(name.clone())
+        .or_default()
+        .insert(pid, values.clone());
+    let mut saved = Saved {
+        slot: Some(Slot::named(1, &name)),
+        values: values
+            .into_iter()
+            .map(|(k, v)| (k, Target::Setting(v)))
+            .collect(),
+        ..Default::default()
+    };
+    assert!(saved.follows_static_color());
+    let wake = |p: &Profiles, s: &Saved| {
+        Request::from_profile(unit, s, Some(p), &[], None).and_then(Request::wake_color)
+    };
+    for value in [
+        Value::Effect(3, [0; 3]),
+        Value::Effect(0, [0; 3]),
+        Value::Effect(8, [0; 3]),
+        Value::Effect(1, [9, 8, 7]),
+        rgb,
+    ] {
+        let r = wake(&profiles, &saved).unwrap();
+        assert_eq!(r.slot, saved.slot);
+        assert!(r.fields.is_empty() && r.buttons.is_none() && !r.rules.any());
+        let mut writes = vec![];
+        let count = r.run(
+            |_| false,
+            |change| {
+                if let Some(c) = change {
+                    writes.push((c.control, c.next));
+                }
+                Ok(vec![(
+                    effect,
+                    Ok(if writes.is_empty() { value } else { rgb }),
+                )])
+            },
+        )?;
+        if matches!(value, Value::Effect(3, _)) {
+            assert_eq!(count, 1);
+            assert_eq!(writes, [(effect, rgb)]);
+        } else {
+            assert!(writes.is_empty());
+        }
+    }
+    let mut r = wake(&profiles, &saved).unwrap();
+    r.skip_lighting();
+    assert_eq!(r.run(|_| false, |_| panic!("External lighting owner"))?, 0);
+    saved.paused = true;
+    assert!(!saved.follows_static_color());
+    assert!(wake(&profiles, &saved).is_none());
+    saved.paused = false;
+    profiles
+        .settings
+        .get_mut(&name)
+        .unwrap()
+        .get_mut(&pid)
+        .unwrap()
+        .remove("effect-4");
+    assert!(wake(&profiles, &saved).is_none());
+    Ok(())
 }

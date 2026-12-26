@@ -18,6 +18,15 @@ const ACCESSORY: GUID = GUID::from_u128(0x601d9c3d_bc56_47bb_afcc_bc3809858d98);
 const MISSING: &str = "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.";
 const NO_CONTROL: &str = "The Razer input filter is installed, but its control interface is missing. Reconnect the device and check again.";
 
+#[derive(Debug)]
+struct MissingFilter;
+impl std::fmt::Display for MissingFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(MISSING)
+    }
+}
+impl std::error::Error for MissingFilter {}
+
 fn exact(id: &str, bus: &str, pid: u16, ports: &[&str]) -> bool {
     let mut parts = id.split('\\');
     let (Some(b), Some(hw), Some(instance), None) =
@@ -108,7 +117,7 @@ fn check_filters(pid: u16, present: u8, filtered: u8) -> Result<bool> {
         present
     };
     let missing = required & !filtered;
-    ensure!(required != 0 && filtered != 0, MISSING);
+    ensure!(required != 0 && filtered != 0, MissingFilter);
     ensure!(
         missing == 0,
         "The Razer filter is missing on USB interface MI_{}. Test the other controls separately.",
@@ -248,6 +257,23 @@ pub fn windows_support(pid: u16) -> String {
     describe_support(pid, route)
 }
 
+// This is a read-only eligibility check, never a filter claim. Only an
+// explicitly absent filter permits starting the independent key routes.
+// In particular a changed device, access error or ambiguous match aborts.
+pub(in crate::catalog::onboard::local) fn missing_wheel_filter(
+    pid: u16,
+) -> Result<Option<&'static str>> {
+    wheel_status(route(pid, super::super::protocol::ROTATION))
+}
+
+fn wheel_status(result: Result<Route>) -> Result<Option<&'static str>> {
+    match result {
+        Ok(_) => Ok(None),
+        Err(e) if e.is::<MissingFilter>() => Ok(Some(MISSING)),
+        Err(e) => Err(e),
+    }
+}
+
 fn describe_support(pid: u16, lookup: impl Fn(u16, u32) -> Result<Route>) -> String {
     let keys = Source::new(pid, 0).allowed();
     let wheel = Source::new(pid, 2).allowed();
@@ -311,6 +337,22 @@ fn describe_support(pid: u16, lookup: impl Fn(u16, u32) -> Result<Route>) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wheel_preflight_accepts_only_a_confirmed_missing_filter_as_unavailable() -> Result<()> {
+        let missing = check_filters(0x0228, 0b100, 0).unwrap_err();
+        assert_eq!(wheel_status(Err(missing))?, Some(MISSING));
+        assert!(wheel_status(Err(anyhow::anyhow!(MISSING))).is_err());
+        assert!(wheel_status(Err(anyhow::anyhow!("Ambiguous input interface"))).is_err());
+        assert_eq!(
+            wheel_status(Ok(Route::Existing {
+                path: "mock".into(),
+                keypad: None
+            }))?,
+            None
+        );
+        Ok(())
+    }
+
     #[test]
     fn support_check_distinguishes_independent_and_existing_filters() {
         let independent = describe_support(0x0226, |pid, mask| {

@@ -10,25 +10,44 @@ use std::collections::BTreeMap;
 // The Chroma transaction for each physical route comes from the catalog.
 const MODELS: &[u16] = &[
     0x0075, 0x007c, 0x0084, 0x008d, 0x008f, 0x00aa, 0x00af, 0x00c7, 0x00cc, 0x00d0, 0x00d3, 0x00d6,
-    0x00da, 0x023e, 0x0243, 0x024e, 0x0257, 0x0258, 0x025a, 0x0266, 0x0269, 0x026b, 0x026c, 0x0282,
-    0x0287, 0x028d, 0x028f, 0x0292, 0x0293, 0x0295, 0x0298, 0x02a1, 0x02a3, 0x02a5, 0x02a6, 0x02a7,
-    0x02b0, 0x02b1, 0x02b3, 0x02b6, 0x02b7, 0x02b8, 0x02b9, 0x02c4, 0x02c5, 0x02c6, 0x02c7, 0x02cc,
-    0x02cd, 0x02cf, 0x02d0, 0x02d1, 0x02d4, 0x02d7, 0x02d8, 0x02f0, 0x0a22, 0x0a23, 0x0a24, 0xb00a,
+    0x00da, 0x023e, 0x0243, 0x024e, 0x0257, 0x0258, 0x025a, 0x025d, 0x0266, 0x0269, 0x026b, 0x026c,
+    0x0282, 0x0287, 0x028d, 0x028f, 0x0292, 0x0293, 0x0295, 0x0298, 0x02a1, 0x02a3, 0x02a5, 0x02a6,
+    0x02a7, 0x02b0, 0x02b1, 0x02b3, 0x02b6, 0x02b7, 0x02b8, 0x02b9, 0x02c4, 0x02c5, 0x02c6, 0x02c7,
+    0x02cc, 0x02cd, 0x02cf, 0x02d0, 0x02d1, 0x02d4, 0x02d7, 0x02d8, 0x02f0, 0x0a22, 0x0a23, 0x0a24,
+    0xb00a,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     App,
     Windows,
+    /// A matching lighting controller couldn't be checked. Hold off
+    /// on edits until an independent read resolves it.
+    Unverified,
 }
 
-pub(super) fn address(pid: u16) -> Option<u8> {
+// Wired Kraken uses an output/input pair. Its 40/84 status query must
+// never be sent as a standard 0F/90 feature report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    Report(u8),
+    Kraken,
+}
+
+pub(super) fn address(pid: u16) -> Option<Endpoint> {
     let p = PRODUCTS.get(&pid)?;
-    if !matches!(p.variant, "Main" | "Receiver")
-        || p.dedicated()
-        || MODELS.binary_search(&p.model).is_err()
-    {
+    if !matches!(p.variant, "Main" | "Receiver") || p.dedicated() || p.bluetooth {
         return None;
+    }
+    // Device-specific lighting manifests and the Force Chroma readers
+    // in SagePC, ValkyrieT3, BillieT3H, BillieT1 and KrystalT3. Several
+    // other headsets implement only SET, which cannot verify a handoff.
+    match pid {
+        0x1013 => return Some(Endpoint::Report(0)), // SagePC owns its transaction counter.
+        0x567 | 0x568 | 0x59f | 0x5b6 => return Some(Endpoint::Report(0x1f)),
+        0x56d => return Some(Endpoint::Kraken),
+        _ if MODELS.binary_search(&p.model).is_err() => return None,
+        _ => {}
     }
     let mut tx = p.controls.iter().filter_map(|c| {
         if let Control::Chroma(id) = c {
@@ -38,43 +57,83 @@ pub(super) fn address(pid: u16) -> Option<u8> {
         }
     });
     let id = tx.next()?;
-    tx.next().is_none().then_some(id)
-}
-fn read(l: &mut Link, tx: u8) -> Result<Owner> {
-    match l.request(tx, 15, 0x90, 1, &[])?.as_slice() {
-        [0] => Ok(Owner::Windows),
-        [1] => Ok(Owner::App),
-        _ => anyhow::bail!("Invalid lighting control reply"),
-    }
+    tx.next().is_none().then_some(Endpoint::Report(id))
 }
 
-fn change(l: &mut Link, expected: Owner, mut stop: impl FnMut() -> Result<()>) -> Result<Owner> {
-    let tx = address(l.pid).context("This connection cannot switch lighting control")?;
+fn request(l: &mut Link, tx: u8, write: Option<bool>) -> Result<bool> {
     ensure!(
         l.io.paired_receiver().is_none(),
         "Connect the device directly"
     );
+    if let Some(enabled) = write {
+        l.request(tx, 15, 0x10, 1, &[u8::from(enabled)])?;
+        return Ok(enabled);
+    }
+    match l.request(tx, 15, 0x90, 1, &[])?.as_slice() {
+        [0] => Ok(false),
+        [1] => Ok(true),
+        _ => anyhow::bail!("Invalid lighting control reply"),
+    }
+}
+
+fn owner(enabled: bool) -> Owner {
+    if enabled { Owner::App } else { Owner::Windows }
+}
+
+// Keep one scoped handle across both reads, the optional stop and the
+// single write. A write result alone never establishes the new owner.
+#[cfg(windows)]
+fn operate(
+    pid: u16,
+    endpoint: Endpoint,
+    expected: Option<Owner>,
+    stop: impl FnMut() -> Result<()>,
+) -> Result<Owner> {
+    let run = |io: &mut dyn FnMut(Option<bool>) -> Result<bool>| {
+        if let Some(previous) = expected {
+            change(previous, stop, io)
+        } else {
+            io(None).map(owner)
+        }
+    };
+    match endpoint {
+        Endpoint::Report(tx) => {
+            let mut link = PRODUCTS[&pid].open_controls()?;
+            run(&mut |value| request(&mut link, tx, value))
+        }
+        Endpoint::Kraken => {
+            let mut headset = super::sound::wired::open(pid, false)?;
+            run(&mut |value| headset.force_chroma(value))
+        }
+    }
+}
+
+fn change(
+    expected: Owner,
+    mut stop: impl FnMut() -> Result<()>,
+    mut io: impl FnMut(Option<bool>) -> Result<bool>,
+) -> Result<Owner> {
+    let next = match expected {
+        Owner::App => Owner::Windows,
+        Owner::Windows => Owner::App,
+        Owner::Unverified => anyhow::bail!("Refresh the device before switching lighting control."),
+    };
     ensure!(
-        read(l, tx)? == expected,
+        owner(io(None)?) == expected,
         "Lighting control changed. Refresh before switching."
     );
     if expected == Owner::App {
         stop()?;
         ensure!(
-            read(l, tx)? == expected,
+            owner(io(None)?) == expected,
             "Lighting control changed while stopping effects. Refresh and try again."
         );
     }
-    let next = if expected == Owner::App {
-        Owner::Windows
-    } else {
-        Owner::App
-    };
-    let sent = l.request(tx, 15, 0x10, 1, &[u8::from(next == Owner::App)]);
+    let sent = io(Some(next == Owner::App));
     // A transport timeout may follow an accepted command. Never repeat the
     // write or invert an unknown result. Only an independent read confirms it.
     let actual =
-        read(l, tx).context("Could not verify the lighting controller. Refresh the device.")?;
+        owner(io(None).context("Could not verify the lighting controller. Refresh the device.")?);
     if actual != next {
         sent?;
         anyhow::bail!("The lighting controller did not change. Refresh the device and try again.");
@@ -134,6 +193,19 @@ pub fn supported() -> bool {
 pub type Owners = BTreeMap<u16, Owner>;
 
 #[cfg(windows)]
+pub fn blocked(owners: &Owners, pid: u16) -> Option<&'static str> {
+    match owners.get(&pid) {
+        None | Some(Owner::App) => None,
+        Some(Owner::Windows) => Some(
+            "Windows Dynamic Lighting is selected. Switch to UnSynapsed in Settings → UnSynapsed → Device lighting.",
+        ),
+        Some(Owner::Unverified) => {
+            Some("Could not verify the lighting controller. Refresh the device.")
+        }
+    }
+}
+
+#[cfg(windows)]
 fn lamps() -> Result<Vec<u16>> {
     let api = hidapi::HidApi::new()?;
     Ok(api
@@ -149,33 +221,57 @@ fn lamps() -> Result<Vec<u16>> {
 }
 
 #[cfg(windows)]
-pub fn scan(usb: &[u16]) -> Owners {
+pub fn scan(usb: &[u16], arrivals: &BTreeMap<u16, crate::catalog::units::Unit>) -> Owners {
     let mut out = Owners::default();
-    if !supported() || !usb.iter().any(|&pid| address(pid).is_some()) {
+    if crate::TEST_SUPPORT || !supported() || !usb.iter().any(|&pid| address(pid).is_some()) {
         return out;
     }
     let Ok(devices) = lamps() else { return out };
     for &pid in usb {
-        let Some(tx) = address(pid) else { continue };
-        if devices.iter().filter(|&&id| id == pid).count() == 1
-            && let Ok(mut link) = PRODUCTS[&pid].open_controls()
-            && let Ok(owner) = read(&mut link, tx)
-        {
+        if let Some(owner) = observe(pid, arrivals.get(&pid).copied(), &devices, |tx| {
+            operate(pid, tx, None, || Ok(()))
+        }) {
             out.insert(pid, owner);
         }
     }
     out
 }
 
+// A known product with a USB LampArray can already be Windows-owned
+// on its first appearance. A failed first read cannot grant permission.
+#[cfg(any(windows, test))]
+fn observe(
+    pid: u16,
+    arrival: Option<crate::catalog::units::Unit>,
+    lamps: &[u16],
+    inspect: impl FnOnce(Endpoint) -> Result<Owner>,
+) -> Option<Owner> {
+    let tx = address(pid)?;
+    let mut matches = lamps.iter().filter(|&&id| id == pid);
+    matches.next()?;
+    let Some(unit) = arrival.filter(|u| u.pid == pid && !u.bluetooth && matches.next().is_none())
+    else {
+        return Some(Owner::Unverified);
+    };
+    Some(
+        crate::catalog::units::Scope::Device(unit)
+            .run(|| inspect(tx))
+            .unwrap_or(Owner::Unverified),
+    )
+}
+
 #[cfg(windows)]
 pub fn switch(pid: u16, expected: Owner, stop: impl FnMut() -> Result<()>) -> Result<Owner> {
     ensure!(
-        supported()
-            && address(pid).is_some()
+        !crate::TEST_SUPPORT
+            && crate::catalog::units::selected().is_some_and(|u| u.pid == pid && !u.bluetooth)
+            && expected != Owner::Unverified
+            && supported()
             && lamps()?.iter().filter(|&&id| id == pid).count() == 1,
         "Reconnect one compatible USB device, then refresh."
     );
-    change(&mut PRODUCTS[&pid].open_controls()?, expected, stop)
+    let endpoint = address(pid).context("This connection cannot switch lighting control")?;
+    operate(pid, endpoint, Some(expected), stop)
 }
 
 #[cfg(test)]
@@ -183,17 +279,69 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, collections::VecDeque, rc::Rc};
     #[test]
+    fn a_matching_lamp_needs_a_verified_owner_even_on_first_discovery() {
+        use crate::catalog::units::{self, Unit};
+        let pid = 0x025a;
+        let unit = Unit::new(pid, b"keyboard", 1);
+        let no_open = |_| -> Result<Owner> { panic!("not an unambiguous direct lamp") };
+        assert_eq!(observe(pid, Some(unit), &[], no_open), None);
+        assert_eq!(observe(0x011a, None, &[0x011a], no_open), None);
+        for (arrival, lamps) in [
+            (None, vec![pid]),
+            (Some(unit), vec![pid, pid]),
+            (Some(unit.endpoint(0x025c)), vec![pid]),
+            (Some(Unit::paired(pid, b"keyboard")), vec![pid]),
+        ] {
+            assert_eq!(
+                observe(pid, arrival, &lamps, no_open),
+                Some(Owner::Unverified)
+            );
+        }
+        assert_eq!(
+            observe(pid, Some(unit), &[pid], |_| anyhow::bail!("no reply")),
+            Some(Owner::Unverified)
+        );
+        for owner in [Owner::Windows, Owner::App] {
+            assert_eq!(
+                observe(pid, Some(unit), &[pid], |tx| {
+                    assert_eq!(tx, Endpoint::Report(0x1f));
+                    assert_eq!(units::selected(), Some(unit));
+                    Ok(owner)
+                }),
+                Some(owner)
+            );
+        }
+    }
+
+    #[test]
     fn lighting_handoff_requires_a_direct_supported_chroma_route() {
         assert!(MODELS.windows(2).all(|ids| ids[0] < ids[1]));
-        assert!(MODELS.iter().all(|&model| address(model) == Some(0x1f)));
+        assert!(
+            MODELS
+                .iter()
+                .all(|&model| address(model) == Some(Endpoint::Report(0x1f)))
+        );
         assert!(
             PRODUCTS
                 .values()
                 .filter(|p| p.bluetooth)
                 .all(|p| address(p.pid).is_none())
         );
-        assert_eq!(address(0x007d), Some(0x1f));
-        assert_eq!(address(0xffff), None);
+        assert_eq!(address(0x007d), Some(Endpoint::Report(0x1f)));
+        assert_eq!(address(0x1013), Some(Endpoint::Report(0)));
+        assert_eq!(address(0x56d), Some(Endpoint::Kraken));
+        for pid in [0x567, 0x568, 0x59f, 0x5b6] {
+            assert_eq!(address(pid), Some(Endpoint::Report(0x1f)));
+        }
+        for pid in [
+            0x56b, 0x56c, 0x574, 0x587, 0x588, 0x5b9, 0x549, 0xa4c, 0xffff,
+        ] {
+            assert_eq!(address(pid), None, "{pid:04x}");
+        }
+        assert_eq!(address(0x025d), Some(Endpoint::Report(0x1f)));
+        for pid in [0x021e, 0x025e, 0x02e3, 0x02ea] {
+            assert_eq!(address(pid), None);
+        }
     }
     struct Mock {
         replies: VecDeque<u8>,
@@ -223,24 +371,49 @@ mod tests {
         }
     }
     fn run(expected: Owner, replies: &[u8], stop: bool) -> (Result<Owner>, Vec<u8>) {
+        run_for(0x75, expected, replies, stop)
+    }
+    fn run_for(pid: u16, expected: Owner, replies: &[u8], stop: bool) -> (Result<Owner>, Vec<u8>) {
         let writes = Rc::new(RefCell::new(vec![]));
         let mut link = Link {
-            pid: 0x75,
+            pid,
             io: Box::new(Mock {
                 replies: replies.iter().copied().collect(),
                 writes: writes.clone(),
                 header: [0; 90],
             }),
         };
-        let result = change(&mut link, expected, || {
-            ensure!(stop, "Cannot stop");
-            Ok(())
-        });
+        let result = change(
+            expected,
+            || {
+                ensure!(stop, "Cannot stop");
+                Ok(())
+            },
+            |value| request(&mut link, 0x1f, value),
+        );
         (result, writes.take())
     }
     #[test]
+    fn ornata_v2_requires_a_lamp_and_a_readable_owner_before_handoff() {
+        let pid = 0x025d;
+        let unit = crate::catalog::units::Unit::new(pid, b"Ornata", 1);
+        assert_eq!(observe(pid, Some(unit), &[], |_| panic!()), None);
+        assert_eq!(
+            observe(pid, Some(unit), &[pid], |_| anyhow::bail!("unreadable")),
+            Some(Owner::Unverified)
+        );
+        let (failed, writes) = run_for(pid, Owner::Windows, &[1], false);
+        assert!(failed.is_err() && writes.is_empty());
+        let (owner, writes) = run_for(pid, Owner::Windows, &[0, 1], false);
+        assert_eq!(owner.unwrap(), Owner::App);
+        assert_eq!(writes, [1]);
+    }
+
+    #[test]
     fn handoff_stops_effects_then_resamples_and_checks_independent_readback() {
         use Owner::*;
+        let (result, writes) = run(Unverified, &[], true);
+        assert!(result.is_err() && writes.is_empty());
         let (result, writes) = run(App, &[1, 1, 0], true);
         assert_eq!(result.unwrap(), Windows);
         assert_eq!(writes, [0]);
@@ -259,5 +432,10 @@ mod tests {
         let (result, writes) = run(App, &[1, 1, 1], true);
         assert!(result.is_err());
         assert_eq!(writes, [0]);
+        for (expected, replies, written) in [(App, &[1, 1, 2][..], 0), (Windows, &[0, 2], 1)] {
+            let (result, writes) = run(expected, replies, true);
+            assert!(result.unwrap_err().to_string().contains("Could not verify"));
+            assert_eq!(writes, [written]);
+        }
     }
 }

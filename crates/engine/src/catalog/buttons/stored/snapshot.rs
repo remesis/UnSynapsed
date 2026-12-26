@@ -11,6 +11,7 @@ pub(crate) fn snapshot_keys(l: &mut Link, slot: u8, warnings: &mut Vec<String>) 
     let ids = route.inventory(l)?;
     let mut layers = Layers::default();
     let mut seen = BTreeSet::new();
+    let mut bank = naga::BankCheck::default();
     if route.op == ANALOG {
         warnings.push("Analog actuation thresholds are excluded.".into());
     }
@@ -25,7 +26,7 @@ pub(crate) fn snapshot_keys(l: &mut Link, slot: u8, warnings: &mut Vec<String>) 
             continue;
         }
         let pair = (p.pid == TRINITY || naga_layer_pair(l))
-            .then(|| route.layers(l, slot, id))
+            .then(|| bank.read(route, l, slot, id))
             .transpose()
             .with_context(|| format!("Cannot verify {} in slot {slot}", b.label))?;
         for (layer, entries) in layers.iter_mut().enumerate() {

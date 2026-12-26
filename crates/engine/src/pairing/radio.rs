@@ -8,23 +8,29 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Routes = BTreeMap<u16, u16>;
 
 pub fn discover(usb: &[u16]) -> (Routes, bool) {
+    let (routes, dock) = discover_with_dock(usb);
+    (routes, dock.is_some_and(|s| s.devices().count() > 1))
+}
+
+/// Keep the actual dock slots from the same scan. The list of awake
+/// catalog children omits sleeping devices and the dedicated Naga.
+pub fn discover_with_dock(usb: &[u16]) -> (Routes, Option<Inventory>) {
+    let (routes, slots) = discover_slots(usb);
+    (routes, slots.get(&DOCK).copied())
+}
+
+/// Preserve the distinction between an observed sleep and an absent,
+/// unreadable or ambiguous child. Reuse the same reads used for routing.
+pub fn discover_slots(usb: &[u16]) -> (Routes, BTreeMap<u16, Inventory>) {
     let lists = RECEIVERS
         .iter()
         .filter(|(pid, _)| usb.contains(pid))
         .filter_map(|&(pid, _)| {
             let mut link = open_receiver(pid).ok()?;
-            Inventory::read(&mut link).ok()
-        });
-    let mut shared_dock = false;
-    let routes = resolve(
-        usb,
-        lists.inspect(|slots| {
-            if slots.receiver == DOCK {
-                shared_dock = slots.devices().count() > 1;
-            }
-        }),
-    );
-    (routes, shared_dock)
+            Some((pid, Inventory::read_for_scan(&mut link).ok()?))
+        })
+        .collect::<BTreeMap<_, _>>();
+    (resolve(usb, lists.values().copied()), lists)
 }
 
 fn resolve(usb: &[u16], lists: impl Iterator<Item = Inventory>) -> Routes {
@@ -174,6 +180,7 @@ impl Radio {
             Some(8000 / u16::from(code))
         };
         let rx = self.receiver.pid;
+        let mut mouse = None;
         let rates = if self.pid == DONGLE {
             let r = crate::routes::route(self.pid).via(Some(rx));
             ensure!(
@@ -198,18 +205,25 @@ impl Radio {
             );
             let mut control = polling::paired_mouse(self.pid, rx, self.shared, None)
                 .context("No high-speed polling command for this mouse and receiver")?;
-            if !self.shared
+            if self.shared && rx == DOCK && hz == Some(2000) {
+                control = polling::verify_shared_2k(&mut self.receiver, self.pid)
+                    .context("This receiver cannot use 2000 Hz. Refresh the device.")?;
+                self.verify()?;
+                ensure!(self.shared, "Receiver changed. Refresh the device.");
+            } else if !self.shared
                 && hz.is_some_and(|n| n > 1000 && !control.rates_for(self.pid).contains(&n))
             {
                 let fw = polling::mouse_firmware(&mut self.receiver);
                 self.verify()?;
+                ensure!(!self.shared, "Receiver changed. Refresh the device.");
                 control = polling::paired_mouse(self.pid, rx, self.shared, fw)
                     .context("Receiver changed. Refresh the device.")?;
             }
+            mouse = Some(control);
             control.rates_for(self.pid)
         };
         if let Some(hz) = hz {
-            let limit = polling::limit(self.pid, Some(rx), self.shared);
+            let limit = polling::control_limit(self.pid, Some(rx), self.shared, mouse);
             ensure!(
                 rates.contains(&hz) && hz <= limit,
                 "This receiver cannot use {hz} Hz. Refresh the device."
@@ -267,6 +281,49 @@ mod tests {
         Inventory::parse(receiver, &[2, 1, a, b, 1, c, d]).unwrap()
     }
     #[test]
+    fn a_single_naga_status_never_opens_a_pairing_or_standalone_dock_route() -> Result<()> {
+        for online in [0, 1] {
+            let mut dock = crate::simulation::dock([1, online, 0, 0xe8, 0, 0, 0]);
+            assert!(Inventory::read(&mut dock).is_err());
+            let slots = Inventory::read_for_scan(&mut dock)?;
+            assert_eq!(
+                slots.status(DONGLE),
+                if online == 1 {
+                    Status::Awake
+                } else {
+                    Status::Asleep
+                }
+            );
+            assert!(!slots.standalone_dock());
+            assert!(!slots.available(Kind::Mouse) && !slots.available(Kind::Keyboard));
+            assert!(resolve(&[DOCK], [slots].into_iter()).is_empty());
+        }
+        for invalid in [
+            [1, 2, 0, 0xe8, 0, 0, 0],
+            [1, 1, 0, 0xe8, 0, 255, 255],
+            [1, 1, 0, 0xe3, 0, 0, 0],
+            [1, 1, 2, 0x90, 0, 0, 0],
+            [1, 0, 255, 255, 0, 0, 0],
+        ] {
+            assert!(Inventory::read_for_scan(&mut crate::simulation::dock(invalid)).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn standalone_dock_requires_known_slots_without_a_naga() {
+        assert!(pair(DOCK, 0xe3, 0x290).standalone_dock());
+        assert!(!pair(DOCK, DONGLE, 0x290).standalone_dock());
+        assert!(!pair(DOCK, 0xe3, 0x777).standalone_dock());
+        assert!(!pair(DOCK, 0xe3, 0xa8).standalone_dock());
+        assert!(!pair(HYPERFLUX, 0xe3, 0x290).standalone_dock());
+        assert!(Inventory::parse(DOCK, &[1, 1, 0, 0xe3]).is_err());
+        assert!(Inventory::parse(DOCK, &[2, 1, 0, 0xe3, 0]).is_err());
+        for (pid, available) in [(0xe3, true), (0xe8, false)] {
+            let asleep = Inventory::parse(DOCK, &[2, 0, 0, pid, 0, 255, 255]).unwrap();
+            assert_eq!(asleep.standalone_dock(), available);
+        }
+    }
+    #[test]
     fn logical_devices_require_unique_supported_radios_and_prefer_a_cable() {
         let two = pair(DOCK, 0xa8, 0x25c);
         assert_eq!(
@@ -305,6 +362,8 @@ mod tests {
         saved_code: Option<u8>,
         active: Option<u8>,
         firmware: [u8; 4],
+        firmware_denied: bool,
+        unshare_on_firmware: bool,
         dock_firmware: [u8; 4],
         keyboard_mode: u8,
     }
@@ -324,7 +383,15 @@ mod tests {
                     (MOUSE, 5, 0x84) => self.1[8] = dev.active.unwrap_or(1),
                     (MOUSE, 7, 0x81) => self.1[8] = dev.threshold,
                     (MOUSE, 7, 1) => dev.threshold = d[8],
-                    (MOUSE, 0, 0x87) => self.1[8..12].copy_from_slice(&dev.firmware),
+                    (MOUSE, 0, 0x87) => {
+                        self.1[8..12].copy_from_slice(&dev.firmware);
+                        if dev.firmware_denied {
+                            self.1[0] = 5;
+                        }
+                        if dev.unshare_on_firmware {
+                            dev.slots[4..].copy_from_slice(&[0, 255, 255]);
+                        }
+                    }
                     (BASE, 0, 0x87) | (MOUSE, 0, 0x93) => {
                         self.1[8..12].copy_from_slice(&dev.dock_firmware)
                     }
@@ -354,6 +421,69 @@ mod tests {
         fn recv(&mut self) -> Result<[u8; 90]> {
             Ok(self.1)
         }
+    }
+
+    #[test]
+    fn shared_basilisk_rechecks_mouse_firmware_live_selector_and_pairing_before_forwarding()
+    -> Result<()> {
+        let slots = [2, 1, 0, 0xe3, 0, 2, 0x5c];
+        let device = Rc::new(RefCell::new(Device {
+            slots,
+            polling_code: 8,
+            dock_firmware: [9; 4],
+            firmware: [1, 0, 11, 9],
+            ..Default::default()
+        }));
+        let mut mouse = Radio::attach(
+            Link {
+                pid: DOCK,
+                io: Box::new(Fake(device.clone(), [0; 90])),
+            },
+            0xe3,
+        )?;
+        let write =
+            |mouse: &mut Link, slot, divisor| mouse.request(MOUSE, 0, 0x40, 2, &[slot, divisor]);
+        assert!(write(&mut mouse, 0, 4).is_err());
+        device.borrow_mut().firmware = [1, 0, 12, 0];
+        device.borrow_mut().firmware_denied = true;
+        assert!(write(&mut mouse, 0, 4).is_err());
+        device.borrow_mut().firmware_denied = false;
+        device.borrow_mut().live_len = Some(1);
+        assert!(write(&mut mouse, 1, 4).is_err());
+        device.borrow_mut().live_len = None;
+        device.borrow_mut().unshare_on_firmware = true;
+        assert!(write(&mut mouse, 0, 4).is_err());
+        device.borrow_mut().unshare_on_firmware = false;
+        device.borrow_mut().slots = slots;
+        for code in [1, 2, 3, 32] {
+            assert!(write(&mut mouse, 0, code).is_err());
+        }
+        assert!(
+            device
+                .borrow()
+                .forwarded
+                .iter()
+                .all(|&(_, _, op)| op >= 128)
+        );
+        device.borrow_mut().forwarded.clear();
+        write(&mut mouse, 0, 4)?;
+        device.borrow_mut().firmware_denied = true;
+        assert!(write(&mut mouse, 1, 4).is_err());
+        device.borrow_mut().firmware_denied = false;
+        write(&mut mouse, 1, 4)?;
+        assert_eq!(
+            device.borrow().forwarded,
+            [
+                (MOUSE, 0, 0x87),
+                (MOUSE, 0, 0xc0),
+                (MOUSE, 0, 0x40),
+                (MOUSE, 0, 0x87),
+                (MOUSE, 0, 0x87),
+                (MOUSE, 0, 0xc0),
+                (MOUSE, 0, 0x40),
+            ]
+        );
+        Ok(())
     }
 
     #[test]

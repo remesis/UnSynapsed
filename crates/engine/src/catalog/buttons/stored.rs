@@ -12,6 +12,7 @@ mod diagnostic;
 pub(super) mod keyboard;
 mod slot;
 pub use slot::SlotEdit;
+pub(super) use slot::device as mouse_identity;
 mod snapshot;
 pub(crate) use snapshot::snapshot_keys;
 #[cfg(test)]
@@ -22,12 +23,8 @@ const KEY: u8 = 0x0d;
 const ANALOG: u8 = 0x12;
 const TRINITY: u16 = 0x0067;
 
-// Direct USB and the included 2.4 GHz receiver use the same Naga Pro
-// middleware. A child reached through a shared receiver must retain the
-// receiver's transaction routing and strict layer checks.
-fn naga_layer_pair(link: &Link) -> bool {
-    matches!(link.pid, 0x008f | 0x0090) && link.io.paired_receiver().is_none()
-}
+mod naga;
+use naga::paired as naga_layer_pair;
 
 /// Without an independent layer echo, equal actions cannot demonstrate
 /// that the device honors the selector. A length-byte difference alone
@@ -214,7 +211,7 @@ impl Route {
     }
 
     fn layers(self, link: &mut Link, slot: u8, id: u8) -> Result<Vec<Record>> {
-        self.observe_layers(link, slot, id, |_, _, _| Ok(()))
+        naga::BankCheck::default().read(self, link, slot, id)
     }
 
     fn observe_layers(
@@ -228,6 +225,7 @@ impl Route {
         // requested layer. Firmware can echo one mode for both requests
         // (#13, #17). A single inverted response is never sufficient.
         let naga = naga_layer_pair(link);
+        let require_distinct = naga && !naga::v2(link);
         let paired = (self.pid == TRINITY && slot != 0) || naga;
         let mut sample = |address: [u8; 3]| {
             let (tx, value) = self.sample(link, address)?;
@@ -244,7 +242,7 @@ impl Route {
                 paired && normal.reported == shifted.reported,
                 "Inverted layer replies for input {id} in slot {slot}"
             );
-            if naga {
+            if require_distinct {
                 distinct(id, normal.action, shifted.action)?;
             }
             // Each action and the common mode must survive a reverse pass.
@@ -433,13 +431,66 @@ fn plan(pid: u16, layers: &Layers) -> Result<(Route, Changes)> {
 impl super::Target {
     // Slot zero uses the same selector as numbered slots. Never redirect
     // a live edit to a persistent slot because a read failed.
-    pub(super) fn live_read(self, link: &mut Link) -> Result<super::LiveReading> {
-        let route = Route {
+    fn live_route(self) -> Route {
+        Route {
             pid: self.pid,
             tx: crate::model::MOUSE,
             op: MOUSE,
             controller: false,
-        };
+        }
+    }
+
+    /// A plain read that echoes the requested layer is enough to display
+    /// that button. Always recheck *both* layers for an edit or linked game.
+    pub(super) fn inspect(self, link: &mut Link) -> Result<[u8; 7]> {
+        if !naga::v2(link) {
+            return self.read(link);
+        }
+        let route = self.live_route();
+        route.check(link, route.tx)?;
+        let address = self.address();
+        let sample = route.repeated(address, true, &mut |a| {
+            route.sample(link, a).map(|(_, r)| r)
+        })?;
+        if sample.reported != address[2] {
+            let pair = route.layers(link, 0, self.id)?;
+            ensure!(
+                pair[usize::from(self.shift)] == sample,
+                "The mouse button changed"
+            );
+        }
+        Ok(sample.action)
+    }
+
+    pub(super) fn check_live_pair(
+        self,
+        link: &mut Link,
+        mode: u8,
+        old: [u8; 7],
+        sibling: [u8; 7],
+        next: [u8; 7],
+    ) -> Result<()> {
+        let mut pair = [old, sibling].map(|action| Record {
+            reported: mode,
+            thresholds: [0; 2],
+            action,
+        });
+        if self.shift {
+            pair.swap(0, 1);
+        }
+        naga::projected(
+            self.live_route(),
+            link,
+            0,
+            self.id,
+            &pair,
+            [next, sibling],
+            &[],
+        )
+    }
+
+    pub(super) fn live_read(self, link: &mut Link) -> Result<super::LiveReading> {
+        let route = self.live_route();
         route.check(link, route.tx)?;
         if naga_layer_pair(link) {
             let pair = route.layers(link, 0, self.id)?;
@@ -447,13 +498,13 @@ impl super::Target {
             Ok(super::LiveReading {
                 action: pair[layer].action,
                 other: Some(pair[1 - layer].action),
-                fixed_mode: fixed_naga(link, &pair),
+                fixed_mode: fixed_naga(link, &pair).then_some(pair[0].reported),
             })
         } else {
             Ok(super::LiveReading {
                 action: route.read(link, self.address())?.action,
                 other: None,
-                fixed_mode: false,
+                fixed_mode: None,
             })
         }
     }
@@ -495,6 +546,8 @@ pub(crate) fn review_stored(
         "Invalid stored profile number"
     );
     let mut original = BTreeMap::new();
+    let mut bank = naga::BankCheck::default();
+    let mut lost_differences = vec![];
     if !edits.is_empty() {
         let ids = route.inventory(link)?;
         for &id in edits.keys() {
@@ -502,8 +555,8 @@ pub(crate) fn review_stored(
                 ids.contains(&id),
                 "Input {id} is unavailable on this device"
             );
-            let pair = route
-                .layers(link, slot, id)
+            let pair = bank
+                .read(route, link, slot, id)
                 .with_context(|| format!("Cannot read input {id} in slot {slot}"))?;
             if fixed_naga(link, &pair) {
                 // Verify intermediate states too. A first edit that would
@@ -518,8 +571,15 @@ pub(crate) fn review_stored(
                         None
                     };
                     if let [Some(a), Some(b)] = actions {
-                        distinct(id, a, b)?;
+                        naga::projected(route, link, slot, id, &pair, [a, b], &lost_differences)?;
                     }
+                }
+                // An earlier key can no longer be used as proof once
+                // its two actions are the same. Do not approve a batch
+                // whose edits depend on each other's old differences.
+                if naga::v2(link) && !matches!(actions, [Some(a), Some(b)] if naga::different(a,b))
+                {
+                    lost_differences.push(id);
                 }
             }
             original.insert(id, pair);
@@ -534,6 +594,12 @@ pub(crate) fn review_stored(
 }
 
 impl StoredKeys {
+    /// A newly created slot has different baselines. It still needs exactly
+    /// the same physical switches, layers and assignments as the review.
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        self.route == other.route && self.edits == other.edits
+    }
+
     pub(crate) fn expect_thresholds(&mut self, prior: [u8; 5], after: [u8; 2]) -> Result<()> {
         let [slot, id, layer, press, release] = prior;
         ensure!(
@@ -606,7 +672,15 @@ impl StoredKeys {
                     continue;
                 }
                 if fixed_naga(link, &expected) {
-                    distinct(id, next.action, expected[1 - layer].action)?;
+                    naga::projected(
+                        route,
+                        link,
+                        self.slot,
+                        id,
+                        &expected,
+                        [next.action, expected[1 - layer].action],
+                        &[],
+                    )?;
                 }
                 guard(link)?;
                 let args = next.packet(route.op, [self.slot, id, layer as u8]);

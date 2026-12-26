@@ -50,6 +50,31 @@ impl Inventory {
     pub fn read(dock: &mut Link) -> Result<Self> {
         Self::parse(dock.pid, &dock.request(BASE, 0, 0xbf, 80, &[])?)
     }
+    /// The dedicated editor accepts a single Naga record in link::paired.
+    /// Preserve its presence for reconnects. A scan cannot infer an empty
+    /// second slot, authorize a pairing or release the dock lighting.
+    pub(super) fn read_for_scan(receiver: &mut Link) -> Result<Self> {
+        let data = receiver.request(BASE, 0, 0xbf, 80, &[])?;
+        if receiver.pid == DOCK
+            && let [1, online, high, low, padding @ ..] = data.as_slice()
+            && *online <= 1
+            && u16::from_be_bytes([*high, *low]) == DONGLE
+            && padding.iter().all(|&b| b == 0)
+        {
+            return Ok(Self {
+                receiver: DOCK,
+                slots: [
+                    Some(Device {
+                        pid: DONGLE,
+                        awake: *online == 1,
+                    }),
+                    None,
+                ],
+                count: 1,
+            });
+        }
+        Self::parse(receiver.pid, &data)
+    }
     pub fn devices(&self) -> impl Iterator<Item = Device> + '_ {
         self.slots.iter().flatten().copied()
     }
@@ -59,6 +84,11 @@ impl Inventory {
             let index = usize::from(keyboard(d.pid));
             supports(self.receiver, d.pid) && !std::mem::replace(&mut classes[index], true)
         })
+    }
+    /// A sleeping Naga still owns its dock. Only a complete, recognized
+    /// two-slot list can release that dedicated route.
+    pub fn standalone_dock(&self) -> bool {
+        self.receiver == DOCK && self.known() && !self.devices().any(|d| d.pid == DONGLE)
     }
     pub fn available(&self, kind: Kind) -> bool {
         self.known()
@@ -162,7 +192,7 @@ impl Review {
         Ok(self.dock)
     }
     /// Read-only preflight before the worker releases any live sessions.
-    /// remove() still revalidates immediately before the actual write.
+    /// remove_after() revalidates the reviewed inventory before the write.
     pub fn validate_remove(&mut self, receiver: u16, pid: u16) -> Result<()> {
         ensure!(
             self.inventory.known() && self.inventory.devices().any(|d| d.pid == pid),
@@ -170,13 +200,34 @@ impl Review {
         );
         self.validate(receiver)
     }
-
     /// One SET, then independent read-back. A missing acknowledgment never
     /// triggers a second removal. Do not claim undo for a lost radio pairing.
-    pub fn remove(mut self, receiver: u16, pid: u16) -> Result<Inventory> {
-        self.validate_remove(receiver, pid)?;
+    pub fn remove(self, receiver: u16, pid: u16) -> Result<Inventory> {
+        self.remove_after(receiver, pid, |_| Ok(()))
+    }
+    /// The worker can unwind temporary effects on the still-verified
+    /// occupants before the receiver changes its connection limits.
+    pub fn remove_after(
+        self,
+        receiver: u16,
+        pid: u16,
+        release: impl FnOnce(Inventory) -> Result<()>,
+    ) -> Result<Inventory> {
         let before = self.inventory;
+        ensure!(
+            before.known() && before.devices().any(|d| d.pid == pid),
+            "Choose a paired device from this receiver."
+        );
+        let examined = self.examined;
         let mut dock = self.claim(receiver)?;
+        let current = Inventory::read(&mut dock)?;
+        before.unchanged(&current)?;
+        release(current)?;
+        before.unchanged(&Inventory::read(&mut dock)?)?;
+        ensure!(
+            examined.elapsed() < TIMEOUT,
+            "Check the receiver again before continuing."
+        );
         // UMA's unbind payload has a product ID only, so its middleware
         // stays on the linker instead of selecting the mouse endpoint.
         let tx = if receiver == HYPERPOLLING {

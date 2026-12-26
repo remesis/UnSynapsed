@@ -54,6 +54,24 @@ pub(super) fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91
     let spec = crate::catalog::onboard::MODELS[&route.model];
     let slot = (1..=spec.slots.max(1)).contains(&packet[8]);
     let allowed = match packet[5..8] {
+        // The Kitsune's SagePC interface wraps the same owner read
+        // and write as rzDevice25. Never address an onboard slot here.
+        [1, 15, op @ (0x10 | 0x90)] => {
+            cfg!(any(windows, test))
+                && route.model == 0x1013
+                && packet[..5] == [0; 5]
+                && packet[8] <= u8::from(op == 0x10)
+                && packet[9..88].iter().all(|&b| b == 0)
+        }
+        [80, 15, 0x80] | [3, 15, 0x84 | 4] => {
+            route.model == 0x1013
+                && packet[..5] == [0; 5]
+                && packet[11..88].iter().all(|&b| b == 0)
+                && matches!(
+                    packet[7..11],
+                    [0x80, 0, 0, 0] | [0x84, 1, 5 | 10 | 11, 0] | [4, 1, 0, _]
+                )
+        }
         [2, 7, 0x80 | 0x84] | [22, 0, 0x82] => route.has_battery(),
         [10, 2, 0x8c | 0x0c] => {
             route.model != 0x1013 && slot && matches!(packet[9], 16..=21 | 61) && packet[10] == 0
@@ -202,6 +220,48 @@ impl Transport for Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_kitsune_accepts_the_exact_strip_brightness_requests() {
+        let route = layout(0x1013).unwrap();
+        for request in [
+            [80, 15, 0x80, 0, 0, 0],
+            [3, 15, 0x84, 1, 10, 0],
+            [3, 15, 4, 1, 0, 129],
+        ] {
+            let mut packet = [0; 90];
+            packet[5..11].copy_from_slice(&request);
+            let encoded = encode(route, 7, &packet).unwrap();
+            assert_eq!(encoded[..3], [4, 0, 7]);
+            assert_eq!(encoded[6..12], request);
+            for other in [0xa4c, 0xa57, 0x1025, 0x1032] {
+                assert!(encode(layout(other).unwrap(), 7, &packet).is_err());
+            }
+            for index in [1, 5, 8, 9, 11, 87] {
+                let mut invalid = packet;
+                invalid[index] = 2;
+                assert!(encode(route, 7, &invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn only_sage_pc_wraps_the_lighting_owner_report() {
+        let kitsune = layout(0x1013).unwrap();
+        for (op, value) in [(0x90, 0), (0x10, 0), (0x10, 1)] {
+            let mut packet = [0; 90];
+            packet[5..9].copy_from_slice(&[1, 15, op, value]);
+            packet[88] = 1 ^ 15 ^ op ^ value;
+            let bytes = encode(kitsune, 9, &packet).unwrap();
+            assert_eq!(&bytes[..10], &[4, 0, 9, 0, 0, 0, 1, 15, op, value]);
+            assert!(encode(layout(0xa4c).unwrap(), 9, &packet).is_err());
+            for index in [8, 9, 87] {
+                let mut bad = packet;
+                bad[index] = 2;
+                assert!(encode(kitsune, 9, &bad).is_err());
+            }
+        }
+    }
 
     #[test]
     fn firmware_gets_only_accept_the_exact_read_packet_and_matching_endpoint() {

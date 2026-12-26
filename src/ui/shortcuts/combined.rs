@@ -9,8 +9,16 @@ pub(in crate::ui) fn title(combo: &Combined) -> String {
 }
 
 impl App {
-    pub(super) fn start_combination(&mut self, trigger: Chord, c: Combined) {
+    pub(super) fn start_combination(
+        &mut self,
+        trigger: Chord,
+        c: Combined,
+        expected: Option<&playback::Target>,
+    ) {
         self.shortcuts.cancel_playback();
+        if self.shortcuts.stop_error.is_some() {
+            return;
+        }
         let start = || -> anyhow::Result<_> {
             let sequence = c.sequence()?;
             let library = std::slice::from_ref(&sequence);
@@ -26,7 +34,7 @@ impl App {
                 trigger,
                 &self.shortcuts.registry,
                 playback::Shortcut {
-                    target: None,
+                    target: expected,
                     method: Playback::Once,
                     name,
                     library,
@@ -42,7 +50,7 @@ impl App {
         };
         match start() {
             Ok(s) => self.shortcuts.playing = Some(s),
-            Err(e) => self.info(format!("{e:#}")),
+            Err(e) => self.shortcuts.playback_failed(format!("{e:#}")),
         }
     }
     pub(in crate::ui) fn pending_combo(

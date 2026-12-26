@@ -282,10 +282,16 @@ mod tests {
     fn adapter_identity_excludes_receivers_and_virtual_or_similarly_named_inputs() {
         assert_eq!(usb_id(r"USB\VID_1532&PID_0542\123"), Some((0x0542, false)));
         assert_eq!(
+            usb_id(r"USB\VID_1532&PID_0524&MI_00\123"),
+            Some((0x0524, true))
+        );
+        assert_eq!(usb_id(r"USB\VID_1532&PID_0531\123"), Some((0x0531, false)));
+        assert_eq!(
             usb_id(r"usb\vid_1532&pid_058c&mi_03\123"),
             Some((0x058c, true))
         );
         for invalid in [
+            r"USB\VID_1532&PID_0F1B\123",
             r"USB\VID_1532&PID_052C\123",
             r"USB\VID_1532&PID_056A\123",
             r"USB\VID_1532&PID_0542F\123",

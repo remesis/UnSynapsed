@@ -3,14 +3,15 @@
 use super::*;
 use crate::catalog::{
     PRODUCTS, audio_presence, buttons, polling,
-    restore::{self, Edit, Request, Saved},
+    restore::{self, Edit, Request, Saved, wireless},
     scenes::adaptive,
     units::Unit,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
+mod radio;
 
 // A rule may be paused while another physical slot or local profile is
 // selected. Stopping it must revoke the original approval, not the selection.
@@ -49,6 +50,7 @@ struct Watch {
     device_due: bool,
     lighting_due: bool,
     lighting_check_at: Instant,
+    wake_color: bool,
     error: Option<String>,
 }
 impl Watch {
@@ -64,6 +66,7 @@ impl Watch {
             device_due: Self::shared(unit.pid),
             lighting_due: true,
             lighting_check_at: Instant::now(),
+            wake_color: false,
             error: None,
         }
     }
@@ -86,6 +89,7 @@ impl Watch {
         }
     }
     fn observe(&mut self, online: bool) {
+        self.wake_color = false;
         if !online {
             self.due = true;
             self.device_due = Self::shared(self.unit.pid);
@@ -101,6 +105,7 @@ impl Watch {
 #[derive(Default)]
 pub(super) struct State {
     watches: BTreeMap<u16, Watch>,
+    radio: radio::Arrivals,
     sessions: BTreeMap<(u16, u8), SessionRate>,
     pub edits: Vec<Edit>,
     pub rule: Option<RuleEdit>,
@@ -286,14 +291,53 @@ impl RuleEdit {
     }
 }
 impl State {
-    pub fn inventory(&mut self, scan: &crate::worker::Inventory) {
+    /// Changes to the other slot may invalidate the controls without
+    /// granting permission to replay a profile on the surviving child.
+    pub fn inventory(&mut self, scan: &crate::worker::Inventory) -> BTreeSet<u16> {
+        self.radio.observe(scan);
+        let mut starts = BTreeSet::new();
+        let mut skipped = Vec::new();
         let mut devices = scan.arrivals.clone();
         for (&pid, receiver) in &scan.radios {
             if let Some(&unit) = scan.arrivals.get(receiver) {
-                devices.insert(pid, unit.endpoint(pid));
+                let endpoint = unit.endpoint(pid);
+                devices.insert(pid, endpoint);
+                if PRODUCTS.get(&pid).is_some_and(|p| !p.dedicated()) {
+                    if self.radio.take(unit, pid) {
+                        starts.insert(pid);
+                    } else if self.get(endpoint).is_none() || !self.radio.verified(unit, pid) {
+                        skipped.push(endpoint);
+                    }
+                }
             }
         }
         self.observe(&devices);
+        for endpoint in skipped {
+            self.cancel_replay(endpoint);
+        }
+        starts
+    }
+    pub fn cancel_replay(&mut self, endpoint: Unit) {
+        if let Some(w) = self.get(endpoint) {
+            w.due = false;
+            w.device_due = false;
+            w.rate = Handover::Idle;
+        }
+    }
+    pub fn verified(&self, pid: u16, unit: Unit) -> bool {
+        if pid == DOCK {
+            unit.pid == DOCK && self.radio.verified(unit, DONGLE)
+        } else {
+            unit.pid == pid || self.radio.verified(unit, pid)
+        }
+    }
+    pub fn mouse_arrived(&mut self, pid: u16, unit: Option<Unit>) -> bool {
+        let Some(unit) = unit else { return false };
+        if pid == DOCK {
+            unit.pid == DOCK && self.radio.take(unit, DONGLE)
+        } else {
+            unit.pid == pid || self.radio.take(unit, pid)
+        }
     }
     pub fn disconnected(&mut self, pid: u16) {
         self.watches.remove(&pid);
@@ -316,6 +360,7 @@ impl State {
             watch.due = true;
             watch.lighting_due = true;
             watch.lighting_check_at = Instant::now();
+            watch.wake_color = false;
             watch.error = None;
             watch.rate = Handover::Idle;
         }
@@ -336,6 +381,19 @@ impl State {
         let Some(w) = self.get(unit) else { return };
         w.checking = false;
         w.check_at = Instant::now() + Duration::from_secs(4);
+        if wireless::supported(unit.pid) {
+            // A powered USB receiver is still the same arrival. Its status
+            // reply may authorize a color check, never a full reconnect.
+            if let Ok(awake) = result {
+                w.wake_color = awake && w.online == Some(false);
+                w.online = Some(awake);
+            } else {
+                // Some revisions omit the primary slot. Do not mistake this
+                // for sleep, block normal restores or keep retrying quickly.
+                w.check_at = Instant::now() + Duration::from_secs(60);
+            }
+            return;
+        }
         match result {
             Ok(online) => {
                 if w.online != Some(online) {
@@ -356,7 +414,7 @@ impl App {
             .get(&PRODUCTS[&pid].model)
             .map_or("Default", |s| s.selected.as_str())
     }
-    fn saved_settings(&self, unit: Unit) -> Option<&Saved> {
+    pub(super) fn saved_settings(&self, unit: Unit) -> Option<&Saved> {
         let device = self.restore_settings().get(&unit.folder())?;
         if device.pid != unit.pid {
             return None;
@@ -815,6 +873,7 @@ impl App {
             return;
         }
         let now = Instant::now();
+        let mut color_check = None;
         for &pid in &self.hardware.connected {
             if self.resume.waiting(pid) {
                 continue;
@@ -825,11 +884,20 @@ impl App {
             let unit = w.unit;
             let probe = audio_presence::supported(pid);
             if !w.ready(probe, now) {
+                if !w.checking
+                    && (w.wake_color || now >= w.check_at)
+                    && wireless::supported(pid)
+                    && !self.hardware.radios.contains_key(&pid)
+                    && color_check.is_none_or(|(due, _)| (!w.wake_color, w.check_at) < due)
+                {
+                    color_check = Some(((!w.wake_color, w.check_at), unit));
+                }
                 // The normal restore has already been consumed. A separate
                 // lighting-only attempt also covers verified local profiles.
                 if !(!w.lighting_due
+                    || w.checking
                     || w.lighting_check_at > now
-                    || self.hardware.lighting_disabled
+                    || !self.hardware.allows_lighting(pid)
                     || self.game_owns_profile(pid)
                     || self.catalog_inactive(pid, false)
                     || self.product.opened(pid) && self.product.edit_locally)
@@ -984,7 +1052,7 @@ impl App {
                 continue;
             }
             if probe && w.check_at <= now {
-                if self.worker.submit(Job::HeadsetPresence(unit)).is_err() {
+                if self.worker.submit(Job::WirelessPresence(unit)).is_err() {
                     self.worker_stopped();
                     return;
                 }
@@ -1032,6 +1100,51 @@ impl App {
                 }
                 w.due = false;
             }
+        }
+        if let Some((_, unit)) = color_check {
+            self.poll_wireless_color(unit, now);
+        }
+    }
+
+    /// A shared dock already removes sleeping children from its inventory.
+    /// Check a direct dongle only while this profile owns a verified color.
+    fn poll_wireless_color(&mut self, unit: Unit, now: Instant) {
+        let pid = unit.pid;
+        let Some(w) = self.reconnect.get(unit) else {
+            return;
+        };
+        let wake = std::mem::take(&mut w.wake_color);
+        w.check_at = now + Duration::from_secs(4);
+        if !self.hardware.allows_lighting(pid)
+            || self.game_owns_profile(pid)
+            || self.product.opened(pid) && self.product.edit_locally && self.product.preview
+            || self.catalog_inactive(pid, false)
+            || self.playing_on(crate::studio::Output::model(PRODUCTS[&pid].model))
+        {
+            return;
+        }
+        let Some(saved) = self
+            .saved_settings(unit)
+            .filter(|s| s.follows_static_color())
+        else {
+            return;
+        };
+        let Some(request) = Request::from_profile(
+            unit,
+            saved,
+            self.library.products.get(&PRODUCTS[&pid].model),
+            &self.library.macros,
+            self.hardware.plates.get(&pid).copied(),
+        )
+        .and_then(Request::wake_color) else {
+            return;
+        };
+        if wake {
+            self.send(Job::RestoreSettings(Box::new(request)));
+        } else if self.worker.submit(Job::WirelessPresence(unit)).is_err() {
+            self.worker_stopped();
+        } else if let Some(w) = self.reconnect.get(unit) {
+            w.checking = true;
         }
     }
 
@@ -1092,6 +1205,9 @@ impl App {
             }
             if !saved.buttons.is_empty() {
                 fields.push(tr("Button assignments").into());
+            }
+            if saved.dock_battery && !shared && crate::catalog::scenes::dock::supported(pid) {
+                fields.push(tr("Battery Level").into());
             }
             if saved.lighting.is_some() {
                 fields.push(tr("Lighting rules").into());
@@ -1623,6 +1739,38 @@ mod tests {
         assert!(!app.polling_selection_live(pid));
         app.polling_profile_selected(pid);
         assert!(!app.polling_profile_pending(pid));
+    }
+
+    #[test]
+    fn mouse_radio_wake_does_not_rearm_other_settings_or_cross_receivers() {
+        let unit = Unit::new(0xab, b"receiver", 1);
+        let mut state = State::default();
+        state.observe(&BTreeMap::from([(unit.pid, unit)]));
+        let w = state.get(unit).unwrap();
+        w.due = false;
+        w.device_due = false;
+        for result in [
+            Ok(true),
+            Err("busy".into()),
+            Ok(true),
+            Ok(false),
+            Err("busy".into()),
+        ] {
+            state.presence(unit, result);
+            let w = state.get(unit).unwrap();
+            assert!(!w.due && !w.device_due && !w.wake_color);
+        }
+        state.presence(unit, Ok(true));
+        let w = state.get(unit).unwrap();
+        assert!(w.wake_color && !w.due && !w.device_due);
+        state.selected(unit.pid);
+        assert!(!state.get(unit).unwrap().wake_color);
+        state.presence(unit, Ok(false));
+        let new = Unit::new(unit.pid, b"replacement", 2);
+        state.observe(&BTreeMap::from([(unit.pid, new)]));
+        state.presence(unit, Ok(true));
+        let w = state.get(new).unwrap();
+        assert!(w.online.is_none() && !w.wake_color);
     }
 
     #[test]
