@@ -407,6 +407,12 @@ impl Routing {
     pub(super) fn healthy(&self) -> bool {
         self.playback.as_ref().is_none_or(OutputBank::healthy)
     }
+    #[cfg(windows)]
+    pub(super) fn cancel(&self) {
+        if let Some(p) = &self.playback {
+            p.cancel();
+        }
+    }
     pub(super) fn finish(&mut self) -> Result<()> {
         self.playback.take().map_or(Ok(()), |mut p| p.finish())
     }
