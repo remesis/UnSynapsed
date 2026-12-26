@@ -3,12 +3,15 @@
 //! persists it. On Wayland a proposed shortcut needs desktop approval first.
 use super::*;
 use crate::ui::assignment::Extra;
+mod scroll;
+pub(super) use scroll::PendingScroll;
 
 #[derive(Default)]
 pub(super) struct Inline {
     pub(super) panel: Option<Extra>,
     pub(super) sound: sound::Picker,
     pub(super) link: Option<Link>,
+    pub(super) waiting_for_button: bool,
     previous: Option<Link>,
     mouse6_target: Option<u16>,
     sequence: Option<String>,
@@ -69,6 +72,7 @@ impl Inline {
     }
     pub(super) fn unfinished(&self) -> bool {
         self.panel.is_some()
+            || self.waiting_for_button
             || self.picker.is_some()
             || self.block.is_some()
             || self.error.is_some()
@@ -209,8 +213,23 @@ fn reserved_message(key: Chord) -> String {
 
 impl App {
     fn free_chord(&self, action: &Destination) -> Option<Chord> {
+        self.find_chord(action, None)
+    }
+    fn find_chord(&self, action: &Destination, only: Option<Chord>) -> Option<Chord> {
         let held = action.plain_trigger();
         let mut unavailable = self.shortcuts.unavailable.clone();
+        // A previously occupied, earlier key can become available during a
+        // write. Recheck the chosen trigger, never substitute a different one.
+        if let Some(chord) = only {
+            unavailable.extend(
+                (104..=115)
+                    .filter(|&usage| usage != chord.usage)
+                    .map(|usage| Chord { usage, mods: 0 }),
+            );
+        }
+        if let Some(pending) = &self.shortcuts.scroll {
+            unavailable.insert(pending.link.chord);
+        }
         if held {
             // Hardware can contain key assignments absent from the local library.
             for b in self
@@ -722,6 +741,7 @@ impl App {
             ui.colored_label(GREEN, self.shortcut_title(&l.action));
             #[cfg(target_os = "linux")]
             if crate::hotkeys::wayland::session()
+                && !self.shortcuts.inline.waiting_for_button
                 && l.action.portal_kind().is_some()
                 && let Some(e) = self.shortcuts.registry.errors.get(&l.chord)
             {
@@ -759,6 +779,17 @@ impl App {
                     ui,
                     tr(
                         "X11 reports this as button 10. Games that read only hardware events may ignore it.",
+                    ),
+                );
+            } else if self.page == Screen::Product
+                && matches!(l.action, Destination::HorizontalScroll { .. })
+                && PRODUCTS.get(&model).is_some_and(|p| p.family == "Mouse")
+            {
+                caption(
+                    ui,
+                    trf!(
+                        "Save adds {0} to App Shortcuts after the mouse confirms it. Any keyboard can trigger it while this mouse is connected.",
+                        l.chord.label()
                     ),
                 );
             } else {
@@ -1011,15 +1042,21 @@ impl App {
         else {
             return next.is_none_or(|lib| self.update_library(lib));
         };
+        let Some(links) = self.checked_button_link(&link) else {
+            return false;
+        };
+        self.commit_new_links(links, next)
+    }
+    fn checked_button_link(&mut self, link: &Link) -> Option<Vec<Link>> {
         let mut links = self.global_links().to_vec();
         links.push(link.clone());
         if !sensitivity::can_bind(&link.action, link.chord) {
             self.info("Check the sensitivity value and use a function key without modifiers for a clutch.");
-            return false;
+            return None;
         }
         if !Link::valid(&links) || self.free_chord(&link.action) != Some(link.chord) {
             self.info("The shortcut list changed. Choose the action again.");
-            return false;
+            return None;
         }
         #[cfg(target_os = "linux")]
         if crate::hotkeys::wayland::session()
@@ -1027,15 +1064,15 @@ impl App {
             && !self.shortcuts.registry.approved(link.chord, kind)
         {
             self.info("Approve the suggested Wayland shortcut before saving.");
-            return false;
+            return None;
         }
         if let Destination::Macro { name, revision, .. } = &link.action
             && let Err(e) = self.check_macro_link(name, *revision, &links)
         {
             self.info(e.to_string());
-            return false;
+            return None;
         }
-        self.commit_new_links(links, next)
+        Some(links)
     }
     // Reserve the complete set first. A dial can need three independent
     // keys; a conflict on the last must not change either earlier input.
@@ -1044,7 +1081,31 @@ impl App {
         if links == original {
             return next.is_none_or(|lib| self.update_library(lib));
         }
-        if !links.starts_with(&original) || !Link::valid(&links) {
+        if !self.reserve_new_links(&links) {
+            return false;
+        }
+        if !self.save_global_links(links) {
+            self.restore_shortcut_keys();
+            return false;
+        }
+        if next.is_some_and(|lib| !self.update_library(lib)) {
+            self.save_global_links(original);
+            self.restore_shortcut_keys();
+            return false;
+        }
+        self.reset_assignment_link();
+        true
+    }
+    fn restore_shortcut_keys(&mut self) {
+        let keys = self.available_chords();
+        let mouse = Link::mouse_triggers(self.global_links());
+        self.shortcuts
+            .registry
+            .set_with_mouse(&self.wake, keys, mouse);
+    }
+    fn reserve_new_links(&mut self, links: &[Link]) -> bool {
+        let original = self.global_links();
+        if !links.starts_with(original) || !Link::valid(links) {
             self.info("The shortcut list changed. Choose the action again.");
             return false;
         }
@@ -1055,13 +1116,11 @@ impl App {
                 return false;
             }
         }
-        let old = self.available_chords();
-        let old_mouse = Link::mouse_triggers(&original);
-        let mut keys = old.clone();
+        let mut keys = self.available_chords();
         keys.extend(added.iter().map(|l| l.chord));
         self.shortcuts
             .registry
-            .set_with_mouse(&self.wake, keys, Link::mouse_triggers(&links));
+            .set_with_mouse(&self.wake, keys, Link::mouse_triggers(links));
         if let Some((chord, e)) = added.iter().find_map(|l| {
             self.shortcuts
                 .registry
@@ -1070,9 +1129,7 @@ impl App {
                 .cloned()
                 .map(|e| (l.chord, e))
         }) {
-            self.shortcuts
-                .registry
-                .set_with_mouse(&self.wake, old, old_mouse);
+            self.restore_shortcut_keys();
             self.shortcuts.unavailable.insert(chord);
             self.shortcuts.inline.error =
                 Some("Choose the action again to try the next free shortcut.".into());
@@ -1082,20 +1139,6 @@ impl App {
             ));
             return false;
         }
-        if !self.save_global_links(links) {
-            self.shortcuts
-                .registry
-                .set_with_mouse(&self.wake, old, old_mouse);
-            return false;
-        }
-        if next.is_some_and(|lib| !self.update_library(lib)) {
-            self.save_global_links(original);
-            self.shortcuts
-                .registry
-                .set_with_mouse(&self.wake, old, old_mouse);
-            return false;
-        }
-        self.reset_assignment_link();
         true
     }
 }

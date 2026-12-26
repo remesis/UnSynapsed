@@ -211,6 +211,7 @@ pub(super) struct State {
     pub registry: Registry,
     editing: Option<Draft>,
     inline: assignments::Inline,
+    scroll: Option<Box<assignments::PendingScroll>>,
     unavailable: BTreeSet<Chord>,
     launching: launch::Running,
     clipboard: Option<arboard::Clipboard>,
@@ -267,6 +268,7 @@ impl State {
     fn awaiting_approval(&self) -> bool {
         #[cfg(target_os = "linux")]
         if crate::hotkeys::wayland::session()
+            && !self.inline.waiting_for_button
             && let Some(l) = &self.inline.link
             && let Some(kind) = l.action.portal_kind()
             && !self.registry.approved(l.chord, kind)
@@ -276,6 +278,11 @@ impl State {
         false
     }
     pub(super) fn blocker(&self) -> Option<&str> {
+        if self.inline.waiting_for_button {
+            return Some(tr(
+                "Read the button on the active mouse before saving this shortcut.",
+            ));
+        }
         if self.awaiting_approval() {
             return self
                 .inline
@@ -433,6 +440,7 @@ impl App {
                     }
             })
             .map(|l| l.chord)
+            .chain(self.shortcuts.scroll.as_ref().map(|s| s.link.chord))
             .collect()
     }
     pub(super) fn shortcut_using(&self, blocked: impl Fn(u8) -> bool) -> Option<String> {
@@ -862,9 +870,17 @@ impl App {
                 .filter(|l| l.enabled && keys.contains(&l.chord))
                 .filter_map(|l| Some((l.chord, l.action.portal_kind()?)))
                 .collect();
-            if let Some(l) = &self.shortcuts.inline.link
-                && let Some(kind) = l.action.portal_kind()
+            for l in self
+                .shortcuts
+                .inline
+                .link
+                .iter()
+                .filter(|_| !self.shortcuts.inline.waiting_for_button)
+                .chain(self.shortcuts.scroll.iter().map(|s| &s.link))
             {
+                let Some(kind) = l.action.portal_kind() else {
+                    continue;
+                };
                 keys.insert(l.chord);
                 routes.retain(|(key, _)| *key != l.chord);
                 routes.insert((l.chord, kind));

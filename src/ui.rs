@@ -848,6 +848,11 @@ impl App {
                 }
             };
             let completed = event.finish(&mut self.pending);
+            let scroll_ready = !completed || self.finish_scroll_save(&event.reply);
+            if !scroll_ready {
+                self.reconnect.button = None;
+                self.resume.revision = None;
+            }
             let resuming = event.finish(&mut self.resume.activating);
             let tray_request = event.finish(&mut self.switching.tray_request);
             let dock_write = completed
@@ -1241,7 +1246,7 @@ impl App {
                     {
                         self.confirm_turn(turn, target, *bytes);
                     }
-                    if completed && self.hardware.selected == Some(target.pid) {
+                    if completed && scroll_ready && self.hardware.selected == Some(target.pid) {
                         self.receive_catalog_button(target, result, write, review);
                     }
                 }

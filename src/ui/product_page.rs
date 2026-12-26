@@ -33,6 +33,25 @@ pub(super) fn input_location(p: &Product, b: &Input) -> String {
     format!("{} · {}", tr(&b.view), hand::caption(p, b))
 }
 
+const WHEEL_LINK: &str = "For one app, use Preview without switching. Choose Scroll left or Scroll right without “(local)”. Save locally and enable this profile in Linked Games.";
+
+fn linked_wheel(target: buttons::Target) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::hotkeys::wayland::session() {
+        return false;
+    }
+    !target.shift
+        && matches!(target.id, 9 | 10)
+        && PRODUCTS.get(&target.pid).is_some_and(|p| {
+            p.family == "Mouse"
+                && p.layout().buttons.iter().any(|b| {
+                    matches!(b.input.as_str(), "ScrollUp" | "ScrollDown")
+                        && buttons::physical(p, &b.input, &b.view) == Some(target.id)
+                        && crate::game_keys::assignments::usage(p, b).is_some()
+                })
+        })
+}
+
 // Macro names are user content, even if they match a localized action.
 pub(super) fn assignment_text(a: &Assignment, p: &Product) -> String {
     if let Some(name) = &a.name {
@@ -194,6 +213,9 @@ impl Page {
         self.live
             .and_then(|(_, report)| Binding::from_report(&report))
     }
+    pub(super) fn current_button(&self, target: buttons::Target, old: [u8; 7]) -> bool {
+        self.live == Some((target, old))
+    }
     pub(super) fn invalidate_boss(&mut self) {
         if matches!(
             self.live,
@@ -325,11 +347,18 @@ impl Page {
             }
             Err(e) => {
                 self.live = None;
-                if write {
+                let mut message = if write {
                     format!("Cannot confirm the change. Read the button again. {e}")
                 } else {
                     e
+                };
+                if linked_wheel(target)
+                    && message.contains("Cannot distinguish Standard and HyperShift")
+                {
+                    message.push('\n');
+                    message.push_str(WHEEL_LINK);
                 }
+                message
             }
         }
     }
@@ -2263,7 +2292,11 @@ impl App {
         route: Option<inputs::Route>,
         kinds: &[ActionKind],
     ) {
-        if self.shortcuts.panel() == Some(assignment::Extra::DesktopMacro) {
+        // The shortcut review already shows the exact key. Editing it as
+        // an ordinary keyboard binding would silently drop the scroll action.
+        if self.shortcuts.panel() == Some(assignment::Extra::DesktopMacro)
+            || p.family == "Mouse" && self.shortcuts.proposed_scroll(&self.product.draft.binding)
+        {
             return;
         }
         let previous = self.product.draft.binding.clone();
@@ -2766,6 +2799,8 @@ impl App {
                 && inactive.is_none() && !(needs_trigger && action.kind.is_macro())
                 && (!local_profile || old[0] != 22 && action.kind != ActionKind::Perfect180));
             let busy = connected && target.is_some() && (app.pending.is_some() || read.is_some());
+            let needs_button = app.shortcuts.wait_for_scroll_button(action,
+                p.family == "Mouse" && (live.is_none() || app.hardware.arrival(p.pid).is_none()));
             let blocked = app.load_error.as_deref()
                 .or_else(|| app.shortcuts.blocker())
                 .or_else(|| busy.then_some(tr("Waiting for the device. Try again when the current operation finishes.")))
@@ -2845,7 +2880,7 @@ impl App {
             if inactive.is_some() {
                 caption(ui, tr("Save Draft keeps this macro in your local profile. Reopen the button and approve playback to activate it."));
             } else if let Some(reason) = blocked
-                && (app.load_error.is_some() || busy || !valid && local.is_ok() && !app.shortcuts.unfinished())
+                && (app.load_error.is_some() || busy || needs_button || !valid && local.is_ok() && !app.shortcuts.unfinished())
             {
                 caption(ui, notice(reason));
             }
@@ -2865,9 +2900,9 @@ impl App {
                     caption(ui, tr("The current mouse button will stay unchanged."));
                 } else if live.is_some() {
                     caption(ui, tr("Save updates this profile and assigns the button on the mouse."));
-                } else if preview {
+                } else if preview && !needs_button {
                     caption(ui, tr("Save Locally keeps this edit on your computer. Select the active profile to update the mouse."));
-                } else if !busy && baseline.is_none() {
+                } else if !needs_button && !busy && baseline.is_none() {
                     caption(ui, if connected {
                         tr("Save Locally leaves the mouse unchanged. Read the button first to enable Save.")
                     } else {
@@ -2885,6 +2920,9 @@ impl App {
                 }
                 if !app.hardware.message.is_empty() {
                     caption(ui, notice(&app.hardware.message));
+                }
+                if (preview || needs_button) && linked_wheel(t) && !app.hardware.message.contains(WHEEL_LINK) {
+                    caption(ui, tr(WHEEL_LINK));
                 }
             } else if let Some(route) = route {
                 caption(ui, tr(route.description()));
@@ -2974,10 +3012,22 @@ impl App {
                 Some(Job::Button(t, Some(_))) => self.active_revision(p, &next, Some(*t)),
                 _ => None,
             };
-            if self.commit_button_link(stored.as_ref(), Some(next)) {
+            let scroll = p.family == "Mouse"
+                && stored
+                    .as_ref()
+                    .is_some_and(|b| self.shortcuts.proposed_scroll(b));
+            let saved = if scroll {
+                self.start_scroll_save(write.take(), next, &input.id)
+            } else {
+                self.commit_button_link(stored.as_ref(), Some(next))
+            };
+            if saved {
                 self.desk.changes.saved = true;
                 self.product.editing = None;
-                if let Some(job) = write {
+                if scroll {
+                    self.product.live = None;
+                    self.resume.revision = revision;
+                } else if let Some(job) = write {
                     self.product.live = None;
                     let pending = if let Job::Button(t, Some(edit)) = &job
                         && edit.binding.kind == ActionKind::Perfect180
@@ -3147,6 +3197,125 @@ fn assignment_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wheel_editor(ctx: &Context, pid: u16, readable: bool, choose_trigger: bool) -> App {
+        let mut app = App::workspace(ctx);
+        let p = &PRODUCTS[&pid];
+        let (index, input) = p
+            .layout()
+            .buttons
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.input == "ScrollUp")
+            .unwrap();
+        let kinds = App::assignment_kinds(p, input, None);
+        assert!(kinds.contains(&ActionKind::Mouse) && kinds.contains(&ActionKind::Shortcut));
+        app.page = Screen::Product;
+        app.product.select(p);
+        app.hardware.select(pid);
+        app.hardware.connected.push(pid);
+        app.hardware
+            .arrivals
+            .insert(pid, crate::catalog::units::Unit::new(pid, b"mouse", 1));
+        let dpi = *p
+            .controls
+            .iter()
+            .find(|c| matches!(c, crate::catalog::Control::Dpi { .. }))
+            .unwrap();
+        app.hardware
+            .readings
+            .push((dpi, Ok(crate::catalog::Value::Dpi(800, 800)), None));
+        app.edit_product_button(index);
+        app.product.button_read = ButtonRead::Idle;
+        app.product.initial_read = false;
+        let target = buttons::Target {
+            pid,
+            id: 9,
+            shift: false,
+        };
+        let report = if readable {
+            Ok(Binding {
+                value: 9,
+                ..Binding::new(ActionKind::Mouse)
+            }
+            .encode()
+            .unwrap())
+        } else {
+            Err(
+                "Cannot distinguish Standard and HyperShift on input 9 with a fixed layer echo"
+                    .into(),
+            )
+        };
+        app.receive_catalog_button(target, report, false, None);
+        app.product.draft.binding = if choose_trigger {
+            app.propose(assignment::LocalMouse::Scroll(false).action(p.model))
+                .unwrap()
+        } else {
+            Binding {
+                value: 104,
+                ..Binding::new(ActionKind::Mouse)
+            }
+        };
+        app
+    }
+
+    #[test]
+    fn scroll_drawer_distinguishes_a_mouse_trigger_from_a_local_wheel_output() {
+        let ctx = Context::default();
+        configure(&ctx);
+        for (pid, readable, trigger) in [
+            (0x8f, true, true),
+            (0x90, false, true),
+            (0x90, false, false),
+        ] {
+            let mut app = wheel_editor(&ctx, pid, readable, trigger);
+            let p = &PRODUCTS[&pid];
+            let input = &p.layout().buttons[app.product.editing.unwrap()];
+            let mut labels = Vec::new();
+            for _ in 0..3 {
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1000., 800.)),
+                        ..Default::default()
+                    },
+                    |_| app.edit_input(&ctx, p, input),
+                );
+                labels = frame
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        Shape::Text(t) => Some(t.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            let text = labels.join("\n");
+            if trigger {
+                assert!(
+                    text.contains("F13") && !text.contains("Key Recording"),
+                    "{text}"
+                );
+            }
+            assert_eq!(
+                text.contains("Read the button on the active mouse"),
+                !readable && trigger,
+                "{text}"
+            );
+            assert!(
+                labels
+                    .iter()
+                    .any(|s| s == if readable { "SAVE" } else { "SAVE LOCALLY" }),
+                "{text}"
+            );
+            assert_eq!(
+                app.shortcuts.proposed_scroll(&app.product.draft.binding),
+                trigger
+            );
+            assert!(app.global_links().is_empty() && app.pending.is_none());
+        }
+    }
+
     #[test]
     fn keyboard_extra_rows_are_centered() {
         for width in [650., 1220., 1800.] {
@@ -3161,6 +3330,49 @@ mod tests {
                     assert_eq!(left.top(), b.top() + 406. + (first / 8) as f32 * 44.);
                     assert!(left.left() >= b.left() && right.right() <= b.right());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_layer_wheel_error_explains_the_focused_profile_without_a_mouse_write() {
+        #[cfg(target_os = "linux")]
+        let linked = !crate::hotkeys::wayland::session();
+        #[cfg(not(target_os = "linux"))]
+        let linked = true;
+        for pid in [0x8f, 0x90] {
+            let mut page = Page::default();
+            page.select(&PRODUCTS[&pid]);
+            for (id, shift, write) in [
+                (9, false, true),
+                (10, false, false),
+                (9, true, true),
+                (52, false, false),
+            ] {
+                let target = buttons::Target { pid, id, shift };
+                let error = format!(
+                    "Cannot distinguish Standard and HyperShift on input {id} with a fixed layer echo"
+                );
+                let message = page.received(target, Err(error.clone()), write);
+                let guide = linked && !shift && id != 52;
+                assert_eq!(message.contains(WHEEL_LINK), guide);
+                for &language in Language::ALL {
+                    language.activate();
+                    let display = notice(&message);
+                    assert_eq!(display.contains(tr(WHEEL_LINK)), guide, "{display}");
+                    if language != Language::English {
+                        assert!(
+                            !display.contains(WHEEL_LINK) && !display.contains(&error),
+                            "{display}"
+                        );
+                    }
+                }
+                Language::English.activate();
+                assert_eq!(
+                    page.received(target, Err("timeout".into()), false),
+                    "timeout"
+                );
+                assert!(page.live.is_none());
             }
         }
     }
