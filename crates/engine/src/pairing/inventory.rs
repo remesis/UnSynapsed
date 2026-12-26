@@ -60,6 +60,11 @@ impl Inventory {
             supports(self.receiver, d.pid) && !std::mem::replace(&mut classes[index], true)
         })
     }
+    /// A sleeping Naga still owns its dock. Only a complete, recognized
+    /// two-slot list can release that dedicated route.
+    pub fn standalone_dock(&self) -> bool {
+        self.receiver == DOCK && self.known() && !self.devices().any(|d| d.pid == DONGLE)
+    }
     pub fn available(&self, kind: Kind) -> bool {
         self.known()
             && self.devices().count() < usize::from(self.count)

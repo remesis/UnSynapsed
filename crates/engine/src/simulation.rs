@@ -21,6 +21,7 @@ struct Mouse {
     fail_once: bool,
     flash: BTreeMap<u16, Image>,
     paired: u16,
+    slots: Option<[u8; 7]>,
 }
 fn checksum(d: &[u8]) -> u8 {
     d[2..88].iter().fold(0, |x, y| x ^ y)
@@ -36,7 +37,7 @@ impl Transport for Mouse {
             (0, 191) => {
                 assert_eq!(tx, BASE);
                 let [a, b] = self.paired.to_be_bytes();
-                vec![1, 1, a, b]
+                self.slots.map_or_else(|| vec![1, 1, a, b], |s| s.to_vec())
             }
             (5, 132) => vec![1],
             (2, 132) => vec![3, 1, 64, 65],
@@ -177,6 +178,16 @@ pub fn mock(fail: bool) -> Link {
         io: Box::new(Mouse {
             paired: DONGLE,
             fail_once: fail,
+            ..Default::default()
+        }),
+    }
+}
+
+pub fn dock(slots: [u8; 7]) -> Link {
+    Link {
+        pid: DOCK,
+        io: Box::new(Mouse {
+            slots: Some(slots),
             ..Default::default()
         }),
     }

@@ -182,6 +182,7 @@ pub struct App {
     welcome: Option<welcome::Welcome>,
     imports: imports::Imports,
     pair: wireless::PairDialog,
+    dock_light: Option<(crate::catalog::units::Unit, crate::device::DockLight, Light)>,
     wifi: wireless::WifiDialog,
     artwork: art::Artwork,
     desk: desktop::Desktop,
@@ -305,6 +306,7 @@ impl App {
             welcome: None,
             imports: Default::default(),
             pair: Default::default(),
+            dock_light: None,
             wifi: Default::default(),
             artwork,
             desk: desktop::Desktop::default(),
@@ -1054,6 +1056,29 @@ impl App {
                     }
                 }
                 Reply::Dock(result) => self.pair.checked(result),
+                Reply::DockLight(unit, write, result) => {
+                    if completed
+                        && self.hardware.arrival(DOCK) == Some(unit)
+                        && self.hardware.allows_lighting(DOCK)
+                        && !(self.online && self.pid == DOCK)
+                    {
+                        match result {
+                            Ok(light) => {
+                                self.dock_light = Some((unit, light, light.light));
+                                self.msg = if write {
+                                    "Setting updated and verified"
+                                } else {
+                                    "Settings read from device."
+                                }
+                                .into();
+                            }
+                            Err(e) => {
+                                self.dock_light = None;
+                                self.info(e);
+                            }
+                        }
+                    }
+                }
                 Reply::Found(id, choices) => {
                     if self.pending == Some(id) {
                         self.pair.found = Some((id, choices));
@@ -1133,6 +1158,7 @@ impl App {
                 Reply::SettingsRestored(unit, result, _) => self.settings_restored(unit, result),
                 Reply::Products(result, explicit) => {
                     if let Ok(scan) = &result {
+                        self.retain_dock_light(scan);
                         for pid in self.hardware.lost_connections(scan) {
                             self.disconnect_catalog(pid);
                             if self.online && route(self.pid).pid == pid {
@@ -1141,8 +1167,9 @@ impl App {
                         }
                         self.reconnect.inventory(scan);
                         if self.online
-                            && !scan.usb.contains(&route(self.pid).pid)
-                            && !scan.radios.contains_key(&self.pid)
+                            && ((!scan.usb.contains(&route(self.pid).pid)
+                                && !scan.radios.contains_key(&self.pid))
+                                || (self.pid == DOCK && scan.standalone_dock()))
                         {
                             self.disconnect_mouse();
                         }
@@ -1445,6 +1472,7 @@ impl App {
                     let arrived = !self.online || self.pid != pid;
                     self.hardware.arriving = None;
                     if route(pid).paired().is_some() {
+                        self.dock_light = None;
                         self.hardware.paired_routes.insert(pid);
                     }
                     let model = route(pid).model;

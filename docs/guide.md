@@ -57,6 +57,12 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
+With no selected dock profile, the Mouse Dock V2 Pro card shows **Connected** when the dock is on USB and **On dock** during a Naga V3 Pro dock session. A selected profile still shows its name.
+
+To change the stored lighting on a **Mouse Dock V2 Pro** with a Basilisk or another supported mouse, open the dock’s **Lighting** tab and choose **Refresh**. Adjust brightness or choose **Static**, **Breathing**, **Dual breathing**, **Spectrum Cycling** or **Wave**, then select **Apply**. This saves the change to the dock only. If the pairing or lighting changed during editing, refresh and check both settings before trying again.
+
+When a Naga V3 Pro is paired, wake it and use its dock connection. That session also supports live effects and automatic switch-off rules. A sleeping Naga still owns its paired slot.
+
 For **high polling rates**, open the paired mouse’s **Performance** tab. Available rates depend on the mouse, receiver, firmware and whether a keyboard shares the receiver. Some receivers have a live rate and a separate rate for each stored slot. The editor distinguishes the two when the device reports both. The selected rate is a setting. To measure how many motion reports actually reach Windows, see [Diagnostics](#diagnostics).
 
 When a keyboard shares a **Mouse Dock V2 Pro** (`00F1`), the following mice can offer **2,000 Hz** after a successful live polling read and a mouse firmware check. A sleeping keyboard still counts. If either check fails or only a stored rate is available, the limit stays at 1,000 Hz. Wake the mouse and choose **Refresh** to check again.

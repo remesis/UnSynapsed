@@ -1435,6 +1435,122 @@ fn header_activates_existing_slot_once_and_rejects_changed_occupants() {
 }
 
 #[test]
+fn standalone_dock_light_requires_the_same_unowned_usb_arrival() -> Result<()> {
+    use crate::catalog::units::Unit;
+    use std::sync::atomic::AtomicBool;
+    let first = Unit::new(DOCK, b"dock", 1);
+    let next = Unit::new(DOCK, b"dock", 2);
+    let mut session = Session::default();
+    session.arrivals.insert(DOCK, first);
+    let blocked = AtomicBool::new(false);
+    let untouched = || -> Result<Link> { panic!("opened an unauthorized dock") };
+    let usb = || Ok(crate::simulation::dock([2, 1, 0, 0xe3, 0, 255, 255]));
+    let mut request = Request {
+        id: RequestId(1),
+        job: Job::DockLight(first, None),
+        arrival: None,
+    };
+    assert!(!request.job.writes_lighting());
+    assert!(!session.current_request(&request));
+    request.arrival = Some(first);
+    assert!(session.current_request(&request));
+    let before = session.dock_light(first, None, &blocked, usb)?;
+    let edit = Some((
+        before,
+        Light {
+            effect: 1,
+            ..before.light
+        },
+    ));
+    request.job = Job::DockLight(first, edit);
+    assert!(request.job.writes_lighting());
+    assert!(session.current_request(&request));
+    session.arrivals.insert(DOCK, next);
+    assert!(!session.current_request(&request));
+    request.arrival = Some(next);
+    assert!(!session.current_request(&request));
+    assert!(
+        session
+            .dock_light(first, edit, &blocked, untouched)
+            .is_err()
+    );
+    session.arrivals.insert(DOCK, first);
+    session.link = Some(crate::simulation::mock(false));
+    assert!(
+        session
+            .dock_light(first, edit, &blocked, untouched)
+            .is_err()
+    );
+    session.link.as_mut().unwrap().pid = DONGLE;
+    assert!(
+        session
+            .dock_light(first, edit, &AtomicBool::new(true), untouched)
+            .is_err()
+    );
+    session.lighting_disabled = true;
+    assert!(
+        session
+            .dock_light(first, edit, &blocked, untouched)
+            .is_err()
+    );
+    session.lighting_disabled = false;
+    let after = session.dock_light(first, edit, &blocked, usb)?;
+    assert_eq!(after.light.effect, 1);
+    assert_eq!(session.link.as_ref().unwrap().pid, DONGLE);
+    assert!(matches!(
+        reject_for_pairing(request.job),
+        Reply::DockLight(unit, true, Err(_)) if unit == first
+    ));
+    Ok(())
+}
+
+#[test]
+fn standalone_dock_retires_only_a_confirmed_missing_dedicated_mouse() -> Result<()> {
+    let (mut session, writes) = recording_session(crate::simulation::mock(false));
+    session.power = (Some(90), false);
+    session.policy = Some(Profile {
+        smart: true,
+        ..Profile::default()
+    });
+    let mut scan = Inventory {
+        usb: vec![DOCK],
+        ..Default::default()
+    };
+    for slots in [
+        None,
+        Some([2, 0, 0, 0xe8, 0, 255, 255]),
+        Some([2, 1, 0, 0xe8, 1, 2, 0x90]),
+        Some([2, 1, 0, 0xe3, 1, 0, 0xa8]),
+        Some([2, 1, 0, 0xe3, 1, 2, 0xff]),
+    ] {
+        scan.dock_slots = slots
+            .map(|s| crate::pairing::Inventory::read(&mut crate::simulation::dock(s)))
+            .transpose()?;
+        session.retire_missing_dock_mouse(&scan);
+        assert!(session.link.is_some() && session.policy.is_some());
+    }
+    scan.dock_slots = Some(crate::pairing::Inventory::read(
+        &mut crate::simulation::dock([2, 1, 0, 0xe3, 1, 2, 0x90]),
+    )?);
+    scan.paired_routes.insert(DOCK);
+    session.retire_missing_dock_mouse(&scan);
+    assert!(session.link.is_some());
+    scan.paired_routes.clear();
+    session.retire_missing_dock_mouse(&scan);
+    assert!(session.link.is_none() && session.policy.is_none());
+    assert!(session.observed_slot.is_none() && session.rate.is_none());
+    assert_eq!(session.power, (None, false));
+    assert!(writes.borrow().is_empty());
+
+    let mut direct = crate::simulation::mock(false);
+    direct.pid = DONGLE;
+    session.link = Some(direct);
+    session.retire_missing_dock_mouse(&scan);
+    assert_eq!(session.link.unwrap().pid, DONGLE);
+    Ok(())
+}
+
+#[test]
 fn shared_dock_profile_keeps_other_controls_and_never_arms_a_read_only_rate() -> Result<()> {
     struct Shared(Box<dyn Transport>);
     impl Transport for Shared {

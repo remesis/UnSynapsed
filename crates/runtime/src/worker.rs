@@ -64,6 +64,10 @@ pub enum Job {
     RestoreSettings(Box<crate::catalog::restore::Request>),
     GamePresets(crate::catalog::game_audio::Request),
     InspectDock(u16),
+    DockLight(
+        crate::catalog::units::Unit,
+        Option<(crate::device::DockLight, Light)>,
+    ),
     Pair(u16, crate::pairing::Kind),
     Unpair(u16, u16),
     ConfirmPair(RequestId, u16, u16),
@@ -179,11 +183,18 @@ pub struct Inventory {
     pub usb: Vec<u16>,
     pub radios: crate::pairing::radio::Routes,
     pub shared_dock: bool,
+    pub dock_slots: Option<crate::pairing::Inventory>,
     pub paired_routes: std::collections::BTreeSet<u16>,
     pub plates: std::collections::BTreeMap<u16, u8>,
     pub battery: std::collections::BTreeMap<u16, (u8, bool)>,
 }
 impl Inventory {
+    pub fn standalone_dock(&self) -> bool {
+        self.usb.contains(&DOCK)
+            && !self.paired_routes.contains(&DOCK)
+            && self.dock_slots.is_some_and(|s| s.standalone_dock())
+    }
+
     pub fn read() -> Result<Self> {
         Session::default().inventory()
     }
@@ -271,6 +282,11 @@ pub enum Reply {
     LightingRule(u16, Result<bool, String>),
     Switched(Result<profiles::Switched, String>),
     Dock(Result<crate::pairing::Inventory, String>),
+    DockLight(
+        crate::catalog::units::Unit,
+        bool,
+        Result<crate::device::DockLight, String>,
+    ),
     Found(RequestId, Vec<u16>),
     Unpaired(Result<crate::pairing::Inventory, String>),
     Paired(Result<u16, String>),
@@ -390,6 +406,7 @@ impl Job {
             Self::StopRate(pid, _) => Some(*pid),
             Self::RestoreSettings(r) => Some(r.unit.pid),
             Self::Open(id) => ROUTES.iter().find(|r| r.id == *id).map(|r| r.pid),
+            Self::DockLight(..) => Some(DOCK),
             _ => None,
         }
     }
@@ -930,6 +947,16 @@ impl Worker {
                     }
                     Ok(Request {
                         id,
+                        job: Job::DockLight(unit, edit),
+                        ..
+                    }) => {
+                        let result = state
+                            .dock_light(unit, edit, &blocked, || Link::connect(DOCK))
+                            .map_err(|e| format!("{e:#}"));
+                        finish(id, Reply::DockLight(unit, edit.is_some(), result));
+                    }
+                    Ok(Request {
+                        id,
                         job: Job::InspectDock(receiver),
                         ..
                     }) => {
@@ -1243,6 +1270,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::Panel(pid) => Reply::Panel(pid, Err(reason)),
         Job::LightingRule(r) => Reply::LightingRule(r.pid, Err(reason)),
         Job::InspectDock(..) => Reply::Dock(Err(reason)),
+        Job::DockLight(unit, edit) => Reply::DockLight(unit, edit.is_some(), Err(reason)),
         Job::Pair(..) => Reply::Paired(Err(reason)),
         Job::Unpair(..) => Reply::Unpaired(Err(reason)),
         Job::Memory(req) => Reply::Memory(req.pid(), Err(reason)),
@@ -1352,6 +1380,12 @@ impl Session {
         job.profile_pid().and_then(|pid| self.arrival(pid)) == Some(unit)
     }
     fn current_request(&self, request: &Request) -> bool {
+        if let Job::DockLight(unit, _) = &request.job {
+            return unit.pid == DOCK
+                && !unit.bluetooth
+                && request.arrival == Some(*unit)
+                && self.arrival(DOCK) == Some(*unit);
+        }
         if let Some(unit) = request.arrival {
             return self.on_arrival(&request.job, unit);
         }
@@ -1371,6 +1405,31 @@ impl Session {
                 .all(|(&(pid, _), &(unit, _))| self.arrival(pid) == Some(unit)),
             _ => true,
         }
+    }
+    fn dock_light(
+        &self,
+        unit: crate::catalog::units::Unit,
+        edit: Option<(crate::device::DockLight, Light)>,
+        blocked: &std::sync::atomic::AtomicBool,
+        open: impl FnOnce() -> Result<Link>,
+    ) -> Result<crate::device::DockLight> {
+        let allowed =
+            || !self.lighting_disabled && !blocked.load(std::sync::atomic::Ordering::Acquire);
+        anyhow::ensure!(
+            unit.pid == DOCK && !unit.bluetooth && self.arrival(DOCK) == Some(unit),
+            "The device reconnected. Read the settings again."
+        );
+        anyhow::ensure!(
+            allowed(),
+            "Manage device lighting is off in Settings → UnSynapsed."
+        );
+        #[cfg(windows)]
+        self.require_app_lighting(DOCK)?;
+        anyhow::ensure!(
+            self.link.as_ref().is_none_or(|l| l.pid != DOCK),
+            "Wake the paired Naga V3 Pro and select its dock connection to edit lighting."
+        );
+        on_unit(Some(unit), || open()?.standalone_dock_light(edit, allowed))
     }
     fn forget_slot(&mut self) {
         // Do not restore the previous scene or rate into a different profile.
@@ -1451,7 +1510,16 @@ impl Session {
         self.live.invalidate();
         self.last_scan = Some(Instant::now());
         self.usb.clone_from(&usb);
-        let (radios, shared_dock) = crate::pairing::radio::discover(&usb);
+        let (radios, dock_slots) = crate::pairing::radio::discover_with_dock(&usb);
+        let shared_dock = dock_slots.map_or_else(
+            || {
+                // A failed read on the same dock does not release a radio slot.
+                self.shared_dock
+                    && usb.contains(&DOCK)
+                    && previous.get(&DOCK) == self.arrivals.get(&DOCK)
+            },
+            |slots| slots.devices().count() > 1,
+        );
         #[cfg(target_os = "linux")]
         let lost_stand = {
             let next = crate::catalog::display::Ports::scan(&usb);
@@ -1566,7 +1634,7 @@ impl Session {
                 plates.insert(pid, count);
             }
         }
-        Inventory {
+        let inventory = Inventory {
             #[cfg(target_os = "linux")]
             raptors: self.raptors.clone(),
             #[cfg(windows)]
@@ -1577,8 +1645,22 @@ impl Session {
             usb,
             radios,
             shared_dock,
+            dock_slots,
             battery,
             paired_routes,
+        };
+        self.retire_missing_dock_mouse(&inventory);
+        inventory
+    }
+    fn retire_missing_dock_mouse(&mut self, scan: &Inventory) {
+        // A new mouse can replace a Naga while the physical dock stays on
+        // USB. Discard the old session without restoring its settings into
+        // the replacement or disturbing any unrelated mouse connection.
+        if self.link.as_ref().is_some_and(|l| l.pid == DOCK) && scan.standalone_dock() {
+            self.link = None;
+            self.power = (None, false);
+            self.last_power = None;
+            self.forget_slot();
         }
     }
     fn restore(&mut self) -> Result<()> {

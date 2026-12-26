@@ -711,6 +711,18 @@ mod tests {
     }
 
     #[test]
+    fn dock_lighting_notices_keep_the_paired_mouse_name() {
+        let message =
+            "Wake the paired Naga V3 Pro and select its dock connection to edit lighting.";
+        for &lang in Language::ALL {
+            lang.activate();
+            assert_eq!(notice(message), tr(message));
+            assert!(notice(message).contains("Naga V3 Pro"));
+        }
+        Language::English.activate();
+    }
+
+    #[test]
     fn translate_each_import_line_once_without_changing_user_text() {
         Language::Japanese.activate();
         let report = notice(

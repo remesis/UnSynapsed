@@ -7,6 +7,7 @@ impl Job {
             #[cfg(windows)]
             Self::LightingOwner(..) => true,
             Self::GlobalBrightness(_)
+            | Self::DockLight(_, Some(_))
             | Self::Backlight(_)
             | Self::Scene(..)
             | Self::QuickLighting(_)

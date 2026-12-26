@@ -8,6 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Routes = BTreeMap<u16, u16>;
 
 pub fn discover(usb: &[u16]) -> (Routes, bool) {
+    let (routes, dock) = discover_with_dock(usb);
+    (routes, dock.is_some_and(|s| s.devices().count() > 1))
+}
+
+/// Keep the actual dock slots from the same scan. The list of awake
+/// catalog children omits sleeping devices and the dedicated Naga.
+pub fn discover_with_dock(usb: &[u16]) -> (Routes, Option<Inventory>) {
     let lists = RECEIVERS
         .iter()
         .filter(|(pid, _)| usb.contains(pid))
@@ -15,16 +22,16 @@ pub fn discover(usb: &[u16]) -> (Routes, bool) {
             let mut link = open_receiver(pid).ok()?;
             Inventory::read(&mut link).ok()
         });
-    let mut shared_dock = false;
+    let mut dock = None;
     let routes = resolve(
         usb,
         lists.inspect(|slots| {
             if slots.receiver == DOCK {
-                shared_dock = slots.devices().count() > 1;
+                dock = Some(*slots);
             }
         }),
     );
-    (routes, shared_dock)
+    (routes, dock)
 }
 
 fn resolve(usb: &[u16], lists: impl Iterator<Item = Inventory>) -> Routes {
@@ -273,6 +280,20 @@ mod tests {
         let [a, b] = mouse.to_be_bytes();
         let [c, d] = keys.to_be_bytes();
         Inventory::parse(receiver, &[2, 1, a, b, 1, c, d]).unwrap()
+    }
+    #[test]
+    fn standalone_dock_requires_known_slots_without_a_naga() {
+        assert!(pair(DOCK, 0xe3, 0x290).standalone_dock());
+        assert!(!pair(DOCK, DONGLE, 0x290).standalone_dock());
+        assert!(!pair(DOCK, 0xe3, 0x777).standalone_dock());
+        assert!(!pair(DOCK, 0xe3, 0xa8).standalone_dock());
+        assert!(!pair(HYPERFLUX, 0xe3, 0x290).standalone_dock());
+        assert!(Inventory::parse(DOCK, &[1, 1, 0, 0xe3]).is_err());
+        assert!(Inventory::parse(DOCK, &[2, 1, 0, 0xe3, 0]).is_err());
+        for (pid, available) in [(0xe3, true), (0xe8, false)] {
+            let asleep = Inventory::parse(DOCK, &[2, 0, 0, pid, 0, 255, 255]).unwrap();
+            assert_eq!(asleep.standalone_dock(), available);
+        }
     }
     #[test]
     fn logical_devices_require_unique_supported_radios_and_prefer_a_cable() {
