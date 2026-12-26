@@ -20,14 +20,16 @@ The number identifies a connection in the current session. UnSynapsed groups the
 
 USB presence is checked about every 2 seconds. A full inventory refresh runs about every 20 seconds or when the list changes. For the active dedicated mouse, battery checks run about every 5 seconds. Dock contact is checked about once per second and a change prompts a fresh charging read. **Rescan USB** requests an immediate update. For the Wireless Control Pod, use **Read controls** to refresh the level manually.
 
-The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs from middleware metadata and 67 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
+The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs and two display IDs from middleware metadata and 67 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
+
+For a Raptor 27, search for the display ID to identify the video input. Use the main entry for controls. Choose **0F12** for RZR1400–RZR1402 or **0F28** for RZR1405–RZR1407 (165 Hz). The USB stand handles lighting separately.
 
 | Coverage | What works |
 | --- | --- |
 | 335 products | Model-specific navigation in the [layout registry](../devices/layouts.json). The built-in product images cover the same products. |
 | 213 products | 11,096 logical inputs with 10,105 positions across keyboards, mice and other hardware. Keys use one default layout per model. Fixed inputs stay disabled. |
 | 332 products | The [settings registry](../devices/panels.json) describes 5,757 fields on 979 of 1,119 tabs outside Help. The other tabs contain information, input layouts or controls that depend on live data. |
-| 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 487 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
+| 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 489 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 81 support multiple slots and 35 have one. Onboard macro storage is a separate capability on 76 models. |
 | 50 products | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
 | 4 wireless receivers | The [pairing utility](../crates/engine/src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
@@ -86,6 +88,7 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 ### Other device families
 
 - **Blade Pro (2014) and DeathStalker Ultimate** have ten programmable [Switchblade keys and an LCD trackpad](switchblade.md). Key assignments run locally. Open **Display** to send key icons or a trackpad image.
+- **Turret** mice and keyboards for Xbox One and Gears of War 5 can report battery level and charging over their individual USB cables. The shared receivers cannot identify a single battery. **BlackWidow V4 Low-profile HyperSpeed** and **Joro** have battery readings over USB and their receivers. If the reading is missing, wake the device and select **Refresh**.
 - **Kraken Tournament Edition (2019)** needs its USB Audio Controller (`1532:0520`). Use **Mic** for sidetone and microphone level. Under **Sound**, select the system playback channel for Game or Chat when both are available. The physical controls adjust bass and Game/Chat balance. The analog headset alone has no USB settings. THX Spatial Audio processing requires separate software.
 
 - **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, reports battery percentage and charging status over a USB cable or HyperSpeed receiver. A dash means the app could not read the charge. Wake the headset, check its connection to the receiver and select **Refresh**. Bluetooth and Xbox console mode are excluded. USB controls also include Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts.

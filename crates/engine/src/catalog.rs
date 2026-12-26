@@ -12,6 +12,7 @@ mod audio;
 pub mod audio_presence;
 pub mod backlight;
 pub mod bands;
+mod battery;
 pub mod ble;
 pub mod buttons;
 pub mod calibration;
@@ -529,6 +530,9 @@ impl Product {
     // The dashboard also assigns catalog IDs to devices without a
     // corresponding Razer USB endpoint.
     pub fn connection_id(&self) -> String {
+        if let Some((_, port)) = display::port(self.pid) {
+            return format!("RZR{:04X} · {port}", self.pid);
+        }
         match self.pid {
             0x30a => "USB 26CE:01A2".into(),
             0x301 => "Hue Bridge · Local network".into(),
@@ -783,7 +787,17 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                     || audio::valkyrie(pid),
                 "Invalid power route"
             );
-            controls.push(Control::Battery(tx(battery)?))
+            let address = match battery::address(pid) {
+                Some(base) => {
+                    ensure!(
+                        u8::from_str_radix(battery, 16)? == base,
+                        "Invalid power route"
+                    );
+                    base
+                }
+                None => tx(battery)?,
+            };
+            controls.push(Control::Battery(address))
         }
         for opt in options.split(',') {
             let (feature, arg) = opt.split_once('=').unwrap_or((opt, ""));
@@ -1168,6 +1182,16 @@ fn table() -> Result<BTreeMap<u16, Product>> {
             interface,
             controls,
         };
+        if variant == "Monitor" || display::port(pid).is_some() {
+            ensure!(
+                family == "Monitor"
+                    && variant == "Monitor"
+                    && display::port(pid).is_some_and(|(owner, _)| owner == model)
+                    && interface.is_none()
+                    && p.controls.is_empty(),
+                "Invalid display identifier {pid:04X}"
+            );
+        }
         // Some transports find an endpoint by usage, class or service ID.
         // They never fall through to the generic numbered HID interface.
         let custom_endpoint = match options {
@@ -1845,6 +1869,9 @@ impl Control {
             }
             Self::ProfilePolling(profile) => profile.read(l)?,
             Self::Battery(_) if gamepad::layout(l.pid).is_some() => gamepad::battery(l)?,
+            Self::Battery(tx) if battery::address(l.pid).is_some() || matches!(tx, 0 | 0x80) => {
+                battery::read(l, tx)?
+            }
             Self::Battery(tx) if audio::valkyrie(l.pid) || audio::headset_power(l.pid) => {
                 // Valkyrie reports a percentage directly, unlike Clio.
                 let &[0, level @ 0..=100] = l.request(tx, 7, 0x80, 2, &[0])?.as_slice() else {
@@ -4089,6 +4116,17 @@ mod tests {
         assert!(log.borrow().is_empty());
     }
     #[test]
+    fn keyboard_interface_follows_the_device_manifest_even_without_chroma_zones() {
+        // Synapse products 542, 565, 567 and 606 specify claimInterface 2
+        // for rzDevice25. Only the first and last have LED manifests.
+        let interface = if cfg!(windows) { 2 } else { 1 };
+        for pid in [0x21e, 0x235, 0x237, 0x25e] {
+            let p = &PRODUCTS[&pid];
+            assert_eq!(p.interface, Some(interface));
+            assert!(!p.controls.iter().any(|c| matches!(c, Control::Chroma(_))));
+        }
+    }
+    #[test]
     fn protocol_25_routes_follow_the_usb_variant() {
         // Product-specific Synapse middleware declares interface numbers
         // independently for some keyboards. The dual-link keyboard address
@@ -4395,6 +4433,110 @@ mod tests {
                 .is_err()
         );
         assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn battery_reports_preserve_the_keyboard_endpoint_and_validate_both_selectors() {
+        struct Meter {
+            tx: u8,
+            receiver: Option<(u16, bool)>,
+            reads: u8,
+            moved: Option<u8>,
+            sim: Simulated,
+        }
+        impl crate::link::Transport for Meter {
+            fn paired_receiver(&self) -> Option<(u16, bool)> {
+                self.receiver
+            }
+            fn send(&mut self, b: &[u8; 90]) -> Result<()> {
+                // Link retries an identical GET if the selector did not echo.
+                if self.sim.last.as_slice() == b && self.sim.values[&key(b)].first() != Some(&0) {
+                    return self.sim.send(b);
+                }
+                let op = [0x84, 0x80][usize::from(self.reads)];
+                assert_eq!(b[1], self.tx + self.reads);
+                assert_eq!(b[5..10], [2, 7, op, 0, 0]);
+                self.reads += 1;
+                self.sim.send(b)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                if self.moved == Some(self.reads) {
+                    self.receiver = Some((crate::model::DOCK, false));
+                }
+                self.sim.recv()
+            }
+        }
+        let meter = |pid, tx, receiver, moved, status, level| {
+            let mut sim = Simulated::default();
+            sim.values.insert((7, 4, 0, 0), status);
+            sim.values.insert((7, 0, 0, 0), level);
+            Link {
+                pid,
+                io: Box::new(Meter {
+                    tx,
+                    receiver,
+                    reads: 0,
+                    moved,
+                    sim,
+                }),
+            }
+        };
+        for (pid, interface, tx) in [
+            (0x75, 0, 0),
+            (0xa22, 0, 0),
+            (0x23e, 2, 0),
+            (0xa23, 2, 0),
+            (0x2cc, 3, 0),
+            (0x2c9, 2, 0x80),
+            (0x2da, 2, 0x80),
+        ] {
+            let p = &PRODUCTS[&pid];
+            let control = *p.battery_control().unwrap();
+            assert_eq!(p.interface, Some(interface));
+            assert_eq!(control, Control::Battery(tx));
+            assert!(control.read_only());
+            let link = meter(pid, tx, None, None, vec![0, 1], vec![0, 127]);
+            let mut session = Session(Some((link, vec![])), None, None);
+            assert_eq!(
+                session.battery(pid, &Default::default()).unwrap(),
+                (49, true)
+            );
+            assert!(Control::Battery(tx ^ 0x80).read(&mut fake(pid)).is_err());
+        }
+        for pid in [0x904, 0xa21, 0x2ca, 0x2ce] {
+            assert!(PRODUCTS[&pid].battery_control().is_none());
+            assert!(Control::Battery(0).read(&mut fake(pid)).is_err());
+        }
+        let via = Some((crate::model::DOCK, true));
+        let control = Control::Battery(0x80);
+        for (status, charging) in [(0, false), (4, true), (5, true), (6, false)] {
+            let mut valid = meter(0x2da, 0x80, via, None, vec![0, status], vec![0, 255]);
+            assert_eq!(
+                control.read(&mut valid).unwrap(),
+                Value::Battery(100, charging)
+            );
+        }
+        for (pid, tx, route) in [
+            (0x2cc, 0, via),
+            (0x2c9, 0x80, Some((crate::pairing::DOCK_PRO, false))),
+        ] {
+            let mut invalid = meter(pid, tx, route, None, vec![0, 0], vec![0, 255]);
+            assert!(Control::Battery(tx).read(&mut invalid).is_err());
+        }
+        for (status, level, moved) in [
+            (vec![1, 0], vec![0, 80], None),
+            (vec![0, 2], vec![0, 80], None),
+            (vec![0, 3], vec![0, 80], None),
+            (vec![0, 7], vec![0, 80], None),
+            (vec![0], vec![0, 80], None),
+            (vec![0, 1], vec![1, 80], None),
+            (vec![0, 1], vec![0], None),
+            (vec![0, 1], vec![0, 80], Some(1)),
+            (vec![0, 1], vec![0, 80], Some(2)),
+        ] {
+            let mut invalid = meter(0x2c9, 0x80, via, moved, status, level);
+            assert!(control.read(&mut invalid).is_err());
+        }
     }
 
     #[test]
@@ -5899,6 +6041,26 @@ mod tests {
                 .is_err()
         );
         assert_eq!(control.read(&mut l).unwrap(), previous);
+    }
+
+    #[test]
+    fn raptor_input_ids_identify_the_model_without_opening_a_usb_route() {
+        for (model, first) in [(display::STANDARD, 0x1400), (display::FAST, 0x1405)] {
+            for (offset, port) in [(0, "HDMI"), (1, "DisplayPort"), (2, "USB-C")] {
+                let id = first + offset;
+                let p = &PRODUCTS[&id];
+                assert_eq!((p.model, p.variant), (model, "Monitor"));
+                assert_eq!(p.connection_id(), format!("RZR{id:04X} · {port}"));
+                assert_eq!(p.support(), "Identification only");
+                assert!(p.interface.is_none() && !p.has_hardware());
+                assert!(!display::supported(id));
+                #[cfg(target_os = "linux")]
+                assert!(units::access::commands(id).is_none());
+            }
+        }
+        for id in [0x1403, 0x1404, 0x1408] {
+            assert!(display::port(id).is_none() && !PRODUCTS.contains_key(&id));
+        }
     }
 
     #[test]

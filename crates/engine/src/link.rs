@@ -494,8 +494,9 @@ pub fn connected() -> Result<Vec<u16>> {
         .collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
     let mut pids = crate::mac::connected()?;
-    // ASRock uses a catalog alias, not a Razer USB product ID.
-    pids.retain(|&pid| pid != 0x30a);
+    // The ASRock alias and Raptor display IDs belong to other namespaces.
+    // Only their own discovery paths can identify a connected model.
+    pids.retain(|&pid| pid != 0x30a && crate::catalog::display::port(pid).is_none());
     #[cfg(not(target_os = "macos"))]
     if crate::catalog::asrock::present(&api) {
         pids.push(0x30a);

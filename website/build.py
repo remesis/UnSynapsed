@@ -45,12 +45,13 @@ def transport(c):
         return "Bluetooth"
     if c["wifi"] or c["hue_bridge"]:
         return "Wi-Fi" if c["wifi"] else "Local network"
-    if address.startswith("Display"):
+    # Older signed inventories printed a USB address for Raptor EDID codes.
+    if address.startswith("Display") or c["transport"] == "Monitor":
         return "Display"
     if address.startswith("Catalog"):
         return "Unknown"
     return {"Receiver": "Receiver", "Main": "USB", "PS": "PlayStation",
-            "Monitor": "USB", "Xbox": "Xbox", "USB": "USB"}[c["transport"]]
+            "Xbox": "Xbox", "USB": "USB"}[c["transport"]]
 
 
 def route(c, model, notes):
@@ -126,6 +127,8 @@ def route(c, model, notes):
     functions = [name + (" (read only)" if name in c["read_only"] else "")
                  for name in dict.fromkeys(names)]
     result = dict(pid=pid, kind=kind, access=access, features=functions)
+    if c["transport"] == "Monitor":
+        result["panel"] = c["connection"] if c["connection"].startswith("RZR") else "RZR" + pid
     if c["local_playback"]:
         result["local"] = sorted({LOCAL_INPUTS[t] for t in c["local_playback"].values()})
     if onboard and ob["paired_dial"]:

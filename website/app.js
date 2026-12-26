@@ -128,6 +128,7 @@ function matches() {
       if(pid && (p.pid===pid || p.usb?.endsWith(":"+pid))) return true;
       if(pid && productIds.has(pid)) return false;
       return terms.every(word=>name.includes(word) || word===p.pid.toLowerCase() ||
+        (p.panel && normal(p.panel).includes(word)) ||
         p.kinds.some(kind=>normal(kind)===word));
     });
     if(!paths.length) continue;
@@ -269,7 +270,7 @@ function detail(m,p) {
   copy.setAttribute("aria-label",copyLabel+" for "+m.name+" "+p.pid);
   copy.prepend(icon("link"));
   for(const kind of p.kinds) top.append(label(kind));
-  top.append(el("code","","ID "+p.pid),copy);
+  top.append(el("code","",p.panel || "ID "+p.pid),copy);
   block.append(top);
   block.append(supportRows(p));
   const facts=notes(m,p);
@@ -289,6 +290,7 @@ function detail(m,p) {
     if(p.rates?.length) limits.push(Math.max(...p.rates).toLocaleString("en-US")+" Hz");
     block.append(related(p.paired,p.partner,"When paired, the mouse supports up to "+limits.join(" and ")+"."));
   }
+  if(p.panel) block.append(related(m.id,m.name+" ("+m.id+")","See the main entry for monitor controls."));
   if(m.docks && p.storage) for(const dock of m.docks) {
     block.append(related(dock.pid,dock.name,dock.rate?"Up to "+dock.rate.toLocaleString("en-US")+" Hz when paired with this dock.":"Compatible dock"));
   }

@@ -55,7 +55,7 @@
 0072	0073	Receiver	Mouse	0	16000	3F	P3F	3F	1F	sleep=FF,threshold=FF,led=E3F04,led=E3F01,stages=00	Mamba Wireless
 0073	0073	Main	Mouse	0	16000	3F	P3F	3F	1F	sleep=FF,threshold=FF,led=E3F04,led=E3F01,stages=00	Mamba Wireless
 0074	0074	Main	Mouse	0	6400	00	00	-	1F	-	Abyssus Lite
-0075	0075	Main	Mouse	0	16000	00	P00	-	1F	stages=00,timers=00,threshold=00	Turret Mouse Xbox One Edition
+0075	0075	Main	Mouse	0	16000	00	P00	00	1F	stages=00,timers=00,threshold=00	Turret Mouse Xbox One Edition
 0076	0080	BLE	Mouse	-	0	-	-	-	-	-	Pro Click
 0077	0080	Receiver	Mouse	0	16000	1F	1F	1F	-	stages=1F,sleep=FF,threshold=FF	Pro Click
 0078	0078	Main	Mouse	0	16000	FF	FF	-	1F	stages=FF,led=E3F04,hand=FF	Viper
@@ -188,7 +188,7 @@
 0216	0216	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow X Chroma
 0217	0217	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Ultimate
 021A	021A	Other	Keyboard	1	0	SFF05	-	-	-	game	BlackWidow X Chroma Tournament Edition
-021E	021E	Main	Keyboard	1	0	E3F05	-	-	-	game	Ornata Chroma
+021E	021E	Main	Keyboard	1/2	0	E3F05	-	-	-	game	Ornata Chroma
 021F	021F	Other	Keyboard	1	0	E3F05	-	-	-	game	Ornata
 0220	0220	Other	Laptop	1	0	-	-	-	-	blade,logo-inverted	Blade Stealth (Late 2016)
 0221	0221	Main	Keyboard	1/2	0	SFF05	-	-	-	game	BlackWidow Chroma V2
@@ -205,12 +205,12 @@
 0232	0232	Other	Laptop	1	0	-	-	-	-	blade,logo	Blade Stealth (Late 2017)
 0233	0233	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 15 Advanced Model
 0234	0234	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade Pro 17
-0235	0235	Main	Keyboard	1	0	E3F05	-	-	-	game	BlackWidow Lite
-0237	0237	Main	Keyboard	1	0	E3F05	-	-	-	game	BlackWidow Essential
+0235	0235	Main	Keyboard	1/2	0	E3F05	-	-	-	game	BlackWidow Lite
+0237	0237	Main	Keyboard	1/2	0	E3F05	-	-	-	game	BlackWidow Essential
 0239	0239	Main	Laptop	1/2	0	-	-	-	-	blade	Blade Stealth 13 Base Model
 023A	023A	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 15 Advanced Model
 023B	023B	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Base Model
-023E	023E	Main	Keyboard	2	0	-	-	-	1F	timers=1F	Turret Keyboard Xbox One Edition
+023E	023E	Main	Keyboard	2	0	-	-	00	1F	timers=1F	Turret Keyboard Xbox One Edition
 023F	023F	Main	Keyboard	1/2	0	E3F05	-	-	1F	game	Cynosa Lite
 0240	0240	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Mercury White
 0241	0241	Main	Keyboard	1/2	0	E3F05	-	-	1F	game	BlackWidow
@@ -239,7 +239,7 @@
 025B	025A	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V3 Pro
 025C	025A	Receiver	Keyboard	2	0	E9F05	-	9F	9F	game,threshold=FF,timers=9F	BlackWidow V3 Pro
 025D	025D	Main	Keyboard	2	0	E1F05	-	-	-	game	Ornata V2
-025E	025E	Main	Keyboard	1	0	E1F05	-	-	-	game	Cynosa V2
+025E	025E	Main	Keyboard	1/2	0	E1F05	-	-	-	game	Cynosa V2
 0266	0266	Main	Keyboard	3	0	-	-	-	1F	game	Huntsman V2 Analog
 0268	0268	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Base Model
 0269	0269	Main	Keyboard	2	0	E3F05	-	-	1F	game	Huntsman Mini
@@ -303,9 +303,9 @@
 02C5	02C5	Main	Laptop	1/2	0	-	-	-	1F	blade,logo,fn-state	Blade 14
 02C6	02C6	Main	Laptop	1/2	0	-	-	-	1F	blade,logo,fn-state,blade-game	Blade 16
 02C7	02C7	Main	Laptop	1/2	0	-	-	-	1F	blade,logo,fn-state,blade-game	Blade 18
-02C9	02CC	Receiver	Keyboard	2	0	-	9F/4000	-	9F	switches,timers=9F	BlackWidow V4 Low-profile HyperSpeed
+02C9	02CC	Receiver	Keyboard	2	0	-	9F/4000	80	9F	switches,timers=9F	BlackWidow V4 Low-profile HyperSpeed
 02CA	02CC	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V4 Low-profile HyperSpeed
-02CC	02CC	Main	Keyboard	3	0	-	1F/1000	-	1F	switches,timers=1F	BlackWidow V4 Low-profile HyperSpeed
+02CC	02CC	Main	Keyboard	3	0	-	1F/1000	00	1F	switches,timers=1F	BlackWidow V4 Low-profile HyperSpeed
 02CD	02CD	Main	Keyboard	3	0	E1F05	-	1F	1F	game,fn-swap,timers=1F	Joro
 02CE	02CD	BLE	Keyboard	-	0	-	-	-	-	-	Joro
 02CF	02CF	Main	Keyboard	3	0	-	1F/8000	-	1F	game	Huntsman V3 Pro 8KHz
@@ -318,7 +318,7 @@
 02D6	02D7	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V4 Tenkeyless Hyperspeed
 02D7	02D7	Main	Keyboard	3	0	E1F05	1F/1000	1F	1F	game,switches,timers=1F	BlackWidow V4 Tenkeyless Hyperspeed
 02D8	02D8	Main	Keyboard	3	0	-	1F/8000	-	1F	-	Huntsman Signature Edition
-02DA	02CD	Receiver	Keyboard	2	0	-	-	-	9F	fn-swap,timers=9F	Joro
+02DA	02CD	Receiver	Keyboard	2	0	-	-	80	9F	fn-swap,timers=9F	Joro
 02E0	02E0	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 16
 02E1	02E1	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 18
 02E3	02E3	Main	Keyboard	2	0	E1F05	1F/1000	-	-	game,switches	Reclusa X Mini 65%
@@ -432,8 +432,8 @@
 05B9	05B9	Main	Audio earphones	3	0	E1F00	-	-	-	-	Hammerhead V3 Chroma
 0904	0904	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
 0A21	0A21	Shared	Receiver	-	0	-	-	-	-	-	Shared receiver
-0A22	0A22	Main	Mouse	0	16000	00	00	-	1F	stages=00,timers=00,threshold=00	Turret Mouse Gears Of War 5 Edition
-0A23	0A23	Main	Keyboard	2	0	-	-	-	1F	timers=1F	Turret Keyboard Gears Of War 5 Edition
+0A22	0A22	Main	Mouse	0	16000	00	00	00	1F	stages=00,timers=00,threshold=00	Turret Mouse Gears Of War 5 Edition
+0A23	0A23	Main	Keyboard	2	0	-	-	00	1F	timers=1F	Turret Keyboard Gears Of War 5 Edition
 0A24	0A24	Main	Keyboard	2	0	E3F05	-	-	1F	game	BlackWidow V3 Tenkeyless
 0A3F	0A4C	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Pro Xbox
 0A43	0A45	Xbox	Gamepad	-	0	-	-	-	-	-	Wolverine V3 Tournament Edition Xbox
@@ -545,6 +545,8 @@
 1031	1030	PS	Gamepad	-	0	-	-	-	-	-	Raiju V3 Pro  Signature Edition
 1032	1030	Receiver	Gamepad	1	0	-	-	-	-	gamepad	Raiju V3 Pro  Signature Edition
 1033	1030	BLE	Gamepad	-	0	-	-	-	-	-	Raiju V3 Pro  Signature Edition
+1400	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
+1401	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
 1402	0F12	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27
 1405	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)
 1406	0F28	Monitor	Monitor	-	0	-	-	-	-	-	Raptor 27 (165Hz)

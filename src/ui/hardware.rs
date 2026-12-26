@@ -175,6 +175,9 @@ impl Browser {
         })
     }
     fn connection_label(&self, p: &crate::catalog::Product) -> std::borrow::Cow<'static, str> {
+        if p.variant == "Monitor" {
+            return p.connection_id().into();
+        }
         if p.bluetooth {
             return "Bluetooth".into();
         }
@@ -4718,6 +4721,14 @@ mod tests {
     #[test]
     fn catalog_ids_distinguish_bluetooth_and_non_razer_transports() {
         assert_eq!(PRODUCTS[&0x30a].connection_id(), "USB 26CE:01A2");
+        let browser = Browser::default();
+        for (pid, id) in [
+            (0x1400, "RZR1400 · HDMI"),
+            (0x1406, "RZR1406 · DisplayPort"),
+        ] {
+            let summary = browser.summary(&PRODUCTS[&pid]);
+            assert!(summary.contains(id) && !summary.contains("1532"));
+        }
         assert_eq!(PRODUCTS[&0x2a8].connection_id(), "Catalog ID 02A8");
         assert_eq!(PRODUCTS[&0x576].connection_id(), "USB 1532:0576");
         for pid in [0x575, 0x566, 0x562, 0xf36] {

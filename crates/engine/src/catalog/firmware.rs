@@ -79,6 +79,7 @@ impl Direct {
 #[derive(Clone, Copy, Debug)]
 enum Protocol {
     Standard { tx: u8, receiver: bool },
+    Usb25,
     Audio,
     Controller,
     Mixer,
@@ -101,6 +102,17 @@ fn protocol(p: &Product) -> Option<Protocol> {
     }
     if p.interface.is_none() && !p.dedicated() {
         return None;
+    }
+    // Products 126, 3076, 3878, 3929, 3932, 3946 and the wired Turret
+    // keyboards (574, 2595) each call rzDevice25.getExtendedFirmwareVersion
+    // on their own USB interface. No paired or dock version is requested.
+    if p.variant == "Main"
+        && matches!(
+            (p.pid, p.interface),
+            (0x7e | 0xc04 | 0xf26 | 0xf59 | 0xf5c, Some(0)) | (0x23e | 0xa23 | 0xf6a, Some(2))
+        )
+    {
+        return Some(Protocol::Usb25);
     }
     let tx = match p.family {
         "Mouse" if p.dedicated() => MOUSE,
@@ -146,6 +158,13 @@ fn query(link: &mut Link, protocol: Protocol, via: Option<u16>) -> Result<Instal
         }
     };
     match protocol {
+        Protocol::Usb25 => {
+            ensure!(
+                !remote && link.io.paired_receiver().is_none(),
+                "Unsupported connection"
+            );
+            installed.device = read(standard(link, 0, 0x87));
+        }
         Protocol::Mixer => {
             ensure!(!remote, "Connect the mixer directly by USB.");
             installed.device = read(mixer::firmware(link));
@@ -222,7 +241,7 @@ impl Target {
         }
         match PRODUCTS.get(&self.pid).and_then(protocol) {
             None => false,
-            Some(Protocol::Mixer | Protocol::Controller) => self.via.is_none(),
+            Some(Protocol::Mixer | Protocol::Controller | Protocol::Usb25) => self.via.is_none(),
             Some(Protocol::Audio) if audio::firmware::receiver_listing(self.pid) => {
                 self.via.is_none()
             }
@@ -322,6 +341,29 @@ mod tests {
                 receiver,
             }))),
         }
+    }
+
+    #[test]
+    fn direct_usb_versions_use_only_the_registered_device_query() -> Result<()> {
+        for pid in [0x7e, 0x23e, 0xa23, 0xc04, 0xf26, 0xf59, 0xf5c, 0xf6a] {
+            let target = Target { pid, via: None };
+            assert!(target.readable() && !target.has_receiver());
+            let via = Some(crate::model::DOCK);
+            assert!(!Target { pid, via }.readable());
+            let protocol = protocol(&PRODUCTS[&pid]).unwrap();
+            let mut usb = link(pid, 0, &[1, 2, 3, 4], None);
+            let got = query(&mut usb, protocol, None)?;
+            assert_eq!(got.device, Some(Version([1, 2, 3, 4])));
+            assert!(got.receiver.is_none());
+            assert!(query(&mut usb, protocol, via).is_err());
+            for bad in [&[0; 4][..], &[255; 4], &[1, 2, 3]] {
+                assert!(query(&mut link(pid, 0, bad, None), protocol, None).is_err());
+            }
+        }
+        for pid in [0x904, 0xa21, 0xc05, 0xf20, 0x1400] {
+            assert!(!Target { pid, via: None }.readable());
+        }
+        Ok(())
     }
 
     #[test]

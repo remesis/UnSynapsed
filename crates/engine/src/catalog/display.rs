@@ -59,13 +59,24 @@ pub fn supported(pid: u16) -> bool {
     matches!(pid, STANDARD | FAST) && cfg!(any(windows, target_os = "linux"))
 }
 
+// Synapse products 3858 and 3880 both list the six SCARLETT video
+// inputs. The dashboard lists only USB-C for the original Raptor.
+// These are RZR EDID codes, independent of the lighting stand's USB PID.
+pub(crate) fn port(product: u16) -> Option<(u16, &'static str)> {
+    Some(match product {
+        0x1400 => (STANDARD, "HDMI"),
+        0x1401 => (STANDARD, "DisplayPort"),
+        0x1402 => (STANDARD, "USB-C"),
+        0x1405 => (FAST, "HDMI"),
+        0x1406 => (FAST, "DisplayPort"),
+        0x1407 => (FAST, "USB-C"),
+        _ => return None,
+    })
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 fn series(product: u16) -> Option<u16> {
-    match product {
-        0x1400..=0x1402 => Some(STANDARD),
-        0x1405..=0x1407 => Some(FAST),
-        _ => None,
-    }
+    port(product).map(|(model, _)| model)
 }
 pub fn connected() -> Vec<u16> {
     #[cfg(any(windows, target_os = "linux"))]
