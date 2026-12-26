@@ -195,6 +195,8 @@ On the Naga V3 Pro, the [lockable ring finger button](https://www.razer.com/gami
 
 Open a supported device and choose the memory chip beside its profile menu to see the active slot. Select a linked profile to switch to that slot. Selecting an unlinked profile loads its local settings and activates compatible live controls. A one-slot model can remember a configuration but cannot cycle.
 
+If **BlackWidow V4 Pro** shows **Unexpected profile count**, select **Refresh**. The app leaves the slots untouched if it cannot verify the list. If the error persists, include the line beginning with `028D` in your report. It shows the device's capacity, occupied count and a short list of numeric IDs without profile names.
+
 To copy an existing profile to a file, choose **Export…** beside an occupied slot or **Export slot** in the dedicated mouse editor. Review the settings, assigned macros and any skipped items, then pick a folder for the `.unsynapsed` file. This reads the slot without activating it or creating a local profile. Use USB or a supported receiver. A file contains the portable settings the device exposes, so keep the original until you’ve checked the import.
 
 To write a profile to the device, follow these steps.
@@ -500,7 +502,9 @@ On supported BlackWidow Chroma and Blade keyboards, choose **Lighting** and read
 
 If your mouse returns to Spectrum Cycling, refresh **Lighting**. Where available, **Restore saved static color** reapplies just the saved color. **Review static color for onboard slot** checks whether you can save it to the active slot. Confirm only after checking the slot and color. Refreshing alone never changes the lights.
 
-Under **Lighting → Open Studio**, add **Reactive** and hover over a key on the canvas to preview its fade. Fast, Medium and Slow last 0.5, 1.5 and 2 seconds. For the device’s own Reactive effect, use one visible layer at full opacity for the entire timeline, a fixed color and all the lights in a supported zone.
+Under **Lighting → Open Studio**, select the keyboard and click a key. If you see only **Backlight**, check the message above the canvas and choose **Check lighting again**. The keyboard must report a recognized layout, matching LED dimensions and custom frame support. **Offline preview** lets you edit individual keys locally while live control is unavailable.
+
+Add **Reactive** and hover over a key on the canvas to preview its fade. Fast, Medium and Slow last 0.5, 1.5 and 2 seconds. For the device’s own Reactive effect, use one visible layer at full opacity for the entire timeline, a fixed color and all the lights in a supported zone.
 
 Individual keys, random colors and layered fades use live frames on compatible keyboards and keypads. While the scene runs, UnSynapsed samples the selected keys without recording text or blocking input. A very short tap between frames can be missed. Windows and macOS combine keyboard state, so the same key on another keyboard can trigger the effect. macOS needs Input Monitoring. Linux uses the selected USB device and needs read access to its keyboard input or a matching local X11 device.
 
@@ -772,6 +776,7 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --test-polling PID` | Windows only. Use the USB ID of the connected mouse, receiver or dock from `--inventory`. Keep the test window active and move in wide, fast circles until it closes. The first second is excluded. The next ten measure reports delivered to Windows. Motion, foreground focus and Smart Polling can affect the result. |
 | `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
+| `UnSynapsed --read-controls 02A7` | Checks actuation, Rapid Trigger and Continuous Rapid Trigger on a wired Huntsman V3 Pro Tenkeyless. The switch checks report counts and availability, without individual settings or profile names. Use `02A6` for the full-size keyboard or `02B0` for the Mini. |
 | `UnSynapsed --read-controls 0067` | Checks both layers of the Naga Trinity’s wheel tilts and sensitivity buttons in slot 1 and the active slot. “Verified pair (fixed mode)” means both requests gave consistent results in both orders, with the same mode byte. The report omits assignments. |
 | `UnSynapsed --inventory` | Lists Razer product IDs, names, controls, interfaces and usages. For unknown or shared IDs, check the reported USB product label and revision before sharing the output. It sends no configuration commands. |
 | `UnSynapsed --status` | Reads the connected USB list, V2 charge and verified V3 dock pairing. No writes. |

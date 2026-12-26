@@ -34,7 +34,15 @@ fn run(ctx: &Context, editor: &mut Editor, events: Vec<Event>, modifiers: Modifi
     crate::ui::offscreen_frame(ctx, input, |ui| {
         let target = Output::Product(619);
         let zones = [(target, vec![(5, "Backlight")])].into();
-        let maps = [(target, (1, true, None))].into();
+        let maps = [(
+            target,
+            StudioMap {
+                id: Some(1),
+                frames: Ok(()),
+                ports: None,
+            },
+        )]
+        .into();
         editor.draw(ui, &zones, &maps, None);
     })
 }
@@ -79,7 +87,19 @@ fn saved_led_selection_warns_only_for_a_different_map_or_unverified_frames() {
         (1, false, Some("individual LED control")),
         (5, false, Some("individual LED control")),
     ] {
-        let maps = [(target, (edition, live, None))].into();
+        let maps = [(
+            target,
+            StudioMap {
+                id: Some(edition),
+                frames: if live {
+                    Ok(())
+                } else {
+                    Err(FrameIssue::NoCustomFrame)
+                },
+                ports: None,
+            },
+        )]
+        .into();
         let mut draw = |events| {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480., 900.))),
@@ -108,6 +128,64 @@ fn saved_led_selection_warns_only_for_a_different_map_or_unverified_frames() {
         assert_eq!(e.canvas.retry_lighting.take(), (!live).then_some(0x026c));
         assert_eq!(e.draft, original);
     }
+}
+
+#[test]
+fn a_new_scene_explains_a_zone_only_connection_and_can_preview_individual_keys() {
+    let target = Output::Product(0x0228);
+    let zones = [(target, vec![(5, "Backlight")])].into();
+    let issue = FrameIssue::NoCustomFrame;
+    let maps = [(
+        target,
+        StudioMap {
+            id: Some(1),
+            frames: Err(issue),
+            ports: None,
+        },
+    )]
+    .into();
+    let ctx = Context::default();
+    let mut e = Editor::default();
+    let draw = |e: &mut Editor, events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1030., 1200.))),
+            events,
+            ..Default::default()
+        };
+        crate::ui::offscreen_frame(&ctx, input, |ui| e.canvas(ui, &zones, &maps, None))
+    };
+    let click = |e: &mut Editor, p| {
+        draw(
+            e,
+            vec![Event::PointerMoved(p), pointer(p, true, Modifiers::NONE)],
+        );
+        draw(e, vec![pointer(p, false, Modifiers::NONE)]);
+    };
+    draw(&mut e, vec![]);
+    let out = draw(&mut e, vec![]);
+    label(&out, &frame_issue(issue));
+    label(&out, "Check lighting again");
+    click(&mut e, label(&out, "W"));
+    assert_eq!(e.draft.layers[0].mask, [5].into());
+    assert!(e.draft.layers[0].pixels.is_none());
+    click(&mut e, label(&out, "Offline preview"));
+    let preview = draw(&mut e, vec![]);
+    label(
+        &preview,
+        "Preview only. Could not verify individual LED control.",
+    );
+    click(&mut e, label(&preview, "W"));
+    assert_eq!(e.canvas.retry_lighting, None);
+    let layer = &e.draft.layers[0];
+    assert_eq!(layer.target, Some(target));
+    let selection = layer.pixels.as_ref().unwrap();
+    assert_eq!(selection.layout, 1);
+    let key = layout::find(0x0228, 1)
+        .unwrap()
+        .visible()
+        .find(|c| c.key == Some(26))
+        .unwrap();
+    assert_eq!(selection.cells, [key.id].into());
 }
 
 #[test]

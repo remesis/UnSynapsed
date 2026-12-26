@@ -13,6 +13,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
+pub(super) struct StudioMap {
+    pub id: Option<u8>,
+    pub frames: Result<(), scenes::FrameIssue>,
+    pub ports: Option<crate::studio::layout::Layout>,
+}
+
 pub(super) fn output_name(output: Output) -> &'static str {
     match output {
         Output::Mouse | Output::Dock => tr(output.name()),
@@ -258,17 +264,21 @@ impl App {
             .and_then(|s| s.preferences.get(&s.selected));
         Some(self.panel(model)?.clone().with_cables(prefs))
     }
-    pub(super) fn studio_map(
-        &self,
-        t: Output,
-    ) -> Option<(u8, bool, Option<crate::studio::layout::Layout>)> {
+    pub(super) fn studio_map(&self, t: Output) -> Option<StudioMap> {
         match t {
             Output::Product(model) => {
                 let panel = self.prepared_panel(model)?;
-                let (id, live) = panel.lighting_map()?;
-                Some((id, live, panel.port_map()))
+                Some(StudioMap {
+                    id: panel.lighting_map().map(|(id, _)| id),
+                    frames: panel.frame_check(),
+                    ports: panel.port_map(),
+                })
             }
-            Output::Mouse | Output::Dock => Some((0, false, None)),
+            Output::Mouse | Output::Dock => Some(StudioMap {
+                id: Some(0),
+                frames: Err(scenes::FrameIssue::ZonesOnly),
+                ports: None,
+            }),
         }
     }
     fn panel(&self, model: u16) -> Option<&Panel> {

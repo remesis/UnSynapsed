@@ -2577,6 +2577,19 @@ impl Session {
     pub fn read(&mut self, pid: u16) -> Result<Readings> {
         self.read_via(pid, &Default::default())
     }
+    /// Finish a CLI read on the same connection, without reopening or
+    /// retaining a writable session for these additional checks.
+    pub fn input_diagnostic(self) -> Option<String> {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(l, _)| onboard::actuation::rapid(l.pid))
+        {
+            let (link, _) = self.0?;
+            return onboard::actuation::summary(link, self.2);
+        }
+        self.button_layer_diagnostic()
+    }
     pub fn cooler_tick(&mut self, stop: bool) -> Result<()> {
         if let Some(SpecialSession::Hanbo(c)) = &mut self.1 {
             if stop { c.stop()? } else { c.tick()? }

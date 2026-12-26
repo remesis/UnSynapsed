@@ -151,6 +151,10 @@ pub struct Inventory {
     // review and confirmation without a USB disconnect.
     receiver: Option<super::gamepad::Peer>,
     pub driver: bool,
+    // A change in the mode reply shape also invalidates a reviewed edit.
+    short_mode: bool,
+    // Preserve a nonstandard directory exactly for the next review check.
+    padded_directory: Option<Vec<u8>>,
 }
 fn read_slot(l: &mut Link, s: Spec) -> Result<u8> {
     let [id] = l.request(s.tx, 5, 0x84, 1, &[])?[..] else {
@@ -181,12 +185,17 @@ pub(super) fn guard(l: &mut Link, before: Option<u8>) -> Result<()> {
     Ok(())
 }
 
-fn ids(data: &[u8], count: u8, limit: u8) -> Result<Vec<u8>> {
+fn ids(data: &[u8], count: u8, limit: u8, padded: bool) -> Result<Vec<u8>> {
     let (&n, rest) = data.split_first().context("Empty profile inventory")?;
     ensure!(
-        (1..=limit).contains(&count) && (n == limit || n == count),
+        (1..=limit).contains(&count)
+            && (n == limit || n == count || (padded && count < n && n < limit)),
         "Unexpected profile count"
     );
+    if padded {
+        ensure!(rest.len() >= usize::from(n), "Short profile list");
+        ensure!(rest.first() == Some(&1), "Unrecognized profile inventory");
+    }
     let (items, tail) = rest
         .split_at_checked(count as usize)
         .context("Short profile list")?;
@@ -201,9 +210,17 @@ fn ids(data: &[u8], count: u8, limit: u8) -> Result<Vec<u8>> {
     );
     Ok(items)
 }
-pub(super) fn occupied(l: &mut Link, s: Spec) -> Result<Vec<u8>> {
+struct Directory {
+    occupied: Vec<u8>,
+    padded: Option<Vec<u8>>,
+}
+
+fn directory(l: &mut Link, s: Spec) -> Result<Directory> {
     if s.slots == 1 {
-        return Ok(vec![1]);
+        return Ok(Directory {
+            occupied: vec![1],
+            padded: None,
+        });
     }
     if !s.controller() {
         ensure!(
@@ -223,7 +240,42 @@ pub(super) fn occupied(l: &mut Link, s: Spec) -> Result<Vec<u8>> {
             "Controller preset list changed"
         );
     }
-    ids(&list, count, s.slots)
+    // Product 653: rzDevice25.getProfileIDList slices 05/81 by its own
+    // length. obmEngineKeyboard.loadProfilesFromDevice iterates the first
+    // 05/80 entries only. A zero count skips enumeration, never implying
+    // an occupied default. For an intermediate span require the entire
+    // list, fixed ID 1 first, zero padding and a matching second snapshot.
+    let v4_pro = (l.pid, s.protocol, s.tx, s.slots) == (0x028d, "rz25", 0, 5)
+        && l.io.paired_receiver().is_none();
+    let padded = v4_pro && list.first().is_some_and(|&n| count < n && n < s.slots);
+    let occupied = ids(&list, count, s.slots, padded).map_err(|error| {
+        if !v4_pro {
+            return error;
+        }
+        // Only include the list header and at most five numeric slot IDs.
+        let head = &list[..list.len().min(usize::from(s.slots) + 1)];
+        anyhow::anyhow!(
+            "{error}\n028D · 05/8A={} · 05/80={count} · 05/81({})={head:?}",
+            s.slots,
+            list.len()
+        )
+    })?;
+    if padded {
+        ensure!(
+            l.request(s.tx, 5, 0x8a, 1, &[])? == [s.slots]
+                && l.request(s.tx, 5, 0x80, 1, &[])? == [count]
+                && l.request(s.tx, 5, 0x81, 80, &[])? == list,
+            "Device profiles changed. Review again"
+        );
+    }
+    Ok(Directory {
+        occupied,
+        padded: padded.then_some(list),
+    })
+}
+
+pub(super) fn occupied(l: &mut Link, s: Spec) -> Result<Vec<u8>> {
+    Ok(directory(l, s)?.occupied)
 }
 
 pub(super) fn controller_slots(l: &mut Link) -> Result<Vec<u8>> {
@@ -233,25 +285,40 @@ pub(super) fn controller_slots(l: &mut Link) -> Result<Vec<u8>> {
 }
 
 pub fn mode(l: &mut Link, s: Spec) -> Result<bool> {
+    profile_mode(l, s).map(|(driver, _)| driver)
+}
+
+fn profile_mode(l: &mut Link, s: Spec) -> Result<(bool, bool)> {
     if s.controller() {
-        return Ok(false);
+        return Ok((false, false));
     }
-    driver_mode(l, s.tx)
+    let (mode, param) = mode_bytes(l, s.tx, ModeRead::Profiles)?;
+    Ok((mode == 3, param.is_none()))
+}
+
+enum ModeRead {
+    Profiles,
+    Inputs,
+    Lighting,
 }
 
 // Synapse 2.5 getDeviceMode (e.g. product 661, rzDevice25) decodes
 // 00:84 as a mode and a separate parameter. Only normal and driver
 // modes are eligible. In particular, 02 is a factory test mode.
-fn mode_bytes(l: &mut Link, tx: u8, lighting: bool) -> Result<(u8, Option<u8>)> {
+fn mode_bytes(l: &mut Link, tx: u8, purpose: ModeRead) -> Result<(u8, Option<u8>)> {
     let data = l.request(tx, 0, 0x84, 2, &[])?;
     // BlackWidow V4 Pro (#20) and V4 Pro 75% (#26) can return the
     // mode alone. Products 653 and 691 compare only jsonData.mode and
     // still send two bytes for SET. The wired and receiver variants of
     // 691 share the same decoder. Keep the reply shape for live checks.
-    // The same short GET occurs on the Huntsman V2 and BlackWidow
-    // Elite. Lighting only observes the reply. Do not extend permission
-    // to switch device mode to additional boards on a one-byte read.
+    // Products 552 (BlackWidow Elite, #30) and 661 (DeathStalker V2,
+    // #16) also compare only mode before sending [0, 0] on their USB
+    // profile route. A short reply doesn't enable local input capture.
+    let lighting = matches!(purpose, ModeRead::Lighting);
     let short = matches!((l.pid, tx), (0x028d | 0x02b3 | 0x02b4, 0))
+        || (matches!(purpose, ModeRead::Profiles)
+            && matches!((l.pid, tx), (0x0228 | 0x0295, 0))
+            && spec(l.pid).is_some_and(|s| s.protocol == "rz25" && s.tx == tx))
         || (lighting
             && PRODUCTS[&l.pid].family == "Keyboard"
             && spec(l.pid).is_some_and(|s| s.tx == tx && matches!(s.protocol, "rz25" | "oled")));
@@ -268,18 +335,18 @@ fn mode_bytes(l: &mut Link, tx: u8, lighting: bool) -> Result<(u8, Option<u8>)> 
         matches!(mode, 0 | 3),
         "Unsupported device mode {mode:02X}. Reconnect the device and refresh."
     );
-    Ok((mode, param))
-}
-
-pub(crate) fn driver_mode(l: &mut Link, tx: u8) -> Result<bool> {
-    let (mode, param) = mode_bytes(l, tx, false)?;
     // Mode changes and restoration only know how to write parameter zero.
-    if let Some(param) = param {
+    if !lighting && let Some(param) = param {
         ensure!(
             param == 0,
             "Unsupported device mode parameter {param:02X}. Reconnect the device and refresh."
         );
     }
+    Ok((mode, param))
+}
+
+pub(crate) fn driver_mode(l: &mut Link, tx: u8) -> Result<bool> {
+    let (mode, _) = mode_bytes(l, tx, ModeRead::Inputs)?;
     Ok(mode == 3)
 }
 
@@ -298,13 +365,13 @@ impl LightingMode {
         );
         Ok(Self {
             pid: l.pid,
-            bytes: mode_bytes(l, s.tx, true)?,
+            bytes: mode_bytes(l, s.tx, ModeRead::Lighting)?,
         })
     }
     pub(super) fn check(&self, l: &mut Link) -> Result<()> {
         let s = supported(l)?;
         ensure!(
-            self.pid == l.pid && self.bytes == mode_bytes(l, s.tx, true)?,
+            self.pid == l.pid && self.bytes == mode_bytes(l, s.tx, ModeRead::Lighting)?,
             "Lighting device mode changed"
         );
         Ok(())
@@ -425,10 +492,11 @@ pub fn inspect(l: &mut Link) -> Result<Inventory> {
     let s = supported(l)?;
     let receiver = super::gamepad::peer(l)?;
     let current = active(l)?;
-    let driver = mode(l, s)?;
+    let (driver, short_mode) = profile_mode(l, s)?;
     let mut slots = BTreeMap::new();
     let mut identities = BTreeMap::new();
-    for id in occupied(l, s)? {
+    let directory = directory(l, s)?;
+    for id in directory.occupied {
         let key = read_key(l, s, id, receiver)?;
         if let Some(identity) = key.identity {
             identities.insert(id, identity);
@@ -456,6 +524,8 @@ pub fn inspect(l: &mut Link) -> Result<Inventory> {
         capacity,
         active: current,
         driver,
+        short_mode,
+        padded_directory: directory.padded,
         slots,
         identities,
         receiver,
@@ -498,7 +568,7 @@ impl Inventory {
         );
         self.recheck(l)?;
         if self.driver {
-            standalone(l, s)?;
+            standalone(l, s, self.short_mode)?;
             self.check(l)?;
         }
         if id != self.active {
@@ -508,7 +578,9 @@ impl Inventory {
         let now = inspect(l)?;
         ensure!(
             !now.driver
+                && now.short_mode == self.short_mode
                 && now.active == id
+                && now.padded_directory == self.padded_directory
                 && now.receiver == self.receiver
                 && now.slots == self.slots
                 && now.identities == self.identities,
@@ -544,6 +616,7 @@ impl Inventory {
         ensure!(
             now.active == self.active
                 && now.driver == self.driver
+                && now.short_mode == self.short_mode
                 && now.slots.get(&id).is_some_and(|v| v == name)
                 && self
                     .slots
@@ -556,13 +629,16 @@ impl Inventory {
     }
 }
 
-fn standalone(l: &mut Link, s: Spec) -> Result<()> {
+fn standalone(l: &mut Link, s: Spec, short: bool) -> Result<()> {
     ensure!(
-        !s.controller() && mode(l, s)?,
+        !s.controller() && profile_mode(l, s)? == (true, short),
         "Device mode changed during review"
     );
     l.request(s.tx, 0, 4, 2, &[0, 0])?;
-    l.confirm(|l| Ok(!mode(l, s)?), "Standalone mode")
+    l.confirm(
+        |l| Ok(profile_mode(l, s)? == (false, short)),
+        "Standalone mode",
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,12 +831,14 @@ impl Review {
         inv.recheck(l)?;
         let s = supported(l)?;
         if inv.driver {
-            standalone(l, s)?;
+            standalone(l, s, inv.short_mode)?;
         }
         let now = inspect(l)?;
         ensure!(
             !now.driver
+                && now.short_mode == inv.short_mode
                 && now.slots == inv.slots
+                && now.padded_directory == inv.padded_directory
                 && now.identities == inv.identities
                 && now.receiver == inv.receiver,
             "Profile inventory changed during storage"
@@ -820,6 +898,8 @@ fn wireless(pid: u16, request: Request) -> Result<Response> {
             active,
             slots,
             driver: false,
+            short_mode: false,
+            padded_directory: None,
             identities: BTreeMap::new(),
             receiver: None,
         })

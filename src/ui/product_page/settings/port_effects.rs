@@ -242,7 +242,7 @@ impl App {
         let target = Output::Product(p.model);
         let map = self
             .studio_map(target)
-            .and_then(|(_, frames, m)| frames.then_some(m).flatten());
+            .and_then(|m| m.frames.ok().and(m.ports));
         let items = zones(p, form, map.as_ref());
         if items.is_empty() {
             caption(ui, tr("Connect a strip or fan to edit effects."));

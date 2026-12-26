@@ -697,6 +697,17 @@ mod tests {
     use crate::i18n::trf;
 
     #[test]
+    fn profile_directory_errors_keep_the_numeric_reply_summary() {
+        Language::Japanese.activate();
+        let report = "028D · 05/8A=5 · 05/80=0 · 05/81(1)=[0]";
+        assert_eq!(
+            notice(format!("Unexpected profile count\n{report}")),
+            format!("{}\n{report}", tr("Unexpected profile count"))
+        );
+        Language::English.activate();
+    }
+
+    #[test]
     fn translate_each_import_line_once_without_changing_user_text() {
         Language::Japanese.activate();
         let report = notice(

@@ -9,10 +9,22 @@ use crate::studio::{
 
 pub(super) const CUSTOM: Value = Value::Effect(8, [0; 3]);
 
+/// A zone can still play quick effects when per-LED playback is unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameIssue {
+    UnknownLayout,
+    ZonesOnly,
+    NoCustomFrame,
+    Unverified,
+    OtherRegions,
+    NotRgb,
+    Dimensions([u8; 2]),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Map {
     pub(super) id: u8,
-    pub(super) frames: bool,
+    pub(super) frames: Result<(), FrameIssue>,
     pub(super) ports: Option<strips::Ports>,
 }
 fn edition(l: &mut Link, model: u16, tx: u8) -> Option<u8> {
@@ -40,35 +52,67 @@ pub(super) fn probe(l: &mut Link, zones: &BTreeMap<u8, Region>) -> Option<Map> {
         .then(|| strips::Ports::read(l).ok())
         .flatten()
         .filter(|p| p.limits(l.pid).is_ok() && p.total() > 0);
-    let frames = geometry.frames
-        && (!external
-            || ports.is_some_and(|p| {
-                (0..6).all(|i| p.physical[i] == 0 || zones.contains_key(&(26 + i as u8)))
-            }))
-        && zones.values().all(|z| z.tx == tx && z.mask & (1 << 8) != 0)
-        && verify(l, tx, zones, geometry).is_ok();
+    let frames = if !geometry.frames {
+        Err(FrameIssue::ZonesOnly)
+    } else if external
+        && !ports.is_some_and(|p| {
+            (0..6).all(|i| p.physical[i] == 0 || zones.contains_key(&(26 + i as u8)))
+        })
+    {
+        Err(FrameIssue::Unverified)
+    } else if zones.values().any(|z| z.tx != tx) {
+        Err(FrameIssue::OtherRegions)
+    } else if zones.values().any(|z| z.mask & (1 << 8) == 0) {
+        Err(FrameIssue::NoCustomFrame)
+    } else {
+        verify(l, tx, zones, geometry)
+    };
     Some(Map { id, frames, ports })
 }
 
-fn verify(l: &mut Link, tx: u8, zones: &BTreeMap<u8, Region>, layout: &Layout) -> Result<()> {
-    let raw = l.request(tx, 15, 0x80, 80, &[])?;
-    let raw = crate::catalog::region_records(&raw)?;
-    ensure!(
-        !zones.is_empty() && raw.len() == zones.len() * 5,
-        "Other lighting regions are present"
-    );
+fn verify(
+    l: &mut Link,
+    tx: u8,
+    zones: &BTreeMap<u8, Region>,
+    layout: &Layout,
+) -> Result<(), FrameIssue> {
+    let raw = l
+        .request(tx, 15, 0x80, 80, &[])
+        .map_err(|_| FrameIssue::Unverified)?;
+    let raw = crate::catalog::region_records(&raw).map_err(|_| FrameIssue::Unverified)?;
+    if zones.is_empty() || raw.len() != zones.len() * 5 {
+        return Err(FrameIssue::OtherRegions);
+    }
     let mut seen = std::collections::BTreeSet::new();
     for r in raw.chunks_exact(5) {
         let id = r[0];
-        ensure!(
-            seen.insert(id) && zones.contains_key(&id) && r[2] == 3,
-            "RGB region inventory changed"
-        );
-        if zones.len() == 1 && r[3] != 0 && r[4] != 0 {
-            ensure!(
-                r[3..5] == [layout.cols, layout.rows],
-                "Unexpected lighting dimensions"
-            );
+        if !seen.insert(id) || !zones.contains_key(&id) {
+            return Err(FrameIssue::OtherRegions);
+        }
+        if r[2] != 3 {
+            return Err(FrameIssue::NotRgb);
+        }
+        if zones.len() == 1 {
+            // The 029F capture reports the keyboard as rows then columns.
+            // Compare against the selected edition's DeviceMaxRow/Col,
+            // never its visual bounds. For example, 0228 draws seven rows
+            // but sends six. Neither reply order changes LED addresses.
+            let keyboard = id == 5 && PRODUCTS[&l.pid].family == "Keyboard" && layout.rows > 1;
+            let dimensions = [r[3], r[4]];
+            if (keyboard || !dimensions.contains(&0))
+                && dimensions != [layout.cols, layout.rows]
+                && !(keyboard && dimensions == [layout.rows, layout.cols])
+            {
+                return Err(FrameIssue::Dimensions(dimensions));
+            }
+            if keyboard {
+                // A running stream reuses the original quick-effect mask.
+                // Check its live custom-frame claim again on each refresh.
+                let live = effect_control(l, tx, id).map_err(|_| FrameIssue::Unverified)?;
+                if live != zones[&id].color() {
+                    return Err(FrameIssue::Unverified);
+                }
+            }
         }
     }
     Ok(())
@@ -238,7 +282,7 @@ impl Stream {
                 probe(l, &regions)
                     == Some(Map {
                         id: self.id,
-                        frames: true,
+                        frames: Ok(()),
                         ports: self.ports.as_ref().map(|(p, _)| *p)
                     }),
                 "Lighting layout changed"

@@ -65,6 +65,8 @@ struct TestState {
     data: RefCell<BTreeMap<(u8, u8), Vec<u8>>>,
     slot: Cell<u8>,
     writes: RefCell<Vec<Vec<u8>>>,
+    queries: RefCell<Vec<u8>>,
+    switch_during: Cell<u8>,
     corrupt: Cell<bool>,
     lost: Cell<u8>,
 }
@@ -165,7 +167,12 @@ impl Transport for Board {
             }
             _ => panic!("unexpected request {:?}", &q[1..11]),
         }
-        if !get {
+        if get {
+            state.queries.borrow_mut().push(q[7]);
+            if state.switch_during.get() == q[7] {
+                state.slot.set(2);
+            }
+        } else {
             state.writes.borrow_mut().push(q[7..8 + n].to_vec());
         }
         self.reply[88] = self.reply[2..88].iter().fold(0, |a, b| a ^ b);
@@ -249,6 +256,56 @@ fn delta() -> Tuning {
         ..Default::default()
     }
 }
+#[test]
+fn wired_keyboard_diagnostics_check_all_switch_batches_and_only_publish_counts() {
+    let mut checked = 0;
+    for (pid, count) in BOARDS {
+        let (link, s) = board(pid);
+        let session = crate::catalog::Session(Some((link, vec![])), None, Some(1));
+        let summary = session.input_diagnostic();
+        if !rapid(pid) || pid == 0x02eb {
+            assert!(summary.is_none() && s.queries.borrow().is_empty());
+            continue;
+        }
+        checked += 1;
+        assert_eq!(
+            summary.unwrap(),
+            format!(
+                "Actuation 02/99  {count} switches verified\nRapid Trigger 02/9A  {count} switches verified\nContinuous Rapid Trigger 02/A0  verified"
+            )
+        );
+        let mut expected = vec![0x84];
+        expected.extend(std::iter::repeat_n(0x99, count.div_ceil(15)));
+        expected.push(0x84);
+        expected.extend(std::iter::repeat_n(0x9a, count.div_ceil(13)));
+        expected.extend([0x84, 0xa0, 0x84]);
+        assert_eq!(*s.queries.borrow(), expected);
+        assert!(s.writes.borrow().is_empty());
+    }
+    assert_eq!(checked, 12);
+    let (receiver, s) = board(0x02f5);
+    assert!(summary(receiver, Some(1)).is_none());
+    assert!(s.queries.borrow().is_empty() && s.writes.borrow().is_empty());
+}
+
+#[test]
+fn huntsman_tkl_diagnostic_rejects_stale_slots_and_invalid_switch_replies() {
+    let (link, s) = board(0x02a7);
+    s.switch_during.set(0x99);
+    let info = summary(link, Some(1)).unwrap();
+    assert!(info.contains("Active profile changed") && !info.contains("verified"));
+    assert!(!s.queries.borrow().contains(&0x9a));
+    assert!(s.writes.borrow().is_empty());
+    let (link, s) = board(0x02a7);
+    s.corrupt.set(true);
+    s.lost.set(0xa0);
+    assert_eq!(
+        summary(link, Some(1)).unwrap(),
+        "Actuation 02/99  unavailable\nRapid Trigger 02/9A  unavailable\nContinuous Rapid Trigger 02/A0  unavailable"
+    );
+    assert!(s.writes.borrow().is_empty());
+}
+
 #[test]
 fn selected_keys_split_at_packet_limit_with_independent_up_and_down() -> Result<()> {
     let (mut link, s) = device();

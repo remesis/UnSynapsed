@@ -224,7 +224,7 @@ fn main() -> eframe::Result {
                         v.map(|n| n.display()).unwrap_or_else(|e| e)
                     );
                 }
-                if let Some(summary) = session.button_layer_diagnostic() {
+                if let Some(summary) = session.input_diagnostic() {
                     println!("{summary}");
                 }
                 anyhow::ensure!(read > 0, "No controls returned valid values");

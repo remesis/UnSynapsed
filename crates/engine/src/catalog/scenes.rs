@@ -7,6 +7,7 @@ mod cooler;
 pub mod dock;
 mod game;
 mod matrix;
+pub use matrix::FrameIssue;
 pub(super) mod nommo;
 mod port;
 mod profile;
@@ -175,7 +176,10 @@ impl Panel {
             .ok()
     }
     pub fn lighting_map(&self) -> Option<(u8, bool)> {
-        self.map.as_ref().map(|m| (m.id, m.frames))
+        self.map.as_ref().map(|m| (m.id, m.frames.is_ok()))
+    }
+    pub fn frame_check(&self) -> Result<(), FrameIssue> {
+        self.map.as_ref().ok_or(FrameIssue::UnknownLayout)?.frames
     }
     pub fn labels(&self) -> impl Iterator<Item = (u8, &'static str)> + '_ {
         self.zones.values().map(|r| {
