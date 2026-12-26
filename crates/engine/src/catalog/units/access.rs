@@ -34,11 +34,38 @@ pub fn commands(pid: u16) -> Option<String> {
     Some(setup(pid, interface(pid)?, false))
 }
 
-/// A hidraw rule cannot help when Linux declined to create a node.
-/// Require the actual USB layout before offering the wider permission.
-pub fn direct_check(unit: super::Unit) -> Option<impl FnOnce() -> Option<String>> {
-    let check = super::feature::check_usb(unit)?;
-    Some(move || check().then(|| direct_rule(unit.pid)))
+#[derive(Clone)]
+pub enum Permission {
+    WholeUsb(String),
+    DpiButtons(String),
+}
+
+/// Check the actual USB layout off the UI thread before offering any
+/// additional permission. Never replace the mouse's normal control rule.
+pub fn permission_check(unit: super::Unit) -> Option<impl FnOnce() -> Option<Permission>> {
+    let direct = super::feature::check_usb(unit);
+    let buttons = crate::catalog::onboard::local::dpi::permission_check(unit);
+    if direct.is_none() && buttons.is_none() {
+        return None;
+    }
+    Some(move || {
+        if direct.is_some_and(|check| check()) {
+            Some(Permission::WholeUsb(direct_rule(unit.pid)))
+        } else if buttons.is_some_and(|check| check()) {
+            Some(Permission::DpiButtons(dpi_rule(unit.pid)))
+        } else {
+            None
+        }
+    })
+}
+
+// The HID driver, USB interface and physical device are three separate
+// parents. Do not give desktop apps access to an ordinary keyboard or to
+// reports converted to keystrokes by the razermouse driver.
+fn dpi_rule(pid: u16) -> String {
+    format!(
+        r#"printf '%s\n' 'ACTION=="add|change", SUBSYSTEM=="hidraw", DRIVERS=="hid-generic", ENV{{.UNSYNAPSED_DPI_{pid:04X}}}="1"' 'SUBSYSTEM=="hidraw", ENV{{.UNSYNAPSED_DPI_{pid:04X}}}=="1", SUBSYSTEMS=="usb", ATTRS{{bInterfaceClass}}=="03", ATTRS{{bInterfaceSubClass}}=="00", ATTRS{{bInterfaceProtocol}}=="01", ATTRS{{bInterfaceNumber}}=="01", ENV{{.UNSYNAPSED_DPI_{pid:04X}}}="2"' 'SUBSYSTEM=="hidraw", ENV{{.UNSYNAPSED_DPI_{pid:04X}}}=="2", ATTRS{{idVendor}}=="1532", ATTRS{{idProduct}}=="{pid:04x}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-unsynapsed-{pid:04x}-dpi.rules && sudo udevadm control --reload"#
+    )
 }
 
 fn direct_rule(pid: u16) -> String {
@@ -104,6 +131,32 @@ pub(super) fn explain(d: &DeviceInfo, e: HidError) -> anyhow::Error {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn dpi_rules_are_separate_from_the_normal_mouse_control_grant() {
+        for pid in [0x0046, 0x005c] {
+            let normal = commands(pid).unwrap();
+            assert!(normal.contains(r#"ATTRS{bInterfaceNumber}=="00""#));
+            assert!(!normal.contains(r#"ATTRS{bInterfaceNumber}=="01""#));
+            assert!(!normal.contains("-dpi"));
+            let input = dpi_rule(pid);
+            for required in [
+                r#"DRIVERS=="hid-generic""#,
+                r#"ATTRS{bInterfaceNumber}=="01""#,
+                r#"ATTRS{bInterfaceClass}=="03""#,
+                r#"ATTRS{bInterfaceSubClass}=="00""#,
+                r#"ATTRS{bInterfaceProtocol}=="01""#,
+                r#"ATTRS{idVendor}=="1532""#,
+            ] {
+                assert!(input.contains(required));
+            }
+            assert!(input.contains(&format!(r#"ATTRS{{idProduct}}=="{pid:04x}""#)));
+            assert!(input.contains(&format!("70-unsynapsed-{pid:04x}-dpi.rules")));
+            assert_eq!(input.matches(r#"SUBSYSTEM=="hidraw""#).count(), 3);
+            assert_eq!(input.matches(r#"TAG+="uaccess""#).count(), 1);
+            assert!(!input.contains("MODE=") && !input.contains("evdev"));
+        }
+    }
 
     #[test]
     fn direct_rule_only_grants_active_users_one_keyboard_model() {

@@ -776,6 +776,10 @@ Unplug and reconnect the USB device, then start UnSynapsed as your normal user. 
 
 If **Check receiver** works but scanning fails with a permission error, expand **Pairing permissions** under that receiver and repeat the steps with its separate command. Discovery uses interface 1, which can also carry keystrokes and mouse input. Only allow this on a trusted computer. After pairing you can remove just the extra `70-unsynapsed-XXXX-pairing.rules` file from `/etc/udev/rules.d/`, reload udev and reconnect. Ordinary settings use the original rule. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) show both interfaces for each supported receiver.
 
+On the **DeathAdder Elite** (005C) and **Mamba TE** (0046), the DPI buttons use USB interface 1. Normal mouse settings use interface 0. If Linux denies access to the buttons, expand **DPI button access** under the mouse in **Settings → General → Linux device permissions**. The extra command appears only for a matching button report on the standard Linux HID driver. It lets apps in your desktop session read keyboard input from this mouse model too. Use it only on a trusted computer. Reconnect the mouse and choose **Retry playback**. To revoke that permission, remove just the matching `70-unsynapsed-005c-dpi.rules` or `70-unsynapsed-0046-dpi.rules` file from `/etc/udev/rules.d/`, reload udev and reconnect the mouse.
+
+If Local playback reports **OpenRazer**, its [mouse driver](https://github.com/openrazer/openrazer/blob/master/driver/razermouse_driver.c#L6475-L6514) converts the DPI buttons to F13 and F14 before the reports reach UnSynapsed. Extra permissions won’t restore the original signals. UnSynapsed leaves the driver and normal keyboard input alone.
+
 Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use.
 
 #### USB audio permissions

@@ -291,8 +291,14 @@ impl Listener {
         };
         #[cfg(target_os = "macos")]
         let devices = Device::open(pid, |desc| report_ids(accepts(desc)))?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         let devices = open(pid, accepts)?;
+        #[cfg(target_os = "linux")]
+        let devices = if wanted == SPECIAL && reports::legacy_mouse(pid) {
+            super::dpi::open(pid)?
+        } else {
+            open(pid, accepts)?
+        };
         let mut sources = Vec::new();
         let mut seen = 0;
         for (device, desc) in devices {

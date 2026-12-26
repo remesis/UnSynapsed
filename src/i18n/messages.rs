@@ -1420,6 +1420,28 @@ mod tests {
     }
 
     #[test]
+    fn linux_dpi_reports_explain_the_driver_or_the_separate_permission() {
+        let driver = "OpenRazer converts the DPI buttons to function keys. Local playback needs the original button reports.";
+        let denied = "Linux denied access to the DPI buttons. Open Settings > General > Linux device permissions and expand DPI button access.";
+        let other =
+            "Linux denied access to this mouse’s button reports. Check USB input permissions.";
+        for &language in Language::ALL {
+            language.activate();
+            for message in [driver, denied, other] {
+                let shown = notice(message);
+                assert_eq!(shown, tr(message));
+                if language != Language::English {
+                    assert_ne!(shown, message);
+                }
+            }
+            assert!(notice(driver).contains("OpenRazer"));
+            assert!(notice(denied).contains(tr("Linux device permissions")));
+            assert!(notice(denied).contains(tr("DPI button access")));
+        }
+        Language::English.activate();
+    }
+
+    #[test]
     fn linux_permissions_keep_usb_identifiers_and_the_optional_rules_path() {
         Language::French.activate();
         let warning = "Linux denied access to USB 1532:05A0 interface 3. Open Settings > General > Linux device permissions for setup instructions.";

@@ -28,8 +28,14 @@ pub fn special_input_diagnostic(pid: u16) -> Option<String> {
     let Ok(desc) = result else {
         return Some(unavailable());
     };
+    #[cfg(target_os = "linux")]
+    let warning = super::dpi::warning(unit);
     if desc.is_empty() || units::unique_usb(pid).ok() != Some(unit) {
         return Some(unavailable());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(reason) = warning {
+        return Some(format!("{} · {reason}", summary(pid, &desc)));
     }
     Some(summary(pid, &desc))
 }

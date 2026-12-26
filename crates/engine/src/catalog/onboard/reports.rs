@@ -94,7 +94,7 @@ pub(crate) fn accepts_descriptor(desc: &[u8]) -> bool {
 /// Only the explicitly mapped Razer buttons on these two models use it.
 pub(super) struct MouseKeys(usize);
 
-fn legacy_mouse(pid: u16) -> bool {
+pub(super) fn legacy_mouse(pid: u16) -> bool {
     matches!(pid, 0x0046 | 0x005c)
 }
 

@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod diagnostic;
+#[cfg(target_os = "linux")]
+pub(crate) mod dpi;
 mod listener;
 pub use diagnostic::special_input_diagnostic;
 mod maps;
