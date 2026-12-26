@@ -92,11 +92,6 @@ impl Edges {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum End {
-    Layout,
-    Lost,
-}
 pub(crate) struct Owner {
     shutdown: mpsc::Sender<()>,
     join: Option<thread::JoinHandle<()>>,
@@ -313,11 +308,11 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(!registry.keep_x11());
+        assert!(!registry.keep_listener());
         assert!(!registry.registered(key));
         assert!(registry.poll_press().is_none());
         registry.owner.as_mut().unwrap().ended = Arc::new(OnceLock::from(End::Lost));
-        assert!(registry.keep_x11());
+        assert!(registry.keep_listener());
         assert!(registry.owner.is_none() && registry.input.is_none());
         assert!(!registry.registered(key));
         assert!(registry.errors[&key].contains("reconnect"));

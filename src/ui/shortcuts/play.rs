@@ -82,9 +82,9 @@ impl Queue {
 
 impl State {
     fn trigger_available(&self, key: Chord) -> bool {
-        // A lost X11 listener can leave the saved link enabled but unable
+        // A lost listener can leave the saved link enabled but unable
         // to stop an active toggle. Do not continue or advance its queue.
-        !cfg!(target_os = "linux") || self.registry.registered(key)
+        !cfg!(any(windows, target_os = "linux")) || self.registry.registered(key)
     }
 
     // A new attempt must be distinguishable from an earlier successful
@@ -119,7 +119,7 @@ impl State {
         if let Some(mut session) = self.button6.take()
             && let Err(error) = session.stop()
         {
-            self.stop_error.get_or_insert_with(|| error.to_string());
+            self.playback_failed(error);
         }
     }
     pub(super) fn cancel_playback(&mut self) {
@@ -139,13 +139,63 @@ impl State {
             };
         }
         if let Err(error) = result {
-            self.stop_error.get_or_insert_with(|| error.to_string());
+            self.playback_failed(error);
         }
         self.queue.0.clear();
+    }
+
+    pub(super) fn playback_failed(&mut self, error: impl ToString) {
+        self.stop_error.get_or_insert_with(|| error.to_string());
+    }
+
+    fn worker_progress(
+        &mut self,
+        assignment: Option<(Chord, [u8; 32], Playback)>,
+        result: anyhow::Result<playback::Progress>,
+    ) -> Option<playback::Progress> {
+        if let Some((key, revision, method)) = assignment {
+            self.last_macro = Some(Report {
+                key,
+                revision,
+                method,
+                kind: match &result {
+                    Ok(playback::Progress::Playing) => ResultKind::Active,
+                    Ok(playback::Progress::Done) => ResultKind::Finished,
+                    Ok(playback::Progress::Interrupted) => ResultKind::Stopped,
+                    Err(_) => ResultKind::Failed,
+                },
+            });
+        }
+        match result {
+            Ok(progress) => Some(progress),
+            Err(error) => {
+                self.playback_failed(error);
+                None
+            }
+        }
     }
 }
 
 impl App {
+    // A worker can fail before cancellation gets to join it. Treat that
+    // just like a failed stop, including failed releases. A second press
+    // must not replace the failed result or start another desktop action.
+    pub(super) fn halt_on_failure(&mut self) -> bool {
+        if self.shortcuts.stop_error.is_none() {
+            return false;
+        }
+        self.shortcuts.revoke_launches();
+        self.shortcuts.cancel_playback();
+        // Drain only existing listeners. Recovery must never open a device.
+        self.shortcuts.speaker_watch.discard_pending();
+        self.shortcuts.stand.discard_pending();
+        self.shortcuts.discard_pending();
+        if let Some(error) = self.shortcuts.stop_error.take() {
+            self.info(error);
+        }
+        true
+    }
+
     pub(super) fn play_link(&mut self, request: Request, expected: Option<&Target>) {
         if let Some(active) = &self.shortcuts.playing {
             // The foreground may already have returned to the previous
@@ -213,7 +263,7 @@ impl App {
             Err(e) => {
                 self.shortcuts.cancel_playback();
                 report.kind = ResultKind::Failed;
-                self.info(e.to_string());
+                self.shortcuts.playback_failed(e);
             }
         }
         self.shortcuts.report_attempt(report);
@@ -233,13 +283,11 @@ impl App {
             self.shortcuts.cancel_button6();
             return;
         }
-        match session.tick() {
-            Ok(playback::Progress::Playing) => {
-                self.shortcuts.button6 = Some(session);
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
-            Ok(playback::Progress::Done | playback::Progress::Interrupted) => {}
-            Err(e) => self.info(e.to_string()),
+        if let Some(playback::Progress::Playing) =
+            self.shortcuts.worker_progress(None, session.tick())
+        {
+            self.shortcuts.button6 = Some(session);
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
     pub(super) fn poll_shortcut_playback(&mut self, ctx: &Context) {
@@ -280,36 +328,25 @@ impl App {
             self.shortcuts.playing = Some(s);
             return;
         }
-        let progress = s.tick();
-        if s.combined.is_none()
-            && let Some(key) = s.trigger
-        {
-            self.shortcuts.last_macro = Some(Report {
-                key,
-                revision: s.revision,
-                method: s.method,
-                kind: match &progress {
-                    Ok(playback::Progress::Playing) => ResultKind::Active,
-                    Ok(playback::Progress::Done) => ResultKind::Finished,
-                    Ok(playback::Progress::Interrupted) => ResultKind::Stopped,
-                    Err(_) => ResultKind::Failed,
-                },
-            });
-        }
+        let assignment = s
+            .trigger
+            .filter(|_| s.combined.is_none())
+            .map(|key| (key, s.revision, s.method));
+        let Some(progress) = self.shortcuts.worker_progress(assignment, s.tick()) else {
+            return;
+        };
         match progress {
-            Ok(playback::Progress::Playing) => {
+            playback::Progress::Playing => {
                 self.shortcuts.playing = Some(s);
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
-            Ok(playback::Progress::Done) => {
+            playback::Progress::Done => {
                 // Starting a worker doesn't mean it delivered the step. An
                 // interruption must leave the sequence on the unfinished part.
-                if s.combined.is_none()
-                    && let Some(key) = s.trigger
-                {
+                if let Some((key, revision, _)) = assignment {
                     self.shortcuts
                         .sequences
-                        .insert(key, (s.revision, s.next_command()));
+                        .insert(key, (revision, s.next_command()));
                 }
                 if !self.shortcuts.queue.0.is_empty() {
                     let links = self.global_links().to_vec();
@@ -318,11 +355,7 @@ impl App {
                     }
                 }
             }
-            Ok(playback::Progress::Interrupted) => self.shortcuts.cancel_playback(),
-            Err(e) => {
-                self.shortcuts.cancel_playback();
-                self.info(e.to_string());
-            }
+            playback::Progress::Interrupted => self.shortcuts.cancel_playback(),
         }
     }
 }
@@ -330,6 +363,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn an_enabled_link_alone_cannot_keep_a_lost_trigger_active() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let request = Request {
+            key,
+            name: "tap".into(),
+            revision: [1; 32],
+            method: Playback::Queue,
+        };
+        let links = [Link {
+            enabled: true,
+            chord: key,
+            action: Destination::Macro {
+                name: request.name.clone(),
+                revision: request.revision,
+                method: request.method,
+            },
+        }];
+        let mut state = State::default();
+        state.registry.errors.insert(key, "Listener stopped".into());
+        assert!(request.armed(&links));
+        assert!(!state.trigger_available(key));
+    }
+
     #[test]
     fn order_repeated_taps_and_cancel_on_edit_or_expiry() {
         let mut q = Queue::default();
@@ -364,6 +425,149 @@ mod tests {
         assert!(!q.push(now, entry(105)));
         assert!(q.pop(now + Duration::from_secs(120), &links).is_none() && q.0.is_empty());
     }
+    #[test]
+    fn an_interrupted_press_discards_appended_requests_without_advancing() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let mut state = State::default();
+        state.sequences.insert(key, ([1; 32], 3));
+        state.report_attempt(Report {
+            key,
+            revision: [1; 32],
+            method: Playback::Once,
+            kind: ResultKind::Active,
+        });
+        for usage in [105, 106] {
+            assert!(state.queue.push(
+                Instant::now(),
+                Request {
+                    key: Chord { usage, mods: 0 },
+                    name: "next".into(),
+                    revision: [usage; 32],
+                    method: Playback::Queue,
+                }
+            ));
+        }
+        state.cancel_playback();
+        assert!(state.queue.0.is_empty());
+        assert_eq!(state.sequences[&key], ([1; 32], 3));
+        assert_eq!(state.macro_attempt, 1);
+        assert_eq!(state.last_macro.unwrap().kind, ResultKind::Stopped);
+    }
+
+    #[test]
+    fn worker_failure_keeps_the_first_error_and_discards_overlapping_requests() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let other = Chord {
+            usage: 105,
+            mods: 0,
+        };
+        let revision = [1; 32];
+        app.shortcuts.sequences.insert(key, (revision, 2));
+        app.shortcuts.report_attempt(Report {
+            key,
+            revision,
+            method: Playback::Once,
+            kind: ResultKind::Active,
+        });
+        assert!(app.shortcuts.queue.push(
+            Instant::now(),
+            Request {
+                key: other,
+                name: "queued".into(),
+                revision: [2; 32],
+                method: Playback::Queue,
+            }
+        ));
+        app.shortcuts.waiting.push_back(Waiting {
+            at: Instant::now(),
+            link: Link {
+                chord: Chord {
+                    usage: 106,
+                    mods: 0,
+                },
+                enabled: true,
+                action: Destination::Cycle {
+                    model: 0xcc,
+                    backward: false,
+                },
+            },
+            targets: Targets::capture(&app),
+        });
+        app.shortcuts.levels.running = true;
+        let failed = Err(anyhow::anyhow!("Macro release failed"));
+        assert!(
+            app.shortcuts
+                .worker_progress(Some((key, revision, Playback::Once)), failed)
+                .is_none()
+        );
+        // A second failure from a separate button has no macro assignment.
+        assert!(
+            app.shortcuts
+                .worker_progress(None, Err(anyhow::anyhow!("Button release failed")))
+                .is_none()
+        );
+        app.poll_shortcuts(&ctx);
+        assert_eq!(app.desk.message.as_deref(), Some("Macro release failed"));
+        assert_eq!(
+            app.shortcuts.last_macro.as_ref().unwrap().kind,
+            ResultKind::Failed
+        );
+        assert_eq!(app.shortcuts.macro_attempt, 1);
+        assert_eq!(app.shortcuts.sequences[&key], (revision, 2));
+        assert!(app.shortcuts.queue.0.is_empty() && app.shortcuts.waiting.is_empty());
+        assert!(app.shortcuts.levels.running);
+        assert!(!app.halt_on_failure());
+        // Only a later attempt can replace the failed report.
+        app.shortcuts.stop_for_press(other, [2; 32], Playback::Once);
+        assert_eq!(app.shortcuts.macro_attempt, 2);
+        assert_eq!(app.shortcuts.last_macro.as_ref().unwrap().key, other);
+    }
+
+    #[test]
+    fn a_button_release_failure_stops_an_active_queue_before_its_next_step() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        app.shortcuts.report_attempt(Report {
+            key,
+            revision: [1; 32],
+            method: Playback::Queue,
+            kind: ResultKind::Active,
+        });
+        assert!(app.shortcuts.queue.push(
+            Instant::now(),
+            Request {
+                key,
+                name: "next".into(),
+                revision: [1; 32],
+                method: Playback::Queue,
+            }
+        ));
+        assert!(
+            app.shortcuts
+                .worker_progress(None, Err(anyhow::anyhow!("Button release failed")))
+                .is_none()
+        );
+        app.poll_shortcuts(&ctx);
+        assert_eq!(app.desk.message.as_deref(), Some("Button release failed"));
+        assert_eq!(
+            app.shortcuts.last_macro.as_ref().unwrap().kind,
+            ResultKind::Stopped
+        );
+        assert!(app.shortcuts.queue.0.is_empty() && app.shortcuts.sequences.is_empty());
+    }
+
     #[test]
     fn a_second_press_cannot_hide_a_stop_or_release_failure() {
         let a = Chord {

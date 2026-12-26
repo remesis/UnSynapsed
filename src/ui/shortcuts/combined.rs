@@ -50,7 +50,7 @@ impl App {
         };
         match start() {
             Ok(s) => self.shortcuts.playing = Some(s),
-            Err(e) => self.info(format!("{e:#}")),
+            Err(e) => self.shortcuts.playback_failed(format!("{e:#}")),
         }
     }
     pub(in crate::ui) fn pending_combo(

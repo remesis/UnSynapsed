@@ -556,6 +556,34 @@ fn tracks_release(program: &Program) -> bool {
     }
 }
 
+// None while still running. Only a completed action can advance a queue.
+fn playback_tick<S: Sink>(
+    player: &mut Player<S>,
+    program: &Program,
+    down: &mut bool,
+    pressed: impl FnOnce() -> Result<bool>,
+    desktop: impl FnMut(&Step) -> Result<()>,
+) -> Result<Option<bool>> {
+    if *down && !pressed()? {
+        // Releasing an ordinary hold finishes and resets its voice. Capture
+        // the result first, including any completed earlier iterations.
+        let dispatched = player.voices[0].dispatched;
+        player.event(0, program, false)?;
+        *down = false;
+        if matches!(program, Program::Macro(ActionKind::MacroHeld, _, _)) {
+            return Ok(Some(dispatched));
+        }
+    }
+    // A tap can still execute an immediate chord or release action. A
+    // cancelled staggered chord resets the voice. Skipping the sole Hold
+    // phase can also leave a completed timeline with no output.
+    player.tick_with(0, program, Instant::now(), desktop)?;
+    let v = &player.voices[0];
+    let waiting =
+        *down && (v.phase == Some(MacroPart::Hold) || matches!(program, Program::Direct(_)));
+    Ok((!v.running && !waiting).then_some(v.dispatched))
+}
+
 fn play(
     program: Program,
     target: Target,
@@ -598,23 +626,8 @@ fn play(
             if !active() {
                 return Ok(false);
             }
-            if down
-                && !match trigger {
-                    Some(chord) => target.pressed(chord)?,
-                    None => false,
-                }
-            {
-                let missed_hold = matches!(program, Program::Macro(ActionKind::MacroHeld, _, _))
-                    && player.voices[0].index == 0
-                    && player.voices[0].due.is_none();
-                player.event(0, &program, false)?;
-                if missed_hold {
-                    // Never synthesize a late press or report a successful run.
-                    return Ok(false);
-                }
-                down = false;
-            }
-            player.tick_with(0, &program, Instant::now(), |s| {
+            let pressed = || trigger.map_or(Ok(false), |chord| target.pressed(chord));
+            let result = playback_tick(player, &program, &mut down, pressed, |s| {
                 guard::check(active)?;
                 match s {
                     Step::Text(v) => match &target {
@@ -629,24 +642,22 @@ fn play(
                     _ => bail!("Unsupported desktop action"),
                 }
             })?;
-            let v = &player.voices[0];
-            if !v.running
-                && (!down
-                    || (v.phase != Some(MacroPart::Hold) && !matches!(program, Program::Direct(_))))
-            {
+            if let Some(dispatched) = result {
                 // A final action can itself change focus. Never advance a queue
                 // after an interruption that arrived during the last dispatch.
-                return Ok(active());
+                return Ok(dispatched && active());
             }
             let idle = if matches!(program, Program::Direct(_)) {
                 4
             } else {
                 1
             };
-            let wait = v.due.map_or(Duration::from_millis(idle), |d| {
-                d.saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(4))
-            });
+            let wait = player.voices[0]
+                .due
+                .map_or(Duration::from_millis(idle), |d| {
+                    d.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(4))
+                });
             if !matches!(
                 cancel.recv_timeout(wait),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)

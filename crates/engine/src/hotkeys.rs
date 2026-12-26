@@ -134,6 +134,14 @@ impl Events {
 }
 type Errors = BTreeMap<Chord, String>;
 
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum End {
+    #[cfg(target_os = "linux")]
+    Layout,
+    Lost,
+}
+
 // A reviewed desktop mouse action needs all modifier combinations of exactly
 // one extended function key. Other shortcuts always match their exact chord.
 fn base_chord(key: Chord, mouse: &BTreeSet<Chord>) -> Chord {
@@ -163,8 +171,10 @@ pub struct Registry {
     requested: BTreeSet<Chord>,
     mouse: BTreeSet<Chord>,
     input: Option<mpsc::Receiver<Press>>,
+    discarded_through: Option<Instant>,
     pub errors: Errors,
 }
+const PRESS_CAPACITY: usize = 16;
 pub const TRIGGER_LIFETIME: Duration = Duration::from_millis(250);
 impl Registry {
     #[cfg(target_os = "linux")]
@@ -179,7 +189,7 @@ impl Registry {
         self.portal = None;
         self.input = None;
         if !keys.is_empty() {
-            let (tx, rx) = mpsc::sync_channel(16);
+            let (tx, rx) = mpsc::sync_channel(PRESS_CAPACITY);
             self.portal = Some(wayland::Listener::start(
                 keys,
                 Events {
@@ -233,11 +243,11 @@ impl Registry {
             return;
         }
         if self.requested == keys && self.mouse == mouse {
-            #[cfg(target_os = "linux")]
-            if self.keep_x11() {
+            #[cfg(any(windows, target_os = "linux"))]
+            if self.keep_listener() {
                 return;
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
             return;
         }
         self.owner = None;
@@ -250,7 +260,7 @@ impl Registry {
             if keys.is_empty() {
                 return;
             }
-            let (tx, rx) = mpsc::sync_channel(16);
+            let (tx, rx) = mpsc::sync_channel(PRESS_CAPACITY);
             let (owner, errors) = match platform::Owner::new(
                 keys,
                 Events {
@@ -285,13 +295,14 @@ impl Registry {
             }
         }
     }
-    #[cfg(target_os = "linux")]
-    fn keep_x11(&mut self) -> bool {
-        match self.owner.as_ref().and_then(linux::Owner::ended) {
+    #[cfg(any(windows, target_os = "linux"))]
+    fn keep_listener(&mut self) -> bool {
+        match self.owner.as_ref().and_then(platform::Owner::ended) {
             None => true,
             // Rebuild the exact passive grabs after a lock mapping change.
-            Some(linux::End::Layout) => false,
-            Some(linux::End::Lost) => {
+            #[cfg(target_os = "linux")]
+            Some(End::Layout) => false,
+            Some(End::Lost) => {
                 // Fail closed, discard queued presses and wait for explicit
                 // re-enablement instead of retrying a dead connection each frame.
                 self.owner = None;
@@ -309,9 +320,22 @@ impl Registry {
     pub fn poll(&mut self) -> Option<Chord> {
         self.poll_press().map(|press| press.key)
     }
+    /// Free the queue without resetting registrations or portal approvals.
+    /// A listener may still be resolving a press's original window.
+    pub fn discard_pending(&mut self) {
+        if let Some(input) = &self.input {
+            for _ in input.try_iter().take(PRESS_CAPACITY) {}
+        }
+        self.discarded_through = Some(Instant::now());
+    }
     pub fn registered(&self, key: Chord) -> bool {
-        #[cfg(target_os = "linux")]
-        if self.owner.as_ref().and_then(linux::Owner::ended).is_some() {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self
+            .owner
+            .as_ref()
+            .and_then(platform::Owner::ended)
+            .is_some()
+        {
             return false;
         }
         self.requested.contains(&key) && !self.errors.contains_key(&key)
@@ -320,13 +344,20 @@ impl Registry {
         // Key-repeat suppression belongs to the desktop listener, where
         // releases and repeats can be distinguished. Never replay a backlog
         // into a new foreground application after a suspended UI.
-        #[cfg(target_os = "linux")]
-        if self.owner.as_ref().and_then(linux::Owner::ended).is_some() {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self
+            .owner
+            .as_ref()
+            .and_then(platform::Owner::ended)
+            .is_some()
+        {
             return None;
         }
         let rx = self.input.as_ref()?;
         while let Ok(press) = rx.try_recv() {
-            if press.at.elapsed() < TRIGGER_LIFETIME {
+            if self.discarded_through.is_none_or(|t| press.at > t)
+                && press.at.elapsed() < TRIGGER_LIFETIME
+            {
                 // Keep the registered modifier bits through dispatch. A user
                 // can release Shift before the desktop click worker starts.
                 return Some(press);
@@ -403,6 +434,36 @@ mod tests {
         let held = Chord { mods: 3, ..base };
         tx.send(press(held, Instant::now())).unwrap();
         assert_eq!(registry.poll(), Some(held));
+    }
+    #[test]
+    fn discarding_backlog_rejects_late_notifications_but_keeps_the_registration() {
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let (tx, rx) = mpsc::sync_channel(PRESS_CAPACITY);
+        let mut registry = Registry {
+            requested: BTreeSet::from([key]),
+            input: Some(rx),
+            ..Default::default()
+        };
+        let early = Instant::now();
+        for _ in 0..PRESS_CAPACITY {
+            tx.try_send(press(key, early)).unwrap();
+        }
+        registry.discard_pending();
+        assert!(registry.registered(key));
+        // A notification can reach the UI after cancellation even though
+        // the desktop recorded the physical press before the error.
+        let cutoff = registry.discarded_through.unwrap();
+        for at in [early, cutoff, cutoff + Duration::from_millis(1)] {
+            tx.try_send(press(key, at)).unwrap();
+        }
+        assert_eq!(
+            registry.poll_press().unwrap().at,
+            cutoff + Duration::from_millis(1)
+        );
+        assert_eq!(registry.poll(), None);
     }
     #[test]
     fn separate_taps_survive_but_old_notifications_expire() {

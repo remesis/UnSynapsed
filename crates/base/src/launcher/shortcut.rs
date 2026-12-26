@@ -64,6 +64,12 @@ pub(super) fn application_path(path: &Path) -> Result<PathBuf> {
 }
 
 fn with_link<T>(inspect: impl FnOnce(&IShellLinkW, &IPersistFile) -> Result<T>) -> Result<T> {
+    // The first STA to initialize COM must outlive the other STAs. Two
+    // short-lived approval threads can otherwise tear down Shell services
+    // while the other is still loading a link. Serialize only this COM work.
+    static SHELL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SHELL.lock().unwrap_or_else(|e| e.into_inner());
+
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -120,6 +126,31 @@ mod tests {
             .valid()
         );
         Ok(())
+    }
+
+    #[test]
+    fn concurrent_shortcut_checks_keep_their_own_targets() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for i in 0..4 {
+                let exe = dir.path().join(format!("App{i}.exe"));
+                let link = dir.path().join(format!("App{i}.lnk"));
+                let start = &start;
+                workers.push(scope.spawn(move || -> Result<()> {
+                    start.wait();
+                    fs::write(&exe, b"MZ fixture")?;
+                    save_link(&link, &exe, "")?;
+                    assert_eq!(application_path(&link)?, resolve(&exe)?);
+                    Ok(())
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap()?;
+            }
+            Ok(())
+        })
     }
 
     #[test]

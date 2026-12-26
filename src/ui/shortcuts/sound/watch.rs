@@ -9,6 +9,14 @@ use std::{
 
 #[derive(Default)]
 pub(in crate::ui::shortcuts) struct Watch(BTreeMap<Pair, Listener>);
+impl Watch {
+    pub(in crate::ui::shortcuts) fn discard_pending(&mut self) {
+        for listener in self.0.values_mut() {
+            listener.poll(true);
+        }
+    }
+}
+
 struct Listener {
     _stop: Sender<()>,
     events: Receiver<Result<Instant, String>>,
@@ -117,11 +125,24 @@ mod tests {
     fn modal_and_delayed_presses_cannot_switch_audio_later() {
         let (_stop, _rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
-        let mut l = Listener {
-            _stop,
-            events,
-            error: None,
+        let pair = Pair {
+            pid: 0x532,
+            first: [1; 32],
+            second: [2; 32],
         };
+        let mut watch = Watch::default();
+        watch.0.insert(
+            pair,
+            Listener {
+                _stop,
+                events,
+                error: None,
+            },
+        );
+        tx.send(Ok(Instant::now())).unwrap();
+        watch.discard_pending();
+        let l = watch.0.get_mut(&pair).unwrap();
+        assert!(!l.poll(false));
         tx.send(Ok(Instant::now())).unwrap();
         assert!(!l.poll(true));
         assert!(!l.poll(false));

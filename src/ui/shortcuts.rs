@@ -239,6 +239,12 @@ impl State {
         self.launching.revoke();
     }
 
+    fn discard_pending(&mut self) {
+        self.waiting.clear();
+        self.levels.clear();
+        self.registry.discard_pending();
+    }
+
     // Only the active workspace polls these system-wide listeners. Releasing
     // them also discards queued input before another workspace claims a key.
     // This is independent of the window's visibility and local device playback.
@@ -636,14 +642,17 @@ impl App {
         }
         items
     }
-    // Polling consumes a hotkey. Launches run on their own thread and do
-    // not need the hardware worker's pending request to finish.
+    // Polling consumes a hotkey. A launch or local desktop action does not
+    // need the hardware worker. Keep its original press and focus checks.
     fn dispatch_ready(action: &Destination, pending: bool, dimming: bool) -> bool {
         !pending
             || matches!(
                 action,
                 Destination::Launch(_)
                     | Destination::Macro { .. }
+                    | Destination::Combined(_)
+                    | Destination::Text(_)
+                    | Destination::Mixer(_)
                     | Destination::MouseButton6 { .. }
                     | Destination::HorizontalScroll { .. }
             )
@@ -752,7 +761,7 @@ impl App {
                     && block.allowed(key, self.global_links())
                     && let Err(e) = block.paste(&mut self.shortcuts.clipboard, expected)
                 {
-                    self.info(format!("{e:#}"));
+                    self.shortcuts.playback_failed(format!("{e:#}"));
                 }
                 return;
             }
@@ -831,9 +840,10 @@ impl App {
             self.shortcuts.cancel_playback();
         }
         self.poll_button6(ctx);
-        self.poll_shortcut_playback(ctx);
-        if let Some(error) = self.shortcuts.stop_error.take() {
-            self.info(error);
+        if self.shortcuts.stop_error.is_none() {
+            self.poll_shortcut_playback(ctx);
+        }
+        if self.halt_on_failure() {
             return;
         }
         if let Some(take) = &mut self.editor.game_take {
@@ -914,10 +924,11 @@ impl App {
         }
         self.poll_speakers(ctx, blocked || own_window);
         self.poll_stand(ctx, blocked || own_window);
+        if self.halt_on_failure() {
+            return;
+        }
         if blocked {
-            self.shortcuts.waiting.clear();
-            self.shortcuts.levels.clear();
-            while self.shortcuts.registry.poll().is_some() {}
+            self.shortcuts.discard_pending();
             return;
         }
         // Only device commands wait for the hardware worker. A macro or
@@ -946,7 +957,9 @@ impl App {
         // Drain a small burst of wheel detents per frame without holding
         // up rendering. Other commands still run at most once per frame.
         let mut wheel_budget = 8;
-        while let Some(press) = self.shortcuts.registry.poll_press() {
+        while self.shortcuts.stop_error.is_none()
+            && let Some(press) = self.shortcuts.registry.poll_press()
+        {
             let (key, at) = (press.key, press.at);
             if let Some(link) = self
                 .global_links()
@@ -1045,10 +1058,6 @@ impl App {
                     } else {
                         target
                     };
-                    if self.shortcuts.stop_error.is_some() {
-                        ctx.request_repaint();
-                        break;
-                    }
                     self.run_shortcut(ctx, key, link.action.clone(), at, target.as_ref());
                     ctx.request_repaint();
                 }
@@ -1062,6 +1071,9 @@ impl App {
                     break;
                 }
             }
+        }
+        if self.halt_on_failure() {
+            return;
         }
         if !self.shortcuts.waiting.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(15));
@@ -1606,7 +1618,7 @@ mod tests {
         }
     }
     #[test]
-    fn launch_hotkeys_survive_an_unrelated_device_request() {
+    fn desktop_shortcuts_survive_an_unrelated_device_request() {
         let launch = Destination::Launch(Launch::Program {
             file: std::path::PathBuf::from("viewer.exe"),
             revision: [1; 32],
@@ -1615,12 +1627,31 @@ mod tests {
             model: 0xcc,
             backward: false,
         };
+        let combo = Combined {
+            keyboard: Chord { usage: 4, mods: 1 }.binding(),
+            mouse: Binding {
+                value: 1,
+                ..Binding::new(ActionKind::Mouse)
+            },
+        };
+        let block: text::Block = serde_json::from_value(serde_json::json!({
+            "name": "Greeting", "body": "Hello"
+        }))
+        .unwrap();
+        assert!(combo.valid() && block.valid());
         assert!(App::dispatch_ready(&launch, true, false));
         assert!(!launch.device_shortcut());
         assert!(cycle.device_shortcut());
         for independent in [
             launch,
+            Destination::Combined(combo),
+            Destination::Text(block),
+            Destination::Mixer(1),
             Destination::MouseButton6 { model: 0xcc },
+            Destination::HorizontalScroll {
+                model: 0xcc,
+                right: false,
+            },
             Destination::Macro {
                 name: "Tap".into(),
                 revision: [1; 32],
@@ -1629,6 +1660,7 @@ mod tests {
         ] {
             assert!(!independent.must_wait(true, false, false));
             assert!(App::dispatch_ready(&independent, true, false));
+            assert!(App::dispatch_ready(&independent, true, true));
         }
         assert!(cycle.must_wait(true, true, false));
         assert!(cycle.must_wait(false, false, false));
