@@ -75,13 +75,22 @@ impl Transport for hidapi::HidDevice {
     }
 }
 
+#[derive(Debug)]
+struct ShortReply(usize);
+impl std::fmt::Display for ShortReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Short HID response ({})", self.0)
+    }
+}
+impl std::error::Error for ShortReply {}
+
 #[cfg(not(target_os = "macos"))]
 fn unnumbered_reply(wire: &[u8; 91], n: usize) -> Result<[u8; 90]> {
     // HIDAPI 0.15 windows/hid.c, hid_get_report, adds a byte for ID 0.
     // Some Windows stacks already counted that byte (Naga Epic Chroma
     // Dock, 003F). Only the count changes. Keep the exact same buffer,
     // offsets and Link checks for checksum, transaction, command and status.
-    ensure!(n >= wire.len(), "Short HID response ({n})");
+    ensure!(n >= wire.len(), ShortReply(n));
     ensure!(wire[0] == 0, "Invalid HID report");
     ensure!(
         n == wire.len() || (cfg!(windows) && n == wire.len() + 1),
@@ -607,7 +616,11 @@ impl Link {
                 // Scripted replies are ready when recv() is called. Keep the
                 // real transport's timing and every retry limit unchanged.
                 if !crate::TEST_SUPPORT {
-                    thread::sleep(Duration::from_millis(if profile_write && poll == 0 {
+                    thread::sleep(Duration::from_millis(if self.pid == 0x0060 {
+                        // Lancehead TE (FW 01.03) can truncate 90-byte EP0 replies (64/26 bytes)
+                        // or stall the next SET when polled at 3-6 ms during flash activity.
+                        if profile_write && poll == 0 { 80 } else { 15 }
+                    } else if profile_write && poll == 0 {
                         50
                     } else if receiver_owner && poll == 0 {
                         35
@@ -625,7 +638,20 @@ impl Link {
                         6
                     }));
                 }
-                let b = self.io.recv()?;
+                let b = match self.io.recv() {
+                    Ok(b) => b,
+                    Err(e) if self.pid == 0x0060 && e.is::<ShortReply>() => {
+                        if op >= 128 && attempt < attempts {
+                            empty_reads = 0;
+                            break;
+                        }
+                        if poll + 1 < polls {
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                };
                 if b[1] != cmd[1] || b[6..8] != cmd[6..8] || b[5] > 80 {
                     continue;
                 }
@@ -734,8 +760,13 @@ impl Link {
                             if !matches {
                                 break;
                             }
-                        } else if EDIT_WRITE.get() == Some(EditWrite::Attempted) {
-                            EDIT_WRITE.set(Some(EditWrite::Acknowledged));
+                        } else {
+                            if EDIT_WRITE.get() == Some(EditWrite::Attempted) {
+                                EDIT_WRITE.set(Some(EditWrite::Acknowledged));
+                            }
+                            if self.pid == 0x0060 && !crate::TEST_SUPPORT {
+                                thread::sleep(Duration::from_millis(15));
+                            }
                         }
                         if matches!(data, ReplyData::HyperPollingChips) {
                             ensure!(matches!(b[5], 4 | 8 | 80), "Incomplete firmware version");
@@ -1370,5 +1401,46 @@ mod tests {
         let b = packet(31, 4, 133, 7, &[0]).unwrap();
         assert_eq!(b[88], 134);
         assert!(packet(31, 0, 0, 81, &[]).is_err());
+    }
+
+    #[test]
+    fn lancehead_te_retries_short_hid_reply_without_resending_writes() {
+        struct ShortOnce {
+            sends: std::rc::Rc<std::cell::Cell<usize>>,
+            short: Option<usize>,
+            reply: [u8; 90],
+        }
+        impl Transport for ShortOnce {
+            fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+                self.sends.set(self.sends.get() + 1);
+                self.reply = *data;
+                self.reply[0] = 2;
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                if let Some(n) = self.short.take() {
+                    bail!(ShortReply(n));
+                }
+                Ok(self.reply)
+            }
+        }
+        let sends = std::rc::Rc::new(std::cell::Cell::new(0));
+        for (pid, op, short, ok, expected) in [
+            (0x0060, 0x84, 27, true, 2),
+            (0x0060, 0x03, 65, true, 1),
+            (0x0067, 0x84, 27, false, 1),
+        ] {
+            sends.set(0);
+            let mut link = Link {
+                pid,
+                io: Box::new(ShortOnce {
+                    sends: sends.clone(),
+                    short: Some(short),
+                    reply: [0; 90],
+                }),
+            };
+            assert_eq!(link.request(0, 5, op, 1, &[4]).is_ok(), ok);
+            assert_eq!(sends.get(), expected);
+        }
     }
 }

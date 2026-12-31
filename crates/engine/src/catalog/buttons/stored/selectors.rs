@@ -21,8 +21,13 @@ pub(super) fn bank_proof(link: &Link, slot: u8) -> bool {
     // Verify a fixed echo from the two real actions or another independent
     // pair in that same bank. Never extend this to a saved Basilisk slot.
     v2(link)
-        || (matches!((link.pid, slot), (0x0096, 1) | (0x0099, 0))
+        || (matches!((link.pid, slot), (0x0060, _) | (0x0096, 1) | (0x0099, 0))
             && link.io.paired_receiver().is_none())
+}
+
+// Lancehead TE (0060) echoes each switch's last-written layer (0 or 1) while honoring both requested layers.
+fn per_switch_mode(link: &Link) -> bool {
+    link.pid == 0x0060 && link.io.paired_receiver().is_none()
 }
 
 pub(super) fn paired(link: &Link, slot: u8) -> bool {
@@ -110,7 +115,11 @@ impl BankCheck {
             && bank_proof(link, slot)
             && a.reported == b.reported
         {
-            let key = (link.pid, slot, a.reported);
+            let key = (
+                link.pid,
+                slot,
+                if per_switch_mode(link) { 0 } else { a.reported },
+            );
             if self.0 != Some(key) && !different(a.action, b.action) {
                 let proven = witness(route, link, slot, id, a.reported, &[])?;
                 ensure!(
@@ -151,6 +160,7 @@ fn witness(
     ensure!(ids.contains(&id), "Input {id} disappeared");
     let p = &PRODUCTS[&link.pid];
     let s = *spec(link.pid).context("No profile storage")?;
+    let any_mode = per_switch_mode(link);
     let mut candidates: Vec<_> = p
         .layout()
         .buttons
@@ -158,7 +168,11 @@ fn witness(
         .filter_map(|b| physical(p, s, b))
         .filter(|&other| other != id && ids.contains(&other) && !exclude.contains(&other))
         .collect();
-    candidates.sort_unstable_by_key(|n| (!matches!(*n, 64..=75), *n));
+    // Underside profile switch (ID 14) sits outside the top-view layout but distinguishes layers in slot 1.
+    if any_mode && id != 14 && ids.contains(&14) && !exclude.contains(&14) {
+        candidates.push(14);
+    }
+    candidates.sort_unstable_by_key(|n| (!(matches!(*n, 64..=75) || (any_mode && *n == 14)), *n));
     candidates.dedup();
     for other in candidates {
         // A quick comparison can rule a candidate out. Only a complete
@@ -167,7 +181,10 @@ fn witness(
         let (_, b) = route.sample(link, [slot, other, 1])?;
         // An accurately echoed switch or a different fixed mode cannot
         // vouch for this one. Keep looking for a matching switch.
-        if a.reported != mode || b.reported != mode || !different(a.action, b.action) {
+        if a.reported != b.reported
+            || (!any_mode && a.reported != mode)
+            || !different(a.action, b.action)
+        {
             continue;
         }
         ensure!(

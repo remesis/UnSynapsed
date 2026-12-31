@@ -185,8 +185,8 @@ impl Plan {
     }
 }
 
-/// The Tartarus V2 trims unused trailing fields and clears the color-count
-/// flag of Breathing and Starlight. Restore the shape it was sent.
+/// Cynosa Chroma (022A) and Tartarus V2 (022B) trim unused trailing fields
+/// and clear the color-count flag of Breathing and Starlight.
 fn tartarus_v2_effect(b: &mut Vec<u8>) {
     match b[..] {
         [0, 5, 0 | 3 | 8] => b.resize(6, 0),
@@ -269,11 +269,31 @@ fn effect_report(l: &mut Link, tx: u8, slot: u8, zone: u8) -> Result<Vec<u8>> {
     if (l.pid, tx, slot, zone) == (super::display::FAST, 0x1f, 0, 5) && b == [0, 5, 3] {
         b.resize(6, 0);
     }
-    if matches!(l.pid, 0x022b | 0x0298)
+    // Lancehead TE (FW 01.03) reads and writes stored slots 1..=5
+    // independently, clears byte 0 to zero on 12-byte stored 0F/82 replies,
+    // and leaves one unused color on a fresh slot's Spectrum (also echoed
+    // on live slot 0 after activating that slot).
+    if (l.pid, tx) == (0x0060, 0x1f)
+        && slot <= 5
+        && matches!(zone, 1 | 4 | 16 | 17)
+        && l.io.paired_receiver().is_none()
+        && b.len() == 12
+        && b[0] == 0
+        && b[1] == zone
+    {
+        if slot != 0 {
+            b[0] = slot;
+        }
+        if matches!(b[2..6], [3, 0, 0, 1]) {
+            b.truncate(6);
+            b[5] = 0;
+        }
+    }
+    if matches!(l.pid, 0x022a | 0x022b | 0x0298)
         && (tx, slot, zone) == (0x1f, 0, 5)
         && l.io.paired_receiver().is_none()
     {
-        if l.pid == 0x022b {
+        if matches!(l.pid, 0x022a | 0x022b) {
             tartarus_v2_effect(&mut b);
         }
         // A streaming echo confirms ownership only with no options or
@@ -1172,17 +1192,67 @@ mod tests {
             ),
         ];
         for (bytes, value) in captured {
-            let decoded = presets::decode(&report(0x22b, bytes)?, 0x1ff, 0, 5)?;
-            assert_eq!(decoded, value, "{bytes:02X?}");
+            for pid in [0x22a, 0x22b] {
+                let decoded = presets::decode(&report(pid, bytes)?, 0x1ff, 0, 5)?;
+                assert_eq!(decoded, value, "{pid:04X} {bytes:02X?}");
+            }
         }
-        // The reply after selecting live frames, also captured.
-        assert_eq!(
-            presets::decode(&report(0x22b, &[0, 5, 8])?, 0x1ff, 0, 5)?,
-            Value::Effect(8, [0; 3])
-        );
-        // Other shapes, and other keypads, stay untouched.
-        assert_eq!(report(0x22b, &[0, 5, 1])?, [0, 5, 1]);
+        // The reply after selecting live frames, also captured on both 022A and 022B.
+        for pid in [0x22a, 0x22b] {
+            assert_eq!(
+                presets::decode(&report(pid, &[0, 5, 8])?, 0x1ff, 0, 5)?,
+                Value::Effect(8, [0; 3])
+            );
+            assert_eq!(report(pid, &[0, 5, 1])?, [0, 5, 1]);
+        }
+        // Other keyboards and keypads stay untouched.
         assert_eq!(report(0x244, &[0, 5, 3])?, [0, 5, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn lancehead_te_stored_effects_normalize_only_observed_slots_and_zones() -> Result<()> {
+        fn read(pid: u16, tx: u8, zone: u8, slot: u8, bytes: &'static [u8]) -> Result<Value> {
+            let mut link = Link {
+                pid,
+                io: Box::new(Reply(bytes, [0; 90])),
+            };
+            Control::Effect {
+                tx,
+                zone,
+                mask: 0x13f,
+            }
+            .read_at(&mut link, slot)
+        }
+        let fresh: &[u8] = &[0, 1, 3, 0, 0, 1, 0, 255, 0, 0, 255, 0];
+        let red: &[u8] = &[0, 1, 1, 0, 0, 1, 255, 0, 0, 0, 0, 0];
+        let valid: [(_, _, &'static [u8], _); 4] = [
+            (1, 4, fresh, Value::Effect(3, [0; 3])),
+            (1, 0, fresh, Value::Effect(3, [0; 3])),
+            (1, 4, red, Value::Effect(1, [255, 0, 0])),
+            (
+                16,
+                4,
+                &[0, 16, 4, 1, 33, 0, 0, 0, 0, 0, 0, 0],
+                Value::Preset(super::super::presets::Preset::Wave {
+                    direction: 1,
+                    rate: 33,
+                }),
+            ),
+        ];
+        for (zone, slot, bytes, expected) in valid {
+            assert_eq!(read(0x60, 0x1f, zone, slot, bytes)?, expected);
+        }
+        let invalid: [(u16, u8, u8, u8, &'static [u8]); 5] = [
+            (0x60, 0x1f, 1, 0, &[0, 1, 3, 1, 0, 1, 0, 255, 0, 0, 0, 0]),
+            (0x60, 0x1f, 1, 6, red),
+            (0x60, 0x1f, 5, 1, &[0, 5, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            (0x60, 0x1f, 1, 2, &red[..9]),
+            (0x59, 0x1f, 1, 2, red),
+        ];
+        for (pid, tx, zone, slot, bytes) in invalid {
+            assert!(read(pid, tx, zone, slot, bytes).is_err());
+        }
         Ok(())
     }
 
