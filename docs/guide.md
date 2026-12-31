@@ -16,7 +16,9 @@ Choose **Arrange** on the dashboard. Drag cards within Devices or Modules. With 
 
 Right-click a supported receiver card or its routed device for pairing details. **Open Pairing Utility** selects the receiver for review. For a numbered unit, select its own card first.
 
-Open **UnSynapsed → Devices & Modules**, search for a product or connection ID and choose **Open device page**. **Connected** filters by the latest hardware scan. A verified mouse connected through a supported dock appears alongside the dock. **Via dock** identifies the receiver. **With controls** filters by registered hardware support. The **Overview** tab lists controls for the selected connection. Settings marked local only stay on this computer.
+Open **UnSynapsed > Devices & Modules**. Select a row in **Connected hardware** or search the **Device catalog** by product or connection ID. Choose **Open device page** or, for a dedicated editor, **Open device editor**. On supported connections, **Read controls** sits beside **Open device page** even when **Additional controls** is collapsed.
+
+**Connected** filters by the latest hardware scan. A verified mouse connected through a supported dock appears alongside the dock. **Via dock** identifies the receiver. **With controls** filters by registered hardware support. The **Overview** tab lists controls for the selected connection. Settings marked local only stay on this computer.
 
 When you connect two copies of the same model, look for **(1)** and **(2)** on the dashboard and device tabs. Choose the numbered device before editing profiles, changing lighting or assigning buttons. Return to the dashboard to access the main library. For Bluetooth devices, use **Scan paired Bluetooth** first. [Multiple Raptor monitors on Linux](#multiple-raptor-monitors-on-linux) have a separate selection procedure.
 
@@ -202,6 +204,7 @@ The app verifies the same connection, edition, brightness and mode before attemp
 
 ### Other device families
 
+- **Naga Epic Chroma** on the cable or original dock flashes its scroll wheel for a low battery. Choose 5%, 10%, 15%, 20% or 25% in **Power**. Older profiles keep their original threshold until you change it.
 - **Naga Epic Chroma** can report 10,800 seconds (180 minutes) even though the [Synapse 2 slider](https://dl.razerzone.com/master-guides/NagaEpicChroma/NagaEpicChromaOMG-ENG.pdf#page=24) runs from 1 to 15. UnSynapsed labels this as a device reading after two matching replies. The actual time before the mouse sleeps is unknown. Reconnecting leaves it alone. You can set 1–15 minutes, but you cannot use the editor to put the unusual value back.
 - **Blade Pro (2014) and DeathStalker Ultimate** have ten programmable [Switchblade keys and an LCD trackpad](switchblade.md). Key assignments run locally. Open **Display** to send key icons or a trackpad image.
 - **Turret** for Xbox One (0904) and Gears of War 5 (0A21) use one receiver for the mouse and keyboard. Wake each to see its own controls, battery level and charging status. Connecting one by cable leaves the other on the receiver. To check an Xbox One kit without writing settings, use `UnSynapsed --read-controls 0075 --via 0904` for the mouse and `UnSynapsed --read-controls 023E --via 0904` for the keyboard. **BlackWidow V4 Low-profile HyperSpeed** and **Joro** have battery readings over USB and their receivers. If the reading is missing, wake the device and select **Refresh**.
@@ -316,6 +319,8 @@ Choose **Stop test** to finish. Changing tabs, switching apps or disconnecting t
 A [USB ID](controller-input.md) can identify a controller even when the system provides no readable controller input. This includes older models such as the Serval, Raiju, Panthera and Wolverine Tournament Edition. Connect one controller of that model, check that your system recognizes it as a game controller, then choose **Rescan USB**. Windows requires a matching Windows.Gaming.Input controller. Linux requires read access to a separate gamepad input node. On macOS the test uses an existing Input Monitoring grant and a matching USB gamepad or joystick interface. It never requests permission. The test is unavailable over Bluetooth and on the Wolverine V2 Pro in PC mode (1010 and 1011).
 
 ### Audio and haptics
+
+Under **Settings > Audio > Audio devices**, you can set separate priorities for playback and microphone devices. [Automatic audio switching](automatic-audio-switching.md) follows the first available device in each enabled list while the app is running. The **Gaming Mode** card can override those choices temporarily.
 
 - On Linux, headset volume and mute can use `pactl` or native PipeWire with `pw-dump` and `wpctl`. Uneven channel levels use `pw-cli` to preserve your balance. The app checks which USB device owns the output or microphone before adjusting it.
 - For mic EQ and local enhancements in games or calls, see [Linux audio for other apps](controls.md#linux-audio-for-other-apps). If playback EQ cannot read the receiver, check [USB audio permissions](#usb-audio-permissions).
@@ -526,6 +531,12 @@ To change maps from another device, use **Inter-Device** or **App Shortcuts** an
 3. Choose **Link Hypershift** once the app detects both events. Keep UnSynapsed running. The link stays on this computer across restarts. Repeat for another keypad, or choose **Unlink Hypershift** to stop following the mouse.
 
 The check is available on select Naga and Basilisk connections. A separate dock or shared accessory must identify a single awake mouse with no other paired device. On a mouse's original receiver, a paired keyboard uses a separate report. If that receiver reports the mouse asleep, wake the mouse and refresh the device list. The result stays on the page while the same devices and profile are active. A failed check leaves the link and mouse unchanged. If the interface opens but no special button reports arrive, check that holding the button actually shifts another assignment on the mouse. Some firmware switches layers internally without reporting the hold to the computer.
+
+**If no special button reports arrive**, choose **Try a direct read**. This experimental check requests the current state of the same private mouse buttons. Leave the button released until the prompt. Then hold it briefly and release it within 20 seconds. Keep the check in the foreground. For a Naga V3 Pro, leave **Ring finger click** assigned to **Hypershift**. Test the cable and the receiver separately.
+
+Choose **Link Hypershift** only after both events are detected. Direct reads run up to 40 times per second during the check and while the link is active, which may reduce battery life. A delayed or invalid response stops the link. Release the button and choose **Retry**. An existing link based on notifications continues to use notifications.
+
+Support depends on the mouse and connection. If the direct read fails or the mouse responds without a change in Hypershift, UnSynapsed cannot verify a shared hold. The check leaves the mouse assignments and mode intact. No keyboard recording or USB capture is needed.
 
 On Linux the button interface can need separate permission even when mouse settings work. If **Check** reports access denied and shows **Linux device permissions**, expand it and review the optional command. It grants apps in the active desktop session access to that model’s button interface, which can also carry keystrokes. Only use it on a trusted computer. Run the command, reconnect the USB device and check again.
 
@@ -1364,7 +1375,9 @@ If a queued lighting change would interrupt a sleep rule, UnSynapsed asks you to
 
 For a Naga V3 Pro paired to a Mouse Dock V2 Pro, enable **Sleep or Shutdown** on both the mouse and the dock to dim both. The display rule works independently while the PC stays awake. When the mouse confirms contact or charging, UnSynapsed rechecks that status before requesting **Off** for mouse effects that still match the profile and can be restored exactly. On wake it checks the active slot, effect and brightness before restoring them. These changes use live settings only.
 
-If the mouse stays green, open help on the mouse page after waking the PC and choose **Copy device report**. The **Mouse before suspend** line shows how many zones last reported zero brightness and how many effect changes the mouse confirmed. It applies only to the same connection and profile. An incomplete brightness or profile check leaves the line out. The [charge indicator](https://www.razer.com/gaming-mice-accessories/razer-mouse-dock-v2-pro) can still light up after the host stops communicating over USB.
+If the mouse stays green, wake the PC, open help on the mouse page and choose **Copy device report**. **Sleep rules now** shows which sleep rules are active for the mouse and dock when you copy the report. **Mouse before suspend** shows how many zones reported zero brightness and how many effect changes the mouse confirmed just before sleep.
+
+If the report says **final brightness unconfirmed**, at least one zone failed the last brightness check. **Suspend check** says when there is no verified reading for the same USB connection, pairing and profile. If the receiver is still waking up, copy the report again once it recognizes the mouse. The [charge indicator](https://www.razer.com/gaming-mice-accessories/razer-mouse-dock-v2-pro) can still light up after the host stops communicating over USB.
 
 ### Display and idle rules on Wayland
 
@@ -1774,6 +1787,7 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --audit-catalog` | Emits the compiled model and connection inventory as JSON. No device access or profile reads. |
 | `UnSynapsed --read-controls PID` | Prints the build and reads controls by hexadecimal connection ID. On supported models it also checks button layers, the active slot or the special-key report format without recording input. A supported Bluetooth ID requests a scan of the paired device family. Use the desktop app for network lights. |
 | `UnSynapsed --test-polling PID` | Windows only. Use the USB ID of the connected mouse, receiver or dock from `--inventory`. Keep the test window active and move in wide, fast circles until it closes. The first second is excluded. The next ten measure reports delivered to Windows. Motion, foreground focus and Smart Polling can affect the result. |
+| `UnSynapsed --read-controls 00E3` | Checks both button layers on the original Basilisk V4 Pro receiver. Input 14 is the profile button. If both layers echo the same mode, the app checks them in reverse order and requires evidence that the saved slot distinguishes them. The report omits assignments. |
 | `UnSynapsed --read-controls 0096` | Checks the Naga X scroll click and side buttons in slot 1. The layer check reports which selectors the mouse echoed without printing the assignments. |
 | `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
