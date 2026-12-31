@@ -137,8 +137,8 @@ pub(super) fn check_pair(pid: u16, xy: [u16; 2]) -> Result<()> {
 
 // Lancehead TE (0060) populates freshly allocated slots' two reserved stage
 // bytes with the stage DPI instead of zero until 04/06 rewrites them.
-fn normalize_reserved(pid: u16, data: &mut [u8]) {
-    if pid != 0x0060 || data.len() != usize::from(LENGTH) {
+fn normalize_lancehead_stages(data: &mut [u8]) {
+    if data.len() != usize::from(LENGTH) {
         return;
     }
     let count = usize::from(data[2]);
@@ -155,7 +155,9 @@ fn normalize_reserved(pid: u16, data: &mut [u8]) {
 pub(super) fn fetch_slot(link: &mut Link, tx: u8, slot: u8) -> Result<Vec<u8>> {
     if format(link.pid, tx) != Some(Format::Variable) {
         let mut data = link.request(tx, 4, 0x86, LENGTH, &[slot])?;
-        normalize_reserved(link.pid, &mut data);
+        if tx == 0xff && link.direct_lancehead_te() {
+            normalize_lancehead_stages(&mut data);
+        }
         return Ok(data);
     }
     let mut data = link.request(tx, 4, 0x86, 80, &[slot])?;
@@ -364,16 +366,13 @@ mod tests {
             3, 0x11, 0x94, 0x11, 0x94, 0x11, 0x94, 4, 0x23, 0x28, 0x23, 0x28, 0x23, 0x28, 5, 0x3e,
             0x80, 0x3e, 0x80, 0x3e, 0x80,
         ];
-        let mut other = fresh;
-        normalize_reserved(0x0062, &mut other);
-        assert!(decode_slot(&other, 16_000, 4).is_err());
         let mut corrupt = fresh;
         corrupt[8..10].copy_from_slice(&[0, 3]);
-        normalize_reserved(0x0060, &mut corrupt);
+        normalize_lancehead_stages(&mut corrupt);
         assert!(decode_slot(&corrupt, 16_000, 4).is_err());
 
         let mut normalized = fresh.to_vec();
-        normalize_reserved(0x0060, &mut normalized);
+        normalize_lancehead_stages(&mut normalized);
         let Value::Stages {
             active,
             count,
