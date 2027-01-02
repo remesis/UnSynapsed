@@ -1810,10 +1810,21 @@ fn viper_ultimate_accepts_per_switch_fixed_layer_echoes_and_blocks_macro_allocat
         plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))?;
         assert_eq!(state.borrow().writes, [[1, 7, 0, 1, 1, 4, 0, 0, 0, 0]]);
         assert_eq!(state.borrow().actions[&[1, 7, 1]], [1, 1, 5, 0, 0, 0, 0]);
-        // New macro allocation must still refuse fixed-layer echoes with zero writes.
+        // An unproven bank (slot 0 with identical layers on every switch) must
+        // still refuse macro allocation with zero writes.
         state.borrow_mut().writes.clear();
         let err = reserved(&mut link, 0, &[1]).unwrap_err().to_string();
         assert!(err.contains("Cannot verify macro references"), "{err}");
+        assert!(state.borrow().writes.is_empty());
+        // Once slot 0 is also bank-proven, macro reference scans succeed and
+        // collect HyperShift macro IDs with zero writes.
+        {
+            let mut st = state.borrow_mut();
+            st.actions.insert([0, 4, 0], [10, 2, 0, 0xea, 0, 0, 0]);
+            st.actions.insert([0, 4, 1], [1, 1, 4, 0, 0, 0, 0]);
+            st.actions.insert([1, 7, 1], [4, 2, 0, 42, 0, 0, 0]);
+        }
+        assert_eq!(reserved(&mut link, 0, &[1])?, BTreeSet::from([42]));
         assert!(state.borrow().writes.is_empty());
     }
     Ok(())

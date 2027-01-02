@@ -893,6 +893,7 @@ pub(crate) fn macro_references(
     let mut reserved = BTreeMap::<u16, BTreeSet<u8>>::new();
     for slot in std::iter::once(0).chain(slots.iter().copied().filter(|&slot| slot != 0)) {
         ensure!(slot <= s.slots, "Invalid profile number");
+        let mut bank = selectors::BankCheck::default();
         for &id in &ids {
             // Include references from transient samples too. A free ID in
             // the directory might still have been used by a button. This
@@ -919,13 +920,18 @@ pub(crate) fn macro_references(
                 Ok(())
             })?;
             // A paired read can verify a remap while still being too
-            // ambiguous to authorize a new macro allocation.
+            // ambiguous to authorize a new macro allocation unless a
+            // verified per-switch-mode connection proves this bank.
             if paired_selectors(link, slot) {
+                let exact = verified
+                    .iter()
+                    .enumerate()
+                    .all(|(i, r)| usize::from(r.reported) == i);
+                let verified_bank = link.io.paired_receiver().is_none()
+                    && matches!(link.pid, 0x007a | 0x007b)
+                    && bank.proven(route, link, slot, id, &verified)?;
                 ensure!(
-                    verified
-                        .iter()
-                        .enumerate()
-                        .all(|(i, r)| usize::from(r.reported) == i),
+                    exact || verified_bank,
                     "Cannot verify macro references on input {id} in slot {slot}"
                 );
             }
