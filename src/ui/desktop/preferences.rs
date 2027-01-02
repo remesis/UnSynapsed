@@ -901,6 +901,7 @@ impl App {
                 }
                 self.studio.timelines_changed();
                 self.wifi.timelines_changed(&data.timelines);
+                self.desk.prefs.studio.adopt(&data.arrangement());
                 if self.devices.current.is_none() {
                     self.recover_draft(&data);
                 }
