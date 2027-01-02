@@ -29,9 +29,9 @@ pub(super) fn bank_proof(link: &Link, slot: u8) -> bool {
         // Standard for HyperShift. Product 226's getSingleButtonAssignment
         // uses the requested layer. Check each bank independently.
         0x00e3 => spec(link.pid).is_some_and(|s| slot <= s.slots),
-        // Stored-slot per-switch fixed-layer echoes (#77, #101).
+        // Per-switch fixed-layer echoes (#77 stored slots, #101 live + stored).
         0x0060 => spec(link.pid).is_some_and(|s| (1..=s.slots).contains(&slot)),
-        0x007a | 0x007b => spec(link.pid).is_some_and(|s| (1..=s.slots).contains(&slot)),
+        0x007a | 0x007b => spec(link.pid).is_some_and(|s| slot <= s.slots),
         _ => false,
     }
 }

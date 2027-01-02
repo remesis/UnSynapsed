@@ -89,7 +89,7 @@ impl Transport for Device {
                     || (matches!(
                         (self.pid, cmd[8]),
                         (0x60, 1..=5)
-                            | (0x7a | 0x7b, 1..=5)
+                            | (0x7a | 0x7b, 0..=5)
                             | (0x96, 1)
                             | (0x99, 0)
                             | (0xe3, 0..=5)
@@ -1801,7 +1801,7 @@ fn viper_ultimate_accepts_per_switch_fixed_layer_echoes_and_blocks_macro_allocat
         state.borrow_mut().via = Some(crate::model::DOCK);
         assert!(!selectors::bank_proof(&link, 1));
         state.borrow_mut().via = None;
-        assert!(!selectors::bank_proof(&link, 0));
+        assert!(selectors::bank_proof(&link, 0));
         assert!(selectors::bank_proof(&link, 1) && selectors::bank_proof(&link, 5));
         assert!(!selectors::bank_proof(&link, 6));
         let layers = edit("DKM_M_04", ActionKind::Mouse, 4);
@@ -1812,7 +1812,8 @@ fn viper_ultimate_accepts_per_switch_fixed_layer_echoes_and_blocks_macro_allocat
         assert_eq!(state.borrow().actions[&[1, 7, 1]], [1, 1, 5, 0, 0, 0, 0]);
         // New macro allocation must still refuse fixed-layer echoes with zero writes.
         state.borrow_mut().writes.clear();
-        assert!(reserved(&mut link, 0, &[1]).is_err());
+        let err = reserved(&mut link, 0, &[1]).unwrap_err().to_string();
+        assert!(err.contains("Cannot verify macro references"), "{err}");
         assert!(state.borrow().writes.is_empty());
     }
     Ok(())
