@@ -29,10 +29,17 @@ pub(super) fn bank_proof(link: &Link, slot: u8) -> bool {
         // Standard for HyperShift. Product 226's getSingleButtonAssignment
         // uses the requested layer. Check each bank independently.
         0x00e3 => spec(link.pid).is_some_and(|s| slot <= s.slots),
-        // Lancehead TE: numbered slots only.
+        // Per-switch fixed-layer echoes (#77 stored slots, #101 live + stored).
         0x0060 => spec(link.pid).is_some_and(|s| (1..=s.slots).contains(&slot)),
+        0x007a | 0x007b => spec(link.pid).is_some_and(|s| slot <= s.slots),
         _ => false,
     }
+}
+
+// Direct connections whose firmware echoes the last layer written to each
+// switch rather than one consistent bank-wide mode.
+fn per_switch_mode(link: &Link) -> bool {
+    link.io.paired_receiver().is_none() && matches!(link.pid, 0x0060 | 0x007a | 0x007b)
 }
 
 pub(super) fn paired(link: &Link, slot: u8) -> bool {
@@ -147,9 +154,9 @@ impl BankCheck {
             && bank_proof(link, slot)
             && a.reported == b.reported
         {
-            // The Lancehead TE echoes the last layer written to each
+            // Some direct connections echo the last layer written to each
             // switch. Other mice require one consistent bank-wide mode.
-            let mode = (!link.direct_lancehead_te()).then_some(a.reported);
+            let mode = (!per_switch_mode(link)).then_some(a.reported);
             let key = (link.pid, slot, mode);
             if self.0 != Some(key) && !different(link.pid, id, a.action, b.action) {
                 let proven = witness(route, link, slot, id, a.reported, &[])?;
@@ -191,7 +198,8 @@ fn witness(
     ensure!(ids.contains(&id), "Input {id} disappeared");
     let p = &PRODUCTS[&link.pid];
     let s = *spec(link.pid).context("No profile storage")?;
-    let any_mode = link.direct_lancehead_te();
+    let any_mode = per_switch_mode(link);
+    let lancehead = link.direct_lancehead_te();
     let mut candidates: Vec<_> = p
         .layout()
         .buttons
@@ -201,10 +209,10 @@ fn witness(
         .collect();
     // The underside profile switch is outside the top view. On the
     // Lancehead TE it can distinguish layers even on a fresh profile.
-    if any_mode && id != 14 && ids.contains(&14) && !exclude.contains(&14) {
+    if lancehead && id != 14 && ids.contains(&14) && !exclude.contains(&14) {
         candidates.push(14);
     }
-    candidates.sort_unstable_by_key(|n| (!(matches!(*n, 64..=75) || (any_mode && *n == 14)), *n));
+    candidates.sort_unstable_by_key(|n| (!(matches!(*n, 64..=75) || (lancehead && *n == 14)), *n));
     candidates.dedup();
     for other in candidates {
         // A quick comparison can rule a candidate out. Only a complete

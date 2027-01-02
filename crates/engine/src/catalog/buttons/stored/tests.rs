@@ -69,7 +69,7 @@ impl Transport for Device {
                         tx,
                         match self.pid {
                             0x60 => 0x3f,
-                            TRINITY => 0xff,
+                            TRINITY | 0x7a | 0x7b => 0xff,
                             _ => 0x1f,
                         }
                     );
@@ -88,7 +88,11 @@ impl Transport for Device {
                 && (matches!(self.pid, TRINITY | 0x8f | 0x90 | MOUSE_PID | 0xa8)
                     || (matches!(
                         (self.pid, cmd[8]),
-                        (0x60, 1..=5) | (0x96, 1) | (0x99, 0) | (0xe3, 0..=5)
+                        (0x60, 1..=5)
+                            | (0x7a | 0x7b, 0..=5)
+                            | (0x96, 1)
+                            | (0x99, 0)
+                            | (0xe3, 0..=5)
                     ) && state.via.is_none()))
             {
                 assert!(cmd[1] < 31);
@@ -102,6 +106,9 @@ impl Transport for Device {
             match self.pid {
                 0x60 => {
                     self.reply[8..21].copy_from_slice(&[12, 1, 2, 3, 4, 5, 6, 7, 11, 12, 14, 9, 10])
+                }
+                0x7a | 0x7b => {
+                    self.reply[8..19].copy_from_slice(&[10, 1, 2, 3, 4, 5, 6, 7, 96, 9, 10])
                 }
                 TRINITY => self.reply[8..14].copy_from_slice(&[5, 1, 11, 12, 52, 53]),
                 0xe2 | 0xe3 => {
@@ -125,8 +132,8 @@ impl Transport for Device {
             }
         } else if cmd[6] == 2 {
             let expected = match self.pid {
-                0x60 | TRINITY | 0x8f | 0x90 | 0x96 | 0x99 | MOUSE_PID | 0xa8 | 0xe2 | 0xe3
-                | 0xa4c => 0x0c,
+                0x60 | TRINITY | 0x7a | 0x7b | 0x8f | 0x90 | 0x96 | 0x99 | MOUSE_PID | 0xa8
+                | 0xe2 | 0xe3 | 0xa4c => 0x0c,
                 0x266 => 0x12,
                 _ => 0x0d,
             };
@@ -1773,5 +1780,52 @@ fn lancehead_te_accepts_per_switch_fixed_layer_echoes_and_commits_cleanly() -> R
     );
     assert!(state.borrow().reads.iter().all(|(_, a)| a[0] == 1));
     assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn viper_ultimate_accepts_per_switch_fixed_layer_echoes_and_blocks_macro_allocation() -> Result<()>
+{
+    for pid in [0x7a, 0x7b] {
+        let (mut link, state) = device(pid);
+        {
+            let mut st = state.borrow_mut();
+            st.last_write_mode = true;
+            st.actions.insert([1, 4, 0], [10, 2, 0, 0xea, 0, 0, 0]);
+            st.actions.insert([1, 4, 1], [1, 1, 4, 0, 0, 0, 0]);
+            st.actions.insert([1, 7, 0], [1, 1, 5, 0, 0, 0, 0]);
+            st.actions.insert([1, 7, 1], [1, 1, 5, 0, 0, 0, 0]);
+            // Switch 4 echoes 0 while switch 7 echoes 1, as observed on FW 1.07.
+            st.alter_read = Some(|_, reply| reply[10] = u8::from(reply[9] != 4));
+        }
+        state.borrow_mut().via = Some(crate::model::DOCK);
+        assert!(!selectors::bank_proof(&link, 1));
+        state.borrow_mut().via = None;
+        assert!(selectors::bank_proof(&link, 0));
+        assert!(selectors::bank_proof(&link, 1) && selectors::bank_proof(&link, 5));
+        assert!(!selectors::bank_proof(&link, 6));
+        let layers = edit("DKM_M_04", ActionKind::Mouse, 4);
+        let plan = review_profile(&mut link, 0, 1, &layers, Some(&mut vec![]))?;
+        assert_eq!(plan.len(), 1);
+        plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))?;
+        assert_eq!(state.borrow().writes, [[1, 7, 0, 1, 1, 4, 0, 0, 0, 0]]);
+        assert_eq!(state.borrow().actions[&[1, 7, 1]], [1, 1, 5, 0, 0, 0, 0]);
+        // An unproven bank (slot 0 with identical layers on every switch) must
+        // still refuse macro allocation with zero writes.
+        state.borrow_mut().writes.clear();
+        let err = reserved(&mut link, 0, &[1]).unwrap_err().to_string();
+        assert!(err.contains("Cannot verify macro references"), "{err}");
+        assert!(state.borrow().writes.is_empty());
+        // Once slot 0 is also bank-proven, macro reference scans succeed and
+        // collect HyperShift macro IDs with zero writes.
+        {
+            let mut st = state.borrow_mut();
+            st.actions.insert([0, 4, 0], [10, 2, 0, 0xea, 0, 0, 0]);
+            st.actions.insert([0, 4, 1], [1, 1, 4, 0, 0, 0, 0]);
+            st.actions.insert([1, 7, 1], [4, 2, 0, 42, 0, 0, 0]);
+        }
+        assert_eq!(reserved(&mut link, 0, &[1])?, BTreeSet::from([42]));
+        assert!(state.borrow().writes.is_empty());
+    }
     Ok(())
 }

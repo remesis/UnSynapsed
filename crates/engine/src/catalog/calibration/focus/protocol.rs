@@ -84,6 +84,10 @@ impl SensorLink {
             self.inspect(l)? == (was, old),
             "Tracking changed. Read controls again"
         );
+        ensure!(
+            self.mode(l)? == before,
+            "Select Default before calibrating."
+        );
         let mut changes = vec![
             Edit::new(3, [u8::from(was)], [u8::from(active)]),
             Edit::new(11, before, after),
@@ -234,13 +238,14 @@ impl Sampling {
         original: Distances,
     ) -> Result<Self> {
         let s = SensorLink::new(l)?;
+        let mode = s.family.encode(original)?;
         ensure!(
             matches!(s.family, super::super::Family::Pixart)
                 && !matches!(original, Distances::Surface(_))
-                && s.inspect(l)? == (false, original),
+                && s.inspect(l)? == (false, original)
+                && s.mode(l)? == mode,
             "Select Default before calibrating."
         );
-        let mode = s.family.encode(original)?;
         let config = s.parameters(l, 5)?;
         ensure!(
             Curves::Symmetric(config).restorable(l.pid),
