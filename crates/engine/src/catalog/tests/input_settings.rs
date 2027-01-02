@@ -34,6 +34,30 @@ fn lancehead_te_only_repairs_stages_on_the_matching_direct_route() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn viper_ultimate_only_repairs_stages_on_direct_usb_and_stock_receiver() -> Result<()> {
+    let mut bytes = vec![2, 1, 1, 1, 1, 144, 1, 144, 1, 144];
+    bytes.resize(38, 0);
+    for (pid, receiver, valid) in [
+        (0x007a, None, true),
+        (0x007b, None, true),
+        (0x007b, Some((crate::model::DOCK, false)), false),
+    ] {
+        let mut sim = Simulated {
+            receiver,
+            ..Default::default()
+        };
+        sim.values.insert((4, 6, 0, 0), bytes.clone());
+        let mut link = Link {
+            pid,
+            io: Box::new(sim),
+        };
+        let data = stages::fetch_slot(&mut link, 0xff, 2)?;
+        assert_eq!(stages::decode_slot(&data, 20_000, 2).is_ok(), valid);
+    }
+    Ok(())
+}
+
 // Synthetic 04/86 reply for slot 4. The two rows repeat 800 and 1600 DPI.
 const MIRRORED_STAGES: [u8; 17] = [4, 2, 2, 1, 3, 32, 3, 32, 3, 32, 2, 6, 64, 6, 64, 6, 64];
 

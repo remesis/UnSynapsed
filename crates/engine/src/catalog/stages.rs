@@ -188,7 +188,11 @@ pub(super) fn diagnostic(data: &[u8]) -> Option<String> {
 pub(super) fn fetch_slot(link: &mut Link, tx: u8, slot: u8) -> Result<Vec<u8>> {
     if format(link.pid, tx) != Some(Format::Variable) {
         let mut data = link.request(tx, 4, 0x86, LENGTH, &[slot])?;
-        if tx == 0xff && link.direct_lancehead_te() && data.len() == usize::from(LENGTH) {
+        if tx == 0xff
+            && link.io.paired_receiver().is_none()
+            && matches!(link.pid, 0x0060 | 0x007a | 0x007b)
+            && data.len() == usize::from(LENGTH)
+        {
             normalize_mirrored_dpi(&mut data);
         }
         return Ok(data);

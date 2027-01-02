@@ -269,14 +269,18 @@ fn effect_report(l: &mut Link, tx: u8, slot: u8, zone: u8) -> Result<Vec<u8>> {
     if (l.pid, tx, slot, zone) == (super::display::FAST, 0x1f, 0, 5) && b == [0, 5, 3] {
         b.resize(6, 0);
     }
-    // Lancehead TE (FW 01.03) reads and writes stored slots 1..=5
-    // independently, clears byte 0 to zero on 12-byte stored 0F/82 replies,
-    // and leaves one unused color on a fresh slot's Spectrum (also echoed
-    // on live slot 0 after activating that slot).
-    if l.direct_lancehead_te()
-        && tx == 0x1f
+    // Verified direct connections that read and write stored slots 1..=5
+    // independently, clear byte 0 to zero on 12-byte 0F/82 replies, and leave
+    // one unused palette entry on a fresh slot's Spectrum (mapped to each
+    // connection's observed default speed byte).
+    let fresh_spectrum_speed = match (l.pid, tx, zone) {
+        (0x0060, 0x1f, 1 | 4 | 16 | 17) => Some(0),
+        (0x007a | 0x007b, 0x1f, 4) => Some(40),
+        _ => None,
+    };
+    if let Some(speed) = fresh_spectrum_speed
+        && l.io.paired_receiver().is_none()
         && slot <= 5
-        && matches!(zone, 1 | 4 | 16 | 17)
         && b.len() == 12
         && b[0] == 0
         && b[1] == zone
@@ -290,8 +294,9 @@ fn effect_report(l: &mut Link, tx: u8, slot: u8, zone: u8) -> Result<Vec<u8>> {
             );
         }
         b[0] = slot;
-        if matches!(b[2..6], [3, 0, 0, 1]) {
+        if b[2..6] == [3, 0, speed, 1] {
             b.truncate(6);
+            b[4] = 0;
             b[5] = 0;
         }
     }
@@ -1263,6 +1268,51 @@ mod tests {
         ];
         for (pid, tx, zone, slot, bytes) in invalid {
             assert!(read(pid, tx, zone, slot, bytes).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn viper_ultimate_stored_effects_normalize_only_observed_direct_route() -> Result<()> {
+        struct Relayed(&'static [u8], [u8; 90], bool);
+        impl crate::link::Transport for Relayed {
+            fn paired_receiver(&self) -> Option<(u16, bool)> {
+                self.2.then_some((crate::model::DOCK, false))
+            }
+            fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+                let mut reply = *packet;
+                reply[0] = 2;
+                reply[5] = self.0.len() as u8;
+                reply[8..8 + self.0.len()].copy_from_slice(self.0);
+                reply[88] = reply[2..88].iter().fold(0, |a, b| a ^ b);
+                self.1 = reply;
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                Ok(self.1)
+            }
+        }
+        let read = |pid, zone, slot, relayed, bytes: &'static [u8]| {
+            let mut link = Link {
+                pid,
+                io: Box::new(Relayed(bytes, [0; 90], relayed)),
+            };
+            Control::Effect {
+                tx: 0x1f,
+                zone,
+                mask: 0x13f,
+            }
+            .read_at(&mut link, slot)
+        };
+        let fresh: &[u8] = &[0, 4, 3, 0, 40, 1, 0, 255, 0, 0, 255, 0];
+        let blue: &[u8] = &[0, 4, 1, 0, 0, 1, 0, 0, 255, 0, 0, 0];
+        for pid in [0x7a, 0x7b] {
+            assert_eq!(read(pid, 4, 2, false, fresh)?, Value::Effect(3, [0; 3]));
+            assert_eq!(read(pid, 4, 1, false, blue)?, Value::Effect(1, [0, 0, 255]));
+            assert!(read(pid, 4, 1, true, blue).is_err());
+            assert!(read(pid, 1, 1, false, &[0, 1, 1, 0, 0, 1, 0, 0, 255, 0, 0, 0]).is_err());
+            assert!(read(pid, 4, 1, false, &[0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+            assert!(read(pid, 4, 1, false, &[0, 4, 3, 0, 0, 1, 0, 255, 0, 0, 255, 0]).is_err());
         }
         Ok(())
     }

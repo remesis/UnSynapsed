@@ -201,6 +201,15 @@ impl SensorLink {
         self.identify(l)?;
         let active = self.enabled(l)?;
         let distance = match self.mode(l)? {
+            // Verified direct Focus+ connections that report [0, 0] with
+            // calibration inactive before any lift-off setting is written.
+            [0, 0]
+                if !active
+                    && l.io.paired_receiver().is_none()
+                    && matches!(l.pid, 0x007a | 0x007b) =>
+            {
+                Distances::Standard(2)
+            }
             [1, n] => Distances::Standard(
                 self.family
                     .levels()
@@ -555,5 +564,38 @@ mod tests {
             assert!(change(&mut l, MEDIUM, Distances::Standard(3)).is_err());
             assert!(log.borrow().is_empty());
         }
+    }
+
+    #[test]
+    fn viper_ultimate_factory_mode_zero_reads_medium_and_guards_sampling() -> Result<()> {
+        let surface = Distances::Surface(focus::Profile::new(5, None, None)?);
+        for pid in [0x7a, 0x7b] {
+            let (mut l, log) = Sensor {
+                tx: 0xff,
+                setting: vec![0, 4, 0, 0],
+                ..Sensor::default()
+            }
+            .open(pid);
+            assert_eq!(read(&mut l)?, MEDIUM);
+            assert!(focus::Sampling::prepare(&mut l, MEDIUM).is_err());
+            assert!(change(&mut l, MEDIUM, surface).is_err());
+            assert!(log.borrow().is_empty());
+            change(&mut l, MEDIUM, Distances::Standard(1))?;
+            assert_eq!(read(&mut l)?, Distances::Standard(1));
+        }
+        // Active calibration or another model must never interpret [0, 0].
+        for (pid, tx, state) in [(0x7a, 0xff, vec![0, 4, 1]), (0x86, 0x1f, vec![0, 4, 0])] {
+            let (mut l, log) = Sensor {
+                tx,
+                state,
+                setting: vec![0, 4, 0, 0],
+                ..Sensor::default()
+            }
+            .open(pid);
+            assert!(read(&mut l).is_err());
+            assert!(change(&mut l, MEDIUM, Distances::Standard(1)).is_err());
+            assert!(log.borrow().is_empty());
+        }
+        Ok(())
     }
 }

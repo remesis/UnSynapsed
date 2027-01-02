@@ -1,5 +1,8 @@
 {
   "windows": {
+    "007A": "Wired reads and reversible onboard slot writes checked (FW 1.07.00): DPI, polling, battery, DPI stages, power, Mouse Use, Smart Tracking, stored/live logo lighting, stored onboard button layers and macro storage reads.",
+    "007B": "Stock receiver reads and reversible onboard slot writes checked (FW 1.07.00): DPI, polling, battery, DPI stages, power, Mouse Use, Smart Tracking, stored/live logo lighting, stored onboard button layers and macro storage reads.",
+    "007E": "Wired reads and reversible live backlight lighting writes checked (FW 1.01.00). Slot 1 lighting persisted across a USB power cycle in direct HID testing, while UnSynapsed currently writes volatile slot 0.",
     "00A7": "Wired reads checked for DPI, polling, charging, battery threshold, tracking and two lighting zones. Writes not tested.",
     "00E7": "Wired reads checked for DPI, polling, all button assignments, lighting zones and macro references.",
     "00E8": "Stock receiver reads checked for DPI, polling, all 66 active assignments, three stored lighting zones and the macro scan across profiles. Writes not tested.",
